@@ -17,7 +17,10 @@ print('<resources><string name="hub_page" translatable="false">' + html.escape(s
 PY
 "$BT/aapt2" compile --dir res -o build/res.zip
 "$BT/aapt2" compile --dir build/overlay -o build/overlay.zip
-"$BT/aapt2" link -o build/res.apk -I "$AJ" --manifest AndroidManifest.xml --java build/gen --auto-add-overlay build/res.zip -R build/overlay.zip
+# shared release number (./release.sh writes deye-grid-bot/VERSION) appended to the app's own version name
+REL_V="$(tr -d '[:space:]' < "$(cd "$(dirname "${BASH_SOURCE[0]}")" && git rev-parse --show-toplevel 2>/dev/null || echo /nonexistent)/VERSION" 2>/dev/null || true)"
+APP_VN="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' AndroidManifest.xml | head -1)"
+"$BT/aapt2" link -o build/res.apk -I "$AJ" --manifest AndroidManifest.xml ${REL_V:+--version-name "$APP_VN+$REL_V" --replace-version} --java build/gen --auto-add-overlay build/res.zip -R build/overlay.zip
 find src build/gen -name '*.java' > build/src.txt
 javac -encoding UTF-8 --release 8 -classpath "$AJ" -d build/classes @build/src.txt
 "$BT/d8" --lib "$AJ" --min-api 26 --output build/dex $(find build/classes -name '*.class')

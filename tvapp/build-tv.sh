@@ -28,7 +28,10 @@ import sys; p, v, c = sys.argv[1], sys.argv[2], sys.argv[3]
 s = open(p, encoding="utf-8").read().replace("__DASHBOARD_URL__", v).replace("__DASHBOARD_CLOUD__", c); open(p, "w", encoding="utf-8").write(s)
 PY
 "$BT/aapt2" compile --dir "$B/res" -o "$B/flat/res.zip"
-"$BT/aapt2" link -I "$JAR" --manifest "$APP/AndroidManifest.xml" --java "$B/gen" \
+# shared release number (./release.sh writes deye-grid-bot/VERSION) appended to the app's own version name
+REL_V="$(tr -d '[:space:]' < "$(cd "$(dirname "${BASH_SOURCE[0]}")" && git rev-parse --show-toplevel 2>/dev/null || echo /nonexistent)/VERSION" 2>/dev/null || true)"
+APP_VN="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' "$APP/AndroidManifest.xml" | head -1)"
+"$BT/aapt2" link -I "$JAR" --manifest "$APP/AndroidManifest.xml" ${REL_V:+--version-name "$APP_VN+$REL_V" --replace-version} --java "$B/gen" \
   --min-sdk-version 24 --target-sdk-version 34 -o "$B/unsigned.apk" "$B/flat/res.zip"
 javac -nowarn -Xlint:-options -source 8 -target 8 -bootclasspath "$JAR" -classpath "$JAR" -d "$B/classes" \
   $(find "$APP/src" "$B/gen" -name '*.java')

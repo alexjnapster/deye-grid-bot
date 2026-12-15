@@ -1,0 +1,11 @@
+# Test failures that were already there on 2026-12-15 when the release command was added.
+# They don't block a release; any failure NOT listed here does. Remove a line once its test is fixed.
+mac:test_bot.py::test_schedule_texts
+mac:test_bot.py::test_quiet_hours
+mac:test_bot.py::test_next_outage_and_precharge_toggle
+mac:test_features.py::test_bms_zero_limit_is_explained_not_blamed_on_tou
+mac:test_features.py::test_grid_limit_learns_from_drop_offs_and_boosts_before_outage
+mac:test_features.py::test_family_gets_the_simple_keyboard
+mac:test_features.py::test_weekly_chart_and_battery_forecast
+mac:test_features.py::test_learned_profile_prefers_outage_load_and_capacity_fade
+mac:test_features.py::test_local_wifi_values_are_used_only_when_verified_and_fresh

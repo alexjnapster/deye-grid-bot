@@ -5,7 +5,7 @@
 #   bash macapp/build.sh stop     stop it and remove it from login
 set -euo pipefail
 cd "$(dirname "$0")"
-BOT_DIR="$(cd .. && pwd)"
+BOT_DIR="${DEYE_BOT_DIR_OVERRIDE:-$(cd .. && pwd)}"   # release.sh may build a clean copy elsewhere
 APP="$HOME/Applications/Deye Energy.app"
 LABEL="com.deye-energy"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
@@ -18,6 +18,8 @@ if [[ "${1:-}" == "stop" ]]; then
   exit 0
 fi
 
+# the shared release number (./release.sh writes VERSION), shown in the ⋯ menu
+REL="$(tr -d '[:space:]' < "$BOT_DIR/VERSION" 2>/dev/null || echo dev)"
 echo "Building…"
 swift build -c release 2>&1 | tail -20
 BIN="$(swift build -c release --show-bin-path)/DeyeEnergy"
@@ -36,7 +38,7 @@ cat > "$APP/Contents/Info.plist" <<PL
   <key>CFBundleDisplayName</key><string>Deye Energy</string>
   <key>CFBundleExecutable</key><string>DeyeEnergy</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.2</string>
+  <key>CFBundleShortVersionString</key><string>$REL</string>
   <key>CFBundleVersion</key><string>$(date +%Y%m%d%H%M)</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>

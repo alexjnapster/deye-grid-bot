@@ -1,0 +1,478 @@
+#!/usr/bin/env python3
+"""One release for the whole home system: bot (server), server kit, Nest Hub page, Mac widget, TV apps.
+
+    ./release.sh                 test, back up, then ship every part with one shared version number
+    ./release.sh --full          also run the slow stress tests (~70 s)
+    ./release.sh --tv            also update the TV apps, only on a TV that is idle (nothing playing, remote
+                                 untouched for 2 min) and only apps already installed there
+    ./release.sh --dry-run       tests and the plan only, nothing shipped
+    ./release.sh --hold macapp   leave a folder that another thread is still editing out of this release
+    ./release.sh status          which version every part runs right now
+    ./release.sh rollback [VER]  ship the previous release (or VER) again, everywhere, in one step
+    ./release.sh list            past releases
+
+Rules it keeps: it never changes inverter settings (it ships code only); the Hub reloads once per release;
+pending edits by other threads are committed into the release only when they have been still for 60 s;
+known test failures (release-known-failures.txt) don't block, any new failure does.
+"""
+from __future__ import annotations
+import datetime as dt, json, os, plistlib, re, shlex, shutil, subprocess, sys, tarfile, io, time, urllib.parse, urllib.request
+from pathlib import Path
+
+BOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(BOT / "cloud"))
+import mirror  # noqa: E402  (the existing Mac->server link: ssh, code_files, push)
+
+PY = str(BOT / ".venv/bin/python") if (BOT / ".venv/bin/python").exists() else sys.executable
+VERSION = BOT / "VERSION"
+KNOWN = BOT / "release-known-failures.txt"
+REL_DIR = BOT / ".release"            # what the Mac's Hub page server reads (hubcast.hub_file)
+BACKUPS = BOT / "releases"            # Mac-side copies of the installed widget and Hub page, last 8
+APP = Path.home() / "Applications/Deye Energy.app"
+UID = os.getuid()
+TESTS_FAST = ["test_bot.py", "test_features.py", "test_stations.py"]
+TV_PKGS = {"com.deye.tvdash": "tvapp/dom-energia.apk",
+           "dev.luma.tv.local": "screens/luma-tv/luma-tv-local/dist/luma-tv.apk",
+           "dev.luma.proj": "screens/luma-tv/projector-app/dist/luma-proj.apk"}
+NEVER_ADB = ("192.168.86.85", "192.168.86.218")   # the owner's phone and another device: never touch
+
+
+def say(msg: str) -> None:
+    print(msg, flush=True)
+
+
+def ok(msg: str) -> None:
+    say("✓ " + msg)
+
+
+def die(msg: str) -> "None":
+    say("✗ " + msg)
+    sys.exit(1)
+
+
+def run(cmd, check=True, cwd=BOT, timeout=900, env=None, quiet=False) -> subprocess.CompletedProcess:
+    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env,
+                       shell=isinstance(cmd, str))
+    if check and r.returncode:
+        out = (r.stdout + r.stderr).strip()
+        die(f"{cmd if isinstance(cmd, str) else ' '.join(map(str, cmd))} failed:\n{out[-3000:]}")
+    return r
+
+
+def git(*a, check=True) -> str:
+    return run(["git", *a], check=check).stdout.strip()
+
+
+def tags() -> list[str]:
+    return [t for t in git("tag", "--list", "v*", "--sort=-creatordate").splitlines() if t]
+
+
+def current() -> str:
+    return VERSION.read_text().strip() if VERSION.exists() else "0"
+
+
+def next_version() -> str:
+    today = dt.date.today().strftime("%Y.%m.%d")
+    n = [int(t.rsplit(".", 1)[1]) for t in tags() if t[1:].startswith(today + ".")]
+    return f"{today}.{max(n, default=0) + 1}"
+
+
+# ------------------------------------------------------------------ tests ----
+def known() -> dict:
+    out = {"mac": set(), "server": set()}
+    if KNOWN.exists():
+        for line in KNOWN.read_text().splitlines():
+            line = line.split("#", 1)[0].strip()
+            if ":" in line and line.split(":", 1)[0] in out:
+                host, test = line.split(":", 1)
+                out[host].add(test.strip())
+    return out
+
+
+def failed_ids(text: str) -> set[str]:
+    return {re.sub(r"^cloud/release-check/", "", m.split(" - ")[0].strip())
+            for m in re.findall(r"^(?:FAILED|ERROR) (\S+)", text, re.M)}
+
+
+def check_failures(where: str, text: str, rc: int) -> None:
+    got = failed_ids(text)
+    tail = [l for l in text.strip().splitlines() if re.search(r"\d+ (passed|failed)", l)][-1:] or [""]
+    if rc not in (0, 1) and not got:
+        die(f"tests on the {where} could not run:\n{text[-2000:]}")
+    new = got - known()[where]
+    if new:
+        die(f"new test failures on the {where} (not in release-known-failures.txt):\n  " + "\n  ".join(sorted(new)))
+    ok(f"tests on the {where}: {tail[0].strip('= ')}" + (f" ({len(got)} known failures)" if got else ""))
+
+
+def test_mac(full: bool) -> None:
+    files = [p for p in mirror.code_files() if p.suffix == ".py"] + list(BOT.glob("test_*.py"))
+    files += list((BOT / "screens/luma-tv").glob("*.py"))
+    for p in files:
+        r = run([PY, "-m", "py_compile", str(p)], check=False)
+        if r.returncode:
+            die(f"{p.relative_to(BOT)} does not compile:\n{r.stderr[-1500:]}")
+    env = dict(os.environ, MPLBACKEND="Agg")
+    for t in TESTS_FAST + (["test_stress.py"] if full else []):      # one file per run: they share an event loop
+        r = run([PY, "-m", "pytest", "-q", "-rfE", "-p", "no:cacheprovider", t], check=False, env=env, timeout=1200)
+        check_failures("mac", r.stdout + r.stderr, r.returncode)
+
+
+def test_server() -> None:
+    """The new code and tests run on the server's own Python, in a scratch folder: the live bot is not touched."""
+    files = mirror.code_files(tests=True)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for p in files:
+            tar.add(p, arcname=p.relative_to(BOT).as_posix(), recursive=False)
+    rd = mirror.rdir()
+    remote = (f"cd {rd} && rm -rf cloud/release-check && mkdir -p cloud/release-check && cd cloud/release-check && "
+              f"tar -xzm && rc=0; for t in {' '.join(TESTS_FAST)}; do "
+              f"PYTHONPATH=. MPLBACKEND=Agg timeout 600 ../../.venv/bin/python -m pytest -q -rfE -p no:cacheprovider $t || rc=$?; "
+              f"done; cd .. && rm -rf release-check; exit $rc")
+    r = mirror.ssh(remote, buf.getvalue(), timeout=1500)
+    check_failures("server", (r.stdout + r.stderr).decode(errors="replace"), 1 if r.returncode else 0)
+
+
+def test_widget() -> None:
+    r = run(["swift", "build", "-c", "release"], check=False, cwd=BOT / "macapp", timeout=1500)
+    if r.returncode:
+        die("the Mac widget does not build:\n" + (r.stdout + r.stderr)[-2500:])
+    ok("Mac widget builds")
+
+
+# ---------------------------------------------------------------- backups ----
+def backup(prev: str) -> None:
+    BACKUPS.mkdir(exist_ok=True)
+    d = BACKUPS / prev
+    d.mkdir(exist_ok=True)
+    if APP.exists() and not (d / APP.name).exists():
+        shutil.copytree(APP, d / APP.name, symlinks=True)
+    for f in ("hub.html", "VERSION"):
+        if (REL_DIR / f).exists():
+            shutil.copy2(REL_DIR / f, d / f)
+    for old in sorted((p for p in BACKUPS.iterdir() if p.is_dir()), key=lambda p: p.stat().st_mtime)[:-8]:
+        shutil.rmtree(old, ignore_errors=True)
+    rd = mirror.rdir()
+    # server: the code that runs now (to roll back by hand if the Mac is away) + a fresh state backup
+    r = mirror.ssh(f"cd {rd} && mkdir -p ~/deye-releases && tar czf ~/deye-releases/code-{shlex.quote(prev)}.tgz "
+                   f"--exclude=__pycache__ --exclude=cloud/incoming --exclude=cloud/release-check --exclude=cloud/selftest "
+                   f"*.py *.html *.txt VERSION whatsnew.json cloud 2>/dev/null; "
+                   f"ls -1t ~/deye-releases/code-*.tgz | tail -n +11 | xargs -r rm -f; "
+                   f"bash cloud/backup.sh 2>&1 | tail -1", timeout=300)
+    out = (r.stdout + r.stderr).decode(errors="replace").strip()
+    if "backup:" not in out:
+        die("server backup failed:\n" + out[-1500:])
+    ok(f"backups: Mac releases/{prev}, server ~/deye-releases/code-{prev}.tgz and {out.split('backup:')[-1].split()[0].rsplit('/', 1)[-1]}")
+
+
+# ----------------------------------------------------------------- deploy ----
+def server_state() -> dict:
+    rd = mirror.rdir()
+    r = mirror.ssh(f"cd {rd} && echo version=$(cat VERSION 2>/dev/null); "
+                   f"echo started=$(systemctl show deye-grid-bot -p ActiveEnterTimestamp --value); "
+                   f"echo bot=$(systemctl is-active deye-grid-bot); echo hubweb=$(systemctl is-active deye-hubweb); "
+                   f"echo live_mtime=$(stat -c %Y live.json 2>/dev/null || echo 0)", timeout=60)
+    kv = dict(l.split("=", 1) for l in r.stdout.decode(errors="replace").splitlines() if "=" in l)
+    kv = {k: v.strip() for k, v in kv.items()}
+    kv["live_mtime"] = int(kv.get("live_mtime") or 0) if (kv.get("live_mtime") or "").isdigit() else 0
+    for k in ("version", "started", "bot", "hubweb"):
+        kv.setdefault(k, "")
+    return kv
+
+
+def deploy_server(ver: str, bot_code_changed: bool) -> None:
+    before = server_state()
+    t0 = time.time()
+    out = mirror.push(force=True)
+    ok("server: " + (out.splitlines()[-1] if out else "pushed"))
+    deadline = time.time() + 240
+    while time.time() < deadline:
+        time.sleep(6)
+        try:
+            s = server_state()
+        except Exception:
+            continue
+        restarted = (s["started"] != before["started"]) or not bot_code_changed
+        fresh = s["live_mtime"] >= t0 - 5 if bot_code_changed else True
+        if s["version"] == ver and s["bot"] == "active" and restarted and fresh:
+            ok(f"server bot runs {ver}" + (" (restarted, writing fresh data)" if bot_code_changed else ""))
+            return
+    die(f"the server bot did not come back on {ver} within 4 min: {server_state()}  -> run ./release.sh rollback")
+
+
+def deploy_hub(changed: set[str]) -> None:
+    REL_DIR.mkdir(exist_ok=True)
+    # VERSION first, then the page: hubcast reloads the Hub once, on the page's new time
+    shutil.copy2(VERSION, REL_DIR / "VERSION")
+    tmp = REL_DIR / "hub.html.tmp"
+    shutil.copy2(BOT / "hub.html", tmp)
+    os.replace(tmp, REL_DIR / "hub.html")
+    if "hubcast.py" in changed:
+        run(["launchctl", "kickstart", "-k", f"gui/{UID}/com.deye-hubcast"])
+        ok("Hub: hubcast restarted with the new code; page updated (one reload)")
+    else:
+        ok("Hub: page " + ("updated (one reload)" if "hub.html" in changed else "unchanged, version label updated"))
+    if "cloud/mirror.py" in changed:
+        run(["launchctl", "kickstart", "-k", f"gui/{UID}/com.deye-cloud-mirror"])
+        ok("Mac mirror restarted with the new code")
+    if "screens/luma-tv/tv-agent.py" in changed:
+        run(["launchctl", "kickstart", "-k", f"gui/{UID}/com.luma-tv-agent"], check=False)
+        ok("TV agent restarted")
+
+
+def deploy_widget(clean: bool = False) -> None:
+    if not clean:
+        run(["bash", "macapp/build.sh"], timeout=1500)
+    else:   # widget sources are mid-edit: build the committed ones in a scratch copy
+        tmp = Path(run(["mktemp", "-d"]).stdout.strip())
+        try:
+            run(f"git archive HEAD macapp | tar -x -C {shlex.quote(str(tmp))}")
+            run(["bash", str(tmp / "macapp/build.sh")], timeout=2400, cwd=tmp / "macapp",
+                env=dict(os.environ, DEYE_BOT_DIR_OVERRIDE=str(BOT)))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    ok(f"Mac widget installed: {widget_version()}")
+
+
+def widget_version() -> str:
+    try:
+        return plistlib.loads((APP / "Contents/Info.plist").read_bytes()).get("CFBundleShortVersionString", "?")
+    except OSError:
+        return "not installed"
+
+
+# --------------------------------------------------------------------- TV ----
+def adb(*a, serial=None, timeout=60) -> subprocess.CompletedProcess:
+    return subprocess.run(["adb", *(["-s", serial] if serial else []), *a], capture_output=True, text=True, timeout=timeout)
+
+
+def tv_devices() -> list[str]:
+    try:
+        out = adb("devices").stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    devs = [l.split()[0] for l in out.splitlines()[1:] if l.strip().endswith("device")]
+    return [d for d in devs if not d.startswith(NEVER_ADB)]
+
+
+def tv_idle(serial: str) -> tuple[bool, str]:
+    ms = adb("shell", "dumpsys", "media_session", serial=serial).stdout
+    if re.search(r"state=PlaybackState \{state=3\b", ms) or "state=3," in ms:
+        return False, "something is playing"
+    pw = adb("shell", "dumpsys", "power", serial=serial).stdout
+    up = adb("shell", "cat", "/proc/uptime", serial=serial).stdout.split()
+    m = re.search(r"mLastUserActivityTime=(\d+)", pw)
+    if m and up:
+        idle_s = float(up[0]) - int(m.group(1)) / 1000
+        if idle_s < 120:
+            return False, f"remote used {int(idle_s)} s ago"
+    return True, "idle"
+
+
+def release_tv() -> list[str]:
+    notes = []
+    for script in ("tvapp/build-tv.sh", "screens/luma-tv/luma-tv-local/build.sh", "screens/luma-tv/projector-app/build.sh"):
+        r = run(["bash", script], check=False, timeout=1500)
+        notes.append(("built " if r.returncode == 0 else "BUILD FAILED ") + script.split("/")[-2])
+        if r.returncode:
+            say((r.stdout + r.stderr)[-1500:])
+    for d in tv_devices():
+        idle, why = tv_idle(d)
+        if not idle:
+            notes.append(f"{d}: not updated ({why}); run ./release.sh --tv later")
+            continue
+        have = adb("shell", "pm", "list", "packages", serial=d).stdout
+        for pkg, apk in TV_PKGS.items():
+            if f"package:{pkg}\n" in have + "\n" and (BOT / apk).exists():
+                r = adb("install", "-r", str(BOT / apk), serial=d, timeout=300)
+                notes.append(f"{d}: {pkg} " + ("updated" if "Success" in r.stdout else "install failed: " + (r.stdout + r.stderr)[-200:]))
+    if not tv_devices():
+        notes.append("no TV on adb (wireless debugging off?): apps built, not installed")
+    for n in notes:
+        say("  " + n)
+    return notes
+
+
+# ------------------------------------------------------------------ smoke ----
+def smoke(ver: str) -> None:
+    """After a release: every part must answer on the new version within 2 min, or the release rolls back."""
+    want = ("server", "server page", "Hub (Mac)", "widget")
+    deadline, s = time.time() + 120, {}
+    while time.time() < deadline:
+        s = status(quiet=True)
+        alive = run(["pgrep", "-x", "DeyeEnergy"], check=False).returncode == 0
+        if all(s.get(k) == ver for k in want) and s.get("server bot") == "active" and alive:
+            ok("smoke test: bot, server page, Hub page and widget all answer on " + ver)
+            return
+        time.sleep(8)
+    bad = {k: s.get(k) for k in want if s.get(k) != ver}
+    die(f"smoke test failed: {bad or 'widget not running'}")
+
+
+# ----------------------------------------------------------------- notify ----
+def telegram(text: str) -> None:
+    env = mirror.conf()  # noqa: F841  (keeps import order explicit)
+    try:
+        e = dict(l.split("=", 1) for l in (BOT / ".env").read_text().splitlines() if "=" in l and not l.startswith("#"))
+        tok = e.get("TELEGRAM_BOT_TOKEN", "").strip().strip("'\"")
+        chat = e.get("ALLOWED_CHAT_IDS", "").strip().strip("'\"").split(",")[0].strip()
+        if tok and chat:
+            data = urllib.parse.urlencode({"chat_id": chat, "text": text, "disable_notification": "true"}).encode()
+            urllib.request.urlopen(f"https://api.telegram.org/bot{tok}/sendMessage", data, timeout=15).read()
+    except Exception as ex:  # never fails a release
+        say(f"  (Telegram note not sent: {type(ex).__name__})")
+
+
+# ------------------------------------------------------------------ flows ----
+def changed_since(tag: str) -> set[str]:
+    return set(git("diff", "--name-only", f"{tag}..HEAD").splitlines()) if tag else {"*"}
+
+
+def pending() -> list[str]:
+    out = run(["git", "status", "--porcelain"]).stdout
+    return [l[3:].split(" -> ")[-1].strip('"') for l in out.splitlines() if l.strip()]
+
+
+def ship(args: list[str], rollback_to: str | None = None) -> None:
+    full, tv, dry, force = "--full" in args, "--tv" in args, "--dry-run" in args, "--force" in args
+    hold = [args[i + 1].rstrip("/") for i, a in enumerate(args[:-1]) if a == "--hold"]   # paths left out, still being edited
+    held = lambda f: any(f == h or f.startswith(h + "/") for h in hold)
+    if not (BOT / ".git").exists():
+        die("not a git repo")
+    prev_tag = tags()[0] if tags() else ""
+    prev = current()
+    pend = [f for f in pending() if not held(f)]
+    if hold:
+        say("Held back (stay as they are, not in this release): " + ", ".join(hold))
+    if pend and not rollback_to:
+        busy = [f for f in pend if (BOT / f).exists() and time.time() - (BOT / f).stat().st_mtime < 60]
+        if busy and not force:
+            die("someone is still editing (changed < 60 s ago): " + ", ".join(busy) + "  (wait, or --force)")
+        say(f"Pending edits going into this release ({len(pend)}): " + ", ".join(pend[:20]) + (" …" if len(pend) > 20 else ""))
+    # what changes, compared with the last release (pending edits included)
+    diff = ({f for f in git("diff", "--name-only", prev_tag).splitlines() if not held(f)} | set(pend)) if prev_tag else {"*"}
+    if rollback_to:
+        diff = set(git("diff", "--name-only", rollback_to, "HEAD").splitlines()) | set(pend)
+    code = {p.relative_to(BOT).as_posix() for p in mirror.code_files()}
+    bot_py = {f for f in diff if f in code and f.endswith(".py") and not f.startswith("cloud/") and f != "hubcast.py"} or ("*" in diff and {"*"})
+    widget = any(f.startswith("macapp/") for f in diff) or "*" in diff
+    say(f"Release {prev} -> next: bot code {'changed' if bot_py else 'same'}, Hub {'changed' if diff & {'hub.html', 'hubcast.py'} else 'same'}, "
+        f"widget {'changed' if widget else 'same'}, TV apps {'with --tv' if tv else 'not this time'}")
+
+    if not rollback_to:
+        test_mac(full)
+        test_server()
+    else:
+        ok(f"tests skipped: {rollback_to} already passed them when it shipped")
+    if widget and not rollback_to and not any(h.startswith("macapp") for h in hold):
+        test_widget()
+    if dry:
+        ok("dry run: nothing shipped")
+        return
+
+    ver = next_version()
+    backup(prev)
+    if rollback_to:
+        stash = git("stash", "push", "-u", "-m", f"before rollback to {rollback_to}", check=False) if pend else ""
+        if stash and "No local changes" not in stash:
+            say(f"  pending edits saved in git stash ('before rollback to {rollback_to}'); bring back with: git stash pop")
+        files_then = set(git("ls-tree", "-r", "--name-only", rollback_to).splitlines())
+        keep = {"release.py", "release.sh", "release-known-failures.txt", ".gitignore"}   # the tool itself stays current
+        for f in set(git("ls-files").splitlines()) - files_then - keep:
+            git("rm", "-q", "--cached", f); (BOT / f).unlink(missing_ok=True)
+        git("checkout", rollback_to, "--", ".")
+        git("checkout", "HEAD", "--", *sorted(keep))
+    VERSION.write_text(ver + "\n")
+    git("add", "-A")
+    if hold:
+        git("reset", "-q", "--", *hold, check=False)
+    msg = f"Release {ver}" + (f" (rollback to {rollback_to})" if rollback_to else "") + "\n\n" + \
+          ("\n".join("- " + f for f in sorted(diff - {'*'})[:60]) or "- first release")
+    git("commit", "-q", "-m", msg + "\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>")
+    git("tag", f"v{ver}")
+    ok(f"committed and tagged v{ver}")
+
+    try:
+        deploy_server(ver, bool(bot_py))
+        deploy_hub(diff if "*" not in diff else {"hub.html", "hubcast.py"})
+        deploy_widget(clean=any(held(f) for f in pending() if f.startswith("macapp/")))   # every release: versions match
+        smoke(ver)
+    except SystemExit:
+        if rollback_to or not prev_tag:
+            telegram(f"⚠️ Оновлення домашньої системи {ver} не вдалося, і відкат теж. Потрібна ваша увага: ./release.sh status")
+            raise
+        say(f"⚠ {ver} failed its checks: rolling everything back to {prev_tag[1:]} automatically")
+        ship([], rollback_to=prev_tag)
+        telegram(f"⚠️ Оновлення {ver} не пройшло перевірку, система сама повернулася до {prev_tag[1:]}. Нічого робити не треба.")
+        sys.exit(1)
+    notes = release_tv() if tv else []
+    s = status(quiet=True)
+    same = all(v == ver for k, v in s.items() if k in ("server", "server page", "Hub (Mac)", "widget"))
+    say(("✓ every part runs " + ver) if same else "⚠ versions differ: " + json.dumps(s, ensure_ascii=False))
+    telegram(f"🔄 Домашня система оновлена: {ver}" + (f" (повернуто до {rollback_to[1:]})" if rollback_to else "") +
+             f"\nБот, сервер, Hub і віджет: {'однакова версія ✓' if same else 'версії різні, перевіряю'}"
+             + (("\nТВ: " + "; ".join(notes)) if notes else ""))
+
+
+def status(quiet=False) -> dict:
+    s = {"repo": current()}
+    try:
+        st = server_state()
+        s["server"] = st["version"] or "?"
+        s["server bot"] = st["bot"]
+    except Exception as e:
+        s["server"] = f"unreachable ({type(e).__name__})"
+    try:
+        tok = (BOT / "hub_token.txt").read_text().strip()
+        with urllib.request.urlopen(f"http://127.0.0.1:8790/api/hub?k={urllib.parse.quote(tok)}", timeout=8) as r:
+            s["Hub (Mac)"] = json.loads(r.read()).get("release") or "?"
+    except Exception as e:
+        s["Hub (Mac)"] = f"not answering ({type(e).__name__})"
+    try:
+        host = (BOT / "cloud/web_host.txt").read_text().strip()
+        tok = (BOT / "server_web_token.txt").read_text().strip()
+        with urllib.request.urlopen(f"https://{host}/api/hub?k={urllib.parse.quote(tok)}", timeout=10) as r:
+            s["server page"] = json.loads(r.read()).get("release") or "?"
+    except Exception as e:
+        s["server page"] = f"? ({type(e).__name__})"
+    s["widget"] = widget_version()
+    pend = pending()
+    s["unreleased edits"] = str(len(pend))
+    if not quiet:
+        w = max(map(len, s))
+        for k, v in s.items():
+            say(f"{k:<{w}}  {v}")
+    return s
+
+
+def main(argv: list[str]) -> None:
+    os.chdir(BOT)
+    cmd = argv[0] if argv and not argv[0].startswith("-") else "ship"
+    if cmd == "status":
+        status()
+    elif cmd == "list":
+        for t in tags()[:20]:
+            say(t[1:] + "  " + git("log", "-1", "--format=%ci  %s", t))
+    elif cmd == "rollback":
+        ts = tags()
+        target = ("v" + argv[1].lstrip("v")) if len(argv) > 1 and not argv[1].startswith("-") else None
+        if target is None:
+            # the release before the current one (skip the current tag)
+            cur = "v" + current()
+            older = [t for t in ts if t != cur]
+            if not older:
+                die("no earlier release to go back to")
+            target = older[0]
+        if target not in ts:
+            die(f"no release {target[1:]} (see ./release.sh list)")
+        say(f"Rolling everything back to {target[1:]}")
+        ship(argv[1:], rollback_to=target)
+    elif cmd == "ship":
+        ship(argv)
+    else:
+        say(__doc__)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

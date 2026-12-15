@@ -175,6 +175,7 @@ def check(heal: bool = True) -> dict:
         "disk_used_pct": round(100 * du.used / du.total), "swap_used_mb": swap_used, "bot_rss_mb": bot_rss_mb(),
         "tunnel": tunnel_alive(),
         "last_restart": mem.get("last_restart"), "problems": [], "actions": [],
+        "version": (BOT / "VERSION").read_text().strip() if (BOT / "VERSION").exists() else None,
     }
     if cut_over:
         if not active:

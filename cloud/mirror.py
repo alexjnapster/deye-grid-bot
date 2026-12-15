@@ -272,7 +272,7 @@ def send_up(up: dict) -> None:
 
 def code_files(tests: bool = False) -> list[Path]:
     files = [p for p in BOT.glob("*.py") if p.name not in HOME_ONLY and not p.name.startswith("test_")]
-    files += [BOT / n for n in ("miniapp.html", "whatsnew.json", "requirements.txt") if (BOT / n).exists()]
+    files += [BOT / n for n in ("miniapp.html", "whatsnew.json", "requirements.txt", "VERSION") if (BOT / n).exists()]
     files += [p for p in HERE.iterdir() if p.suffix in (".py", ".sh", ".md", ".service", ".path", ".caddy")]
     files += [BOT / n for n in HUB_WEB if (BOT / n).exists()]
     if tests:
@@ -595,8 +595,9 @@ def loop() -> None:
         except Exception as e:
             log("local:", e)
         # 2b. camera frames for the server page: their own thread (cam_loop), only while a screen is looking at it
-        # 3. code edited here goes to the server (ssh only when something changed)
-        if online and now - last_push >= PUSH_EVERY:
+        # 3. code edited here goes to the server (ssh only when something changed). With .release-mode present
+        #    only ./release.sh pushes (all parts go out together, tested first), so a half-done edit stays here.
+        if online and now - last_push >= PUSH_EVERY and not (BOT / ".release-mode").exists():
             last_push = now
             try:
                 res = push()
