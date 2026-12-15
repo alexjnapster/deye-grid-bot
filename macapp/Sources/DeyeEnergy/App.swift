@@ -81,7 +81,7 @@ struct StatusLabel: View {
     }
 
     var icon: String {
-        if store.live.airAlert?.active == true { return "light.beacon.max.fill" }
+        if store.live.airAlert?.isRed == true { return "light.beacon.max.fill" }
         if store.isStale { return "exclamationmark.triangle" }
         switch store.live.grid {
         case "on": return store.live.gridUnusable ? "bolt.trianglebadge.exclamationmark.fill" : "bolt.fill"
@@ -92,7 +92,8 @@ struct StatusLabel: View {
 
     func text(_ l: Live) -> String {
         var parts: [String] = []
-        if l.airAlert?.active == true { parts.append("Тривога") }
+        if l.airAlert?.isRed == true { parts.append("Тривога") }
+        else if l.airAlert?.isYellow == true { parts.append("🟡") }   // a small dot, never the red treatment
         if l.grid == "off" {
             // the crossed-out bolt already says "no power"
         } else if let v = l.voltage {

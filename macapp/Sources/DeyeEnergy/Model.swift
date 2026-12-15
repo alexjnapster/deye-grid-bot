@@ -97,6 +97,64 @@ struct AirAlert: Equatable, Sendable {
     var threatSource: String?   // "neptun" when the reason comes from an unofficial channel
     var threatCredit: String?   // must be shown next to the reason whenever set
     var nearby: [Track] = []    // up to 3 nearby tracks
+    // yellow level and detail (newer bots; all optional)
+    var warn: Warn?
+    var warnText: String?
+    var areas: [Area] = []
+    var threatItems: [ThreatItem] = []
+    var historyText: String?
+
+    /// A declared (red) alert: `active` is true only for red; older bots send no level.
+    var isRed: Bool { active || level == "red" }
+    /// Yellow: a possible threat, never a declared alert.
+    var isYellow: Bool { !isRed && level == "yellow" }
+
+    struct Warn: Equatable, Sendable {
+        var place = ""
+        var since: Date?
+        var kinds: [String] = []
+        var threats: [String] = []
+        init?(_ any: Any?) {
+            guard let d = any as? [String: Any] else { return nil }
+            place = d["place"] as? String ?? ""
+            since = num(d["since"]).map { Date(timeIntervalSince1970: $0) }
+            kinds = ((d["kinds"] as? [Any]) ?? []).compactMap { $0 as? String }
+            threats = ((d["threats"] as? [Any]) ?? []).compactMap { $0 as? String }
+                .map { AirAlert.threatNames[$0] ?? $0.replacingOccurrences(of: "_", with: " ") }
+        }
+    }
+
+    struct Area: Equatable, Sendable, Hashable {
+        var title = ""
+        var type: String?
+        var level: String?
+        var kind: String?
+        var since: Date?
+        var uid: String?
+        init?(_ any: Any?) {
+            guard let d = any as? [String: Any], let t = d["title"] as? String, !t.isEmpty else { return nil }
+            title = String(t.prefix(80)); type = d["type"] as? String; level = d["level"] as? String
+            kind = d["kind"] as? String; since = num(d["since"]).map { Date(timeIntervalSince1970: $0) }
+            uid = (d["uid"] as? String) ?? num(d["uid"]).map { String(Int($0)) }
+        }
+    }
+
+    struct ThreatItem: Equatable, Sendable, Hashable {
+        var type = ""
+        var level: String?
+        var since: Date?
+        var text = ""
+        init?(_ any: Any?) {
+            guard let d = any as? [String: Any] else { return nil }
+            type = d["type"] as? String ?? ""
+            level = d["level"] as? String
+            since = num(d["since"]).map { Date(timeIntervalSince1970: $0) }
+            text = (d["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.isEmpty { text = AirAlert.threatNames[type] ?? type.replacingOccurrences(of: "_", with: " ") }
+            if text.isEmpty { return nil }
+            text = String(text.prefix(60))
+        }
+    }
 
     struct Track: Equatable, Sendable, Hashable {
         var type = ""
@@ -152,6 +210,11 @@ struct AirAlert: Equatable, Sendable {
             threatCredit = c.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         if let n = d["nearby"] as? [Any] { nearby = Array(n.compactMap(Track.init).prefix(3)) }
+        warn = Warn(d["warn"])
+        if let w = d["warn_text"] as? String, !w.trimmingCharacters(in: .whitespaces).isEmpty { warnText = String(w.prefix(200)) }
+        areas = Array(((d["areas"] as? [Any]) ?? []).compactMap(Area.init).prefix(8))
+        threatItems = Array(((d["threat_items"] as? [Any]) ?? []).compactMap(ThreatItem.init).prefix(8))
+        if let h = d["history_text"] as? String, !h.trimmingCharacters(in: .whitespaces).isEmpty { historyText = String(h.prefix(200)) }
     }
 }
 
@@ -399,8 +462,11 @@ final class Store: ObservableObject {
     @Published var live = Live() {
         didSet {
             // only real transitions seen by the bot (direct Deye data carries no alert)
-            if let o = oldValue.airAlert, let n = live.airAlert, o.active != n.active {
-                AlertNotifier.post(n.active ? n : o, started: n.active)
+            if let o = oldValue.airAlert, let n = live.airAlert, o.isRed != n.isRed {
+                AlertNotifier.post(n.isRed ? n : o, started: n.isRed)
+            }
+            if let n = live.airAlert, n.isYellow, oldValue.airAlert?.isYellow == false {
+                AlertNotifier.yellow(n)
             }
             if let o = oldValue.grid, let n = live.grid, o != n, ["on", "off"].contains(o), ["on", "off"].contains(n) {
                 AlertNotifier.grid(on: n == "on", since: live.since, previous: oldValue.since)
@@ -1416,6 +1482,25 @@ enum AlertNotifier {
             c.sound = nil
             c.interruptionLevel = .passive
             center.add(UNNotificationRequest(identifier: "grid", content: c, trigger: nil))
+        }
+    }
+
+    /// Yellow level: one passive, silent notice per warning (never a sound, never "тривога").
+    static func yellow(_ a: AirAlert) {
+        guard available else { return }
+        let key = "yellow-\(Int((a.warn?.since ?? Date()).timeIntervalSince1970 / 60))"
+        guard UserDefaults.standard.string(forKey: "lastYellowNotice") != key else { return }
+        UserDefaults.standard.set(key, forKey: "lastYellowNotice")
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert]) { granted, _ in
+            guard granted else { return }
+            let c = UNMutableNotificationContent()
+            c.title = a.warnText ?? "🟡 Жовтий рівень: можлива загроза"
+            let t = a.threatItems.map(\.text) + (a.warn?.threats ?? [])
+            if !t.isEmpty { c.body = Array(NSOrderedSet(array: t)).compactMap { $0 as? String }.joined(separator: ", ") }
+            c.sound = nil
+            c.interruptionLevel = .passive
+            center.add(UNNotificationRequest(identifier: "air-yellow", content: c, trigger: nil))
         }
     }
 

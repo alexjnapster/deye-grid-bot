@@ -386,8 +386,11 @@ struct MainPage: View {
     var body: some View {
         VStack(spacing: Space.m) {
             TopBar(page: $page)
-            if let a = store.live.airAlert, a.active {
+            if let a = store.live.airAlert, a.isRed {
                 AlertBanner(alert: a).copyable(a.spokenSummary, title: "Скопіювати тривогу")
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            } else if let a = store.live.airAlert, a.isYellow {
+                YellowBanner(alert: a).copyable(a.warnText ?? "Жовтий рівень", title: "Скопіювати")
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
             MorningBriefCard()
@@ -417,7 +420,8 @@ struct MainPage: View {
             FooterView()
         }
         .padding(Space.l)
-        .animation(.spring(response: 0.45, dampingFraction: 0.85), value: store.live.airAlert?.active)
+        .animation(.spring(response: 0.45, dampingFraction: 0.85), value: store.live.airAlert?.isRed)
+        .animation(.easeInOut(duration: 0.3), value: store.live.airAlert?.isYellow)
     }
 }
 
@@ -465,7 +469,18 @@ struct AlertBanner: View {
                 }
                 Spacer(minLength: 0)
             }
-            if !alert.threats.isEmpty {
+            if !alert.threatItems.isEmpty {
+                ChipFlow(spacing: 6) {
+                    ForEach(alert.threatItems, id: \.self) { t in ThreatChip(item: t, onRed: true) }
+                }
+                if let credit = alert.threatCredit {
+                    Label(credit, systemImage: "info.circle")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.8))
+                        .labelStyle(CreditLabel())
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else if !alert.threats.isEmpty {
                 ChipFlow(spacing: 6) {
                     ForEach(alert.threats, id: \.self) { t in
                         Text(t)
@@ -485,7 +500,10 @@ struct AlertBanner: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            if alert.active && !alert.nearby.isEmpty {
+            if alert.areas.count > 1 {
+                AreaList(areas: alert.areas, onColor: .white)
+            }
+            if alert.isRed && !alert.nearby.isEmpty {
                 VStack(spacing: 0) {
                     ForEach(Array(alert.nearby.enumerated()), id: \.offset) { i, t in
                         if i > 0 { Divider().overlay(.white.opacity(0.18)) }
@@ -493,6 +511,11 @@ struct AlertBanner: View {
                     }
                 }
                 .background(RoundedRectangle(cornerRadius: Radius.inner, style: .continuous).fill(.black.opacity(0.12)))
+            }
+            if let h = alert.historyText {
+                Text(h).font(.caption2.weight(.medium)).monospacedDigit()
+                    .foregroundStyle(.white.opacity(0.75))
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(Space.l)
@@ -568,6 +591,7 @@ struct AlertQuietRow: View {
         }
         .padding(.horizontal, Space.m).padding(.vertical, Space.s)
         .background(Capsule().fill(Palette.card))
+        .help(alert.historyText ?? "")
         .accessibilityElement(children: .combine)
     }
 }
@@ -1766,7 +1790,7 @@ struct FooterView: View {
                 .background(RoundedRectangle(cornerRadius: Radius.inner + 2, style: .continuous).fill(Palette.orange.opacity(0.14)))
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            if let a = store.live.airAlert, !a.active {
+            if let a = store.live.airAlert, !a.isRed, !a.isYellow {
                 AlertQuietRow(alert: a)
             }
             BotRow()
