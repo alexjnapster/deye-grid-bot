@@ -369,6 +369,8 @@ struct MainPage: View {
             HeroView()
             ReadinessCard()
             ScheduleStrip()
+            if let f = store.live.forecast { ForecastCard(f: f) }
+            CamerasRow(dir: store.dir)
             EnergyFlowView().frame(height: 140).card(padding: Space.m)
             if !store.live.stations.isEmpty { StationsCard() }
             if let s = store.live.charge.extra.suggested, !store.bandsDismissed {

@@ -149,6 +149,9 @@ struct BatteryHealth: Equatable, Sendable {
     var efficiencyPct: Double?
     var runs: Int?
     var ready: Bool
+    var ratedKWh: Double?
+    var fadePctYear: Double?
+    var checked: Date?
 
     init?(_ any: Any?) {
         guard let d = any as? [String: Any] else { return nil }
@@ -159,6 +162,9 @@ struct BatteryHealth: Equatable, Sendable {
         trendPct = num(d["trend_pct"])
         efficiencyPct = num(d["efficiency_pct"])
         runs = num(d["runs"]).map { Int($0) }
+        ratedKWh = num(d["rated_kwh"])
+        fadePctYear = num(d["fade_pct_year"])
+        checked = date(d["checked"])
         ready = (d["ready"] as? Bool) ?? (capacityKWh != nil)
         if text == nil && capacityKWh == nil { return nil }
     }
@@ -293,5 +299,72 @@ struct CloudStatus: Equatable, Sendable {
         c.problems = ((d["problems"] as? [Any]) ?? []).compactMap { $0 as? String }.prefix(3).map { $0 }
         c.lastRestart = num(d["last_restart"]).map { Date(timeIntervalSince1970: $0) }
         return c
+    }
+}
+
+/// live.json soc_forecast: {"min","empty_at","full_at","assumed_off","points":[[ts, soc %, grid on 1/0]]} —
+/// the same 24 h forecast the Mini App draws. The widget never computes its own.
+struct SocForecast: Equatable, Sendable {
+    struct Point: Equatable, Sendable { let t: Date; let soc: Double; let gridOn: Bool }
+    var points: [Point]
+    var min: Double?
+    var emptyAt: Date?
+    var fullAt: Date?
+    var assumedOff: Bool
+
+    init?(_ any: Any?) {
+        guard let d = any as? [String: Any] else { return nil }
+        points = ((d["points"] as? [Any]) ?? []).compactMap { x in
+            guard let r = x as? [Any], r.count >= 2, let t = num(r[0]), let s = num(r[1]) else { return nil }
+            return Point(t: Date(timeIntervalSince1970: t), soc: Swift.max(0, Swift.min(100, s)),
+                         gridOn: r.count < 3 || (num(r[2]) ?? 1) != 0)
+        }.sorted { $0.t < $1.t }
+        guard points.count >= 2 else { return nil }
+        min = num(d["min"])
+        emptyAt = date(d["empty_at"])
+        fullAt = date(d["full_at"])
+        assumedOff = (d["assumed_off"] as? Bool) ?? false
+    }
+
+    /// Forecast SOC at a moment (linear between points), nil outside the window.
+    func soc(at t: Date) -> Double? {
+        guard let a = points.last(where: { $0.t <= t }), let b = points.first(where: { $0.t >= t }) else { return nil }
+        let span = b.t.timeIntervalSince(a.t)
+        return span <= 0 ? a.soc : a.soc + (b.soc - a.soc) * t.timeIntervalSince(a.t) / span
+    }
+}
+
+/// live.json battery_week: {at, verdict "ok"|"watch", tips [deep|cold|hot|capacity], text, health {...},
+/// week {...}, prev {...}}. Any field may be null: the view hides what is missing.
+struct BatteryWeekReport: Equatable, Sendable {
+    struct Stats: Equatable, Sendable {
+        var outKWh, inKWh, cycles, minSoc, lowHours, fullHours, deep, tempMin, tempMax: Double?
+        var minSocAt: Date?
+        init?(_ any: Any?) {
+            guard let d = any as? [String: Any] else { return nil }
+            outKWh = num(d["out_kwh"]); inKWh = num(d["in_kwh"]); cycles = num(d["cycles"])
+            minSoc = num(d["min_soc"]); minSocAt = date(d["min_soc_at"])
+            lowHours = num(d["low_hours"]); fullHours = num(d["full_hours"]); deep = num(d["deep"])
+            tempMin = num(d["temp_min"]); tempMax = num(d["temp_max"])
+        }
+    }
+    var at: Date?
+    var verdict: String?
+    var tips: [String]
+    var text: String?
+    var health: BatteryHealth?
+    var week: Stats?
+    var prev: Stats?
+
+    init?(_ any: Any?) {
+        guard let d = any as? [String: Any] else { return nil }
+        at = date(d["at"])
+        verdict = str(d["verdict"])
+        tips = ((d["tips"] as? [Any]) ?? []).compactMap(str).prefix(6).map { $0 }
+        text = str(d["text"])
+        health = BatteryHealth(d["health"])
+        week = Stats(d["week"])
+        prev = Stats(d["prev"])
+        if text == nil && week == nil && health == nil { return nil }
     }
 }

@@ -32,7 +32,7 @@ STATE = BOT / ".cloud-mirror"
 CONF = HERE / "cloud.conf"
 MARK = BOT / ".bot-in-cloud"
 TICK, PUSH_EVERY, BACKUP_EVERY, STALL = 5, 60, 7 * 86400, 330   # STALL: health writes every 2 min; TICK: menu bar requests reach the server within ~5 s
-HOME_ONLY = {"hubcast.py", "menubar.py", "menubar_ui.py"}      # never run on the server as bot code
+HOME_ONLY = {"hubcast.py", "menubar.py", "menubar_ui.py", "release.py", "conftest.py"}      # never run on the server as bot code
 # The screens' page also runs on the server (deye-hubweb: hubcast.py --no-cast, behind Caddy HTTPS), so the TV,
 # projector and Hub can read it while the Mac sleeps. Its copy lives in cloud/hub/, apart from the bot's *.py, so a
 # Hub edit never restarts the bot.

@@ -176,6 +176,9 @@ struct Live: Sendable {
     var insights = Insights()
     var etaFull: ChargeETA?      // bot's time to 100 % (only while charging)
     var batteryKWh: Double?      // rated Ah × battery volts, for the fallback estimate
+    var forecast: SocForecast?   // the bot's 24 h charge forecast (same as the Mini App's)
+    var batteryWeek: BatteryWeekReport?   // the bot's weekly battery report (every 6 h)
+    var batteryTemp: Double?     // BMS temperature, °C
 
     /// Time to 100 %: the bot's figure, or an estimate while clearly charging.
     var eta: ChargeETA? {
@@ -258,6 +261,9 @@ struct Live: Sendable {
             let v = raw["BatteryVoltage"].flatMap { (40...60).contains($0) ? $0 : nil } ?? 51.2
             batteryKWh = ah * v / 1000
         }
+        forecast = SocForecast(d["soc_forecast"])
+        batteryWeek = BatteryWeekReport(d["battery_week"])
+        batteryTemp = raw["BMSTemperature"] ?? raw["Temperature- Battery"] ?? raw["BatteryTemperature"]
         etaFull = ChargeETA(d["eta_full"]) ?? ChargeETA((d["charge"] as? [String: Any])?["eta_full"])
         for k in ["DailyConsumption", "DailyEnergyPurchased", "DailyChargingEnergy", "DailyDischargingEnergy",
                   "DailyActiveProduction", "PVDailyPowerGenerationActive", "DailyGridFeedIn"] {

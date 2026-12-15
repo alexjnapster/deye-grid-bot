@@ -696,8 +696,11 @@ struct BatteryHealthSection: View {
     @EnvironmentObject var store: Store
 
     var body: some View {
-        if let h = store.live.insights.health {
-            let c = h.status == "low" ? Palette.red : h.status == "watch" ? Palette.orange : Palette.green
+        if let r = store.live.batteryWeek {
+            BatteryWeekView(r: r)
+        } else if let h = store.live.insights.health {
+            let c = h.status == "low" ? Palette.red : h.status == "watch" ? Palette.orange
+                : h.status == "unknown" || !h.ready ? Color.secondary : Palette.green
             VStack(alignment: .leading, spacing: Space.s) {
                 SectionTitle(text: "Здоров'я батареї", symbol: "heart.text.square")
                 HStack(alignment: .center, spacing: Space.m) {
@@ -725,6 +728,13 @@ struct BatteryHealthSection: View {
                                  t < -2 ? Palette.orange : .primary)
                         }
                     }
+                    if let y = h.fadePctYear {
+                        Text(String(format: "Старіння: ≈%.1f%% ємності на рік", abs(y)))
+                            .font(.caption).foregroundStyle(abs(y) > 5 ? Palette.orange : .secondary)
+                    }
+                }
+                if let c = h.checked {
+                    Text("Перевірено \(Fmt.clock(c, tz: store.tz, now: store.now))").font(.caption2).foregroundStyle(.tertiary)
                 }
             }
         }
