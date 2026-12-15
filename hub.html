@@ -1420,6 +1420,8 @@ function layBeacon() {
 const beacon = on => fetch(`/api/tap?k=${encodeURIComponent(K)}&on=${encodeURIComponent(on)}`, { cache: 'no-store' }).catch(() => {});
 let downX = 0, downY = 0, downAt = 0;
 const PAGES = ['main', 'power', 'weather', 'church', 'cams', 'timers'];
+const lastTouch = { x: 0, y: 0 };
+addEventListener('touchend', ev => { const t = ev.changedTouches && ev.changedTouches[0]; if (t) { lastTouch.x = t.clientX; lastTouch.y = t.clientY; } }, { passive: true, capture: true });
 addEventListener('pointerdown', ev => { downX = ev.clientX; downY = ev.clientY; downAt = Date.now(); }, { passive: true });
 addEventListener('pointerup', ev => {
   if (Date.now() - tapAt < 400) return; tapAt = Date.now();
@@ -1432,12 +1434,19 @@ addEventListener('pointerup', ev => {
     return n === 'main' ? closeView() : openView(n, 30000, true);
   }
   if (Math.abs(dx) > 20 || Math.abs(dy) > 20) return;
-  const sec = ev.target.closest('section'), t = sec ? sec.className.split(' ').slice(0, 2).join('.') : (ev.target.closest('#view') ? 'view' : 'bg');
+  // What is under the finger, looking through decorative layers on top (the alert glow, comets): on the Hub a tap on a
+  // card reached only those layers, so the topmost element alone is not enough.
+  const px = ev.clientX || lastTouch.x, py = ev.clientY || lastTouch.y;   // some receivers report touch coordinates only on touch events
+  const under = [ev.target, ...(document.elementsFromPoint ? document.elementsFromPoint(px, py) : [])].filter(e => e && e.closest);
+  const pick = q => { for (const e of under) { const m = e.closest(q); if (m) return m; } return null; };
+  const sec = pick('section'), inView = view && pick('#view'), top = under[0];
+  const tgt = ev.target && ev.target.tagName ? (ev.target.id || ev.target.tagName.toLowerCase()) : 'x';
+  const t = sec ? sec.className.split(' ').slice(0, 2).join('.') : inView ? 'view' : `bg-${tgt}-${top ? (top.id || top.tagName.toLowerCase()) : 'x'}-${Math.round(px)}x${Math.round(py)}`;
   beacon(t);
-  const act = ev.target.closest('[data-act]');
+  const act = pick('[data-act]');
   if (act) return doAct(act.dataset.act, act.dataset);
-  if (ev.target.closest('#tchip')) { const r = (D.timers || []).find(t => t.state === 'ring'); return r ? tAct({ op: 'ack', id: r.id }) : openView('timers', 60000, true); }
-  if (ev.target.closest('#view')) return closeView();
+  if (pick('#tchip')) { const r = (D.timers || []).find(t => t.state === 'ring'); return r ? tAct({ op: 'ack', id: r.id }) : openView('timers', 60000, true); }
+  if (inView) return closeView();
   if (sec && sec.classList.contains('pw')) openView('power', 30000, true);
   else if (sec && sec.classList.contains('cm')) openView('cams', 30000, true);
   else if (sec && sec.classList.contains('ch')) openView('church', 30000, true);
