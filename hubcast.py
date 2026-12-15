@@ -181,6 +181,9 @@ class Music:
         self.selftest: Dict[str, Any] = {}
         self.playing_url = ""
         self.loaded_at = 0.0
+        self.final: Dict[str, Tuple[str, float]] = {}   # stream url -> (where it redirects, when checked)
+        self.seen_buf: Optional[int] = None
+        self.stages: Dict[str, Any] = {}
         threading.Thread(target=self._loop, name="music", daemon=True).start()
 
     def _save(self) -> None:
@@ -226,6 +229,11 @@ class Music:
         try:
             r = urllib.request.urlopen(urllib.request.Request(url, headers=self.UA), timeout=timeout)
             with r:
+                fin = r.geturl()   # where the stream redirects to: the speaker can go straight there (one hop less)
+                if fin and fin != url and fin.startswith(("http://", "https://")):
+                    self.final[url] = (fin, time.time())
+                else:
+                    self.final.pop(url, None)
                 mi = int(r.headers.get("icy-metaint") or 0)
                 if not 0 < mi <= 65536:
                     return bool(r.read(2048)), ""
@@ -276,13 +284,16 @@ class Music:
     def _wait(self, media: Any, secs: float, old: Any = None) -> Optional[str]:
         """Wait for PLAYING of the media session our load made (an older session still reporting PLAYING does not
         count); the last state seen otherwise."""
-        end, ps = time.time() + secs, None
+        t0 = time.time(); end, ps = t0 + secs, None
+        self.seen_buf = None
         while time.time() < end:
             st = media.status
             ps = getattr(st, "player_state", None)
+            if ps == "BUFFERING" and self.seen_buf is None:   # after our load, buffering is ours
+                self.seen_buf = int((time.time() - t0) * 1000)
             if ps == "PLAYING" and getattr(st, "media_session_id", None) != old:
                 return ps
-            time.sleep(0.2)
+            time.sleep(0.05)
         return ps
 
     def _play_on(self, dev: Any, media: Any, st: Dict[str, Any]) -> Optional[str]:
@@ -291,17 +302,24 @@ class Music:
         logo, meta = self._meta(st)
         for url in self._urls(st)[:2]:
             old = getattr(media.status, "media_session_id", None)
+            fin = self.final.get(url)
+            src = fin[0] if fin and time.time() - fin[1] < 1800 else url   # a redirect checked in the last 30 min
+            t0 = time.time()
             try:
-                media.play_media(url, st.get("type") or "audio/mpeg", title=st["name"], thumb=logo or None,
+                media.play_media(src, st.get("type") or "audio/mpeg", title=st["name"], thumb=logo or None,
                                  stream_type="LIVE", metadata=meta)
             except Exception as e:
                 log.info("music: load failed on %s (%s)", dev.cast_info.friendly_name, e)
                 continue
             if self._wait(media, self.GROUP_WAIT, old) == "PLAYING":
                 self.loaded_at = time.time()
+                self.stages = {"buffering_ms": self.seen_buf, "playing_ms": int((time.time() - t0) * 1000),
+                               "redirect_skipped": src != url}
                 self.fails[url] = 0
                 self.dead.discard(url)
                 return url
+            if src != url:
+                self.final.pop(url, None)   # the redirect target went stale: the next try uses the station's own url
             self.fails[url] = self.fails.get(url, 0) + 1
             log.info("music: %s not PLAYING in %.0f s (%s)", dev.cast_info.friendly_name, self.GROUP_WAIT,
                      getattr(media.status, "player_state", None))
@@ -691,7 +709,7 @@ class Music:
             sid = sid or next((s["id"] for s in self.stations if s["id"] not in self.hidden()), "")
             t0 = time.time()
             r = self.act({"op": "play", "target": name, "station": sid})
-            out.update(station=sid, play_ms=int((time.time() - t0) * 1000), mode=self.playing.get("mode"),
+            out.update(station=sid, play_ms=int((time.time() - t0) * 1000), stages=dict(self.stages), mode=self.playing.get("mode"),
                        phase=self.phase.get("phase"), error=r.get("error"))
             vols = {}
             for m, c in spk.items():

@@ -864,6 +864,21 @@ body.gl:not(.night) #g.solo { grid-template-columns: minmax(0,1fr) 0; column-gap
 .geq i { width: 4px; border-radius: 2px; background: var(--violet); transform-origin: bottom; animation: geq 1.1s ease-in-out infinite alternate; height: 18px; }
 .geq i:nth-child(2) { animation-delay: -.4s; } .geq i:nth-child(3) { animation-delay: -.8s; } .geq i:nth-child(4) { animation-delay: -.2s; }
 @keyframes geq { from { transform: scaleY(.3); } to { transform: scaleY(1); } }
+/* home affordances: the sections are always one tap away (a slim dock under the cards when nothing plays);
+   while music plays the ribbon is the bar, with big glowing controls. Tiles show a chevron: they open a page. */
+#g:not(.rib) .gd { display: flex; height: 60px; }
+#g .gd > div { flex-direction: row !important; width: auto !important; flex: 1 1 auto; max-width: 160px; padding: 0 10px !important; gap: 7px !important; font-size: 15.5px !important; color: var(--ink) !important; border-radius: 20px !important; }
+#g .gd > .tmd { max-width: none; flex: none; padding: 0 16px !important; color: #ffd79a !important; } #g .gd > .tmd b { font-variant-numeric: tabular-nums; margin-left: 4px; }
+#g .gd > div .ic { width: 22px !important; height: 22px !important; color: var(--ink2) !important; }
+.gtile { position: relative; } .gtile .chev { position: absolute; right: 18px; top: 20px; width: 8px; height: 8px; border-top: 2px solid rgba(255,255,255,.4); border-right: 2px solid rgba(255,255,255,.4); transform: rotate(45deg); }
+.gr .now { position: relative; overflow: hidden; box-shadow: inset 0 0 0 1px rgba(170,140,255,.35), 0 0 22px rgba(140,110,255,.22) !important; }
+.gr .now .nm { flex: 1; }
+.gr .now.t1 em { display: none; } .gr .now.t1 .nm { font-size: 15.5px; } .gr .now.t1 .nm small { font-size: 12.5px; }
+.gr .now.t2 .geq { display: none; } .gr .now.t2 .nm { font-size: 14px; line-height: 1.1; } .gr .now.t2 .nm small { font-size: 11.5px; line-height: 1.1; }
+.gr .rb { width: 52px !important; height: 52px !important; background: rgba(255,255,255,.14) !important; box-shadow: inset 0 1px 0 rgba(255,255,255,.2), inset 0 0 0 1px rgba(255,255,255,.16); }
+.gr .rb.pp { background: linear-gradient(160deg, #b9a4ff, #7c5cff) !important; color: #fff; box-shadow: 0 0 18px rgba(140,110,255,.55), inset 0 1px 0 rgba(255,255,255,.35); }
+.gr .art { position: relative; overflow: hidden; display: grid; place-items: center; font-size: 15px; font-weight: 800; color: #fff; background-image: linear-gradient(150deg, #8b6cff, #3b82f6); }
+.gr .art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; border-radius: 12px; background: #fff; }
 /* the dock: on touch only */
 .gd { grid-column: 1 / 3; display: none; gap: 10px; justify-content: center; height: 76px; }
 #g.touch .gd { display: flex; animation: gUp .5s var(--spring) both; }
@@ -876,6 +891,7 @@ body.gl:not(.night) #g.solo { grid-template-columns: minmax(0,1fr) 0; column-gap
 .ghint em { font-style: normal; color: var(--ink2); font-weight: 520; }
 .ghint.on { opacity: 1; transform: translate(-50%, 0); }
 #g .gt { transition: opacity .4s var(--ease); } #g.hinting .gt { opacity: 0; }
+#g .gt { padding-left: 56px; min-width: 0; } #g .gt .gclk { min-width: 0; text-align: right; overflow-wrap: anywhere; }   /* the 📌 holds the first 44 px of the top row on home */
 /* press: scale + light, on every tappable thing (pointer events: :active is unreliable on the Hub) */
 [data-act] { transition: transform .18s var(--ease), box-shadow .25s var(--ease), filter .25s; -webkit-tap-highlight-color: transparent; }
 [data-act].pressed { transform: scale(.965); filter: brightness(1.18); box-shadow: inset 0 1px 0 rgba(255,255,255,.3), 0 0 0 1px rgba(255,255,255,.22), 0 0 26px rgba(160,200,255,.28) !important; }
@@ -1744,7 +1760,9 @@ let tapAt = 0;
 function layBeacon() {
   if (TEST || TV) return;
   const cv = (navigator.userAgent.match(/Chrome\/(\d+)/) || [])[1] || 'x';
-  setTimeout(() => beacon(`L-c${cv}-w${innerWidth}x${innerHeight}-d${devicePixelRatio}`), 2500);
+  setTimeout(() => { let f = 'x'; try { const c = document.createElement('canvas').getContext('2d'), w = n => { c.font = '40px ' + n; return c.measureText('Відключення Wmi 20:31').width; };
+      f = w('Inter, monospace') !== w('monospace') ? 'inter' : w('"Google Sans", monospace') !== w('monospace') ? 'gsans' : w('Roboto, monospace') !== w('monospace') ? 'roboto' : 'other'; } catch (e) {}
+    beacon(`L-c${cv}-w${innerWidth}x${innerHeight}-d${devicePixelRatio}-s${screen.width}x${screen.height}-f${f}${/CrKey/.test(navigator.userAgent) ? '-crkey' : ''}`); }, 2500);
   setTimeout(() => { try { const c = new (window.AudioContext || window.webkitAudioContext)(); const st = c.state; c.close(); beacon('A-' + st); } catch (e) { beacon('A-none'); } }, 10500);   // lands ≈14.5 s after load: clear of the fps (≈9 s) and layout (≈17 s) reports (one per 2 s gets through)
   setTimeout(() => {
     const b = $('band'), c = b && b.querySelector('.chips'), pw = document.querySelector('.pw');
@@ -2139,7 +2157,7 @@ function onMusic(m) { mAsk = 0;
   M = m; try { renderGlance(); } catch (_) {} if (m.last && m.last.target && !mPick) mPick = m.last.target; if (viewKind === 'music' && view) drawMusic(); }
 let stLoading = null;
 function loadStations() {   // once; the grid redraws when the list arrives
-  if (ST.length || stLoading) return; stLoading = fetch('/radio/stations.json').then(r => r.json()).then(j => { ST = j || []; if (viewKind === 'music' && view) drawMusic(true); }).catch(() => { stLoading = null; });
+  if (ST.length || stLoading) return; stLoading = fetch('/radio/stations.json').then(r => r.json()).then(j => { ST = j || []; if (viewKind === 'music' && view) drawMusic(true); try { gSig = ''; renderGlance(); } catch (_) {} }).catch(() => { stLoading = null; });
 }
 function glowFrom(img) {   // the logo's average colour, lifted, as the page's one accent
   try { const c = document.createElement('canvas'); c.width = c.height = 8; const x = c.getContext('2d'); x.drawImage(img, 0, 0, 8, 8);
@@ -2629,7 +2647,7 @@ function gBatt(p, amber) {
   const tag = bw < -40 ? `+${kw(-bw)}` : bw > 40 ? `−${kw(bw)}` : 'у спокої';
   return `<div><div class="gmeter"><b>Батарея ${soc}%</b><span class="gtag">${tag}</span></div><div class="gbar ${amber ? 'amber' : soc < 25 ? 'red' : ''}"><i style="transform:scaleX(${(soc / 100).toFixed(3)})"></i></div></div>`;
 }
-const tile = (k, icon, v, s, act) => `<div class="gtile glass" data-act="g-open" data-k="${act}"><div class="gk">${ico(icon, 15)}${esc(k)}</div><div class="v">${esc(v)}</div><div class="s">${esc(s)}</div></div>`;
+const tile = (k, icon, v, s, act) => `<div class="gtile glass" data-act="g-open" data-k="${act}"><i class="chev"></i><div class="gk">${ico(icon, 15)}${esc(k)}</div><div class="v">${esc(v)}</div><div class="s">${esc(s)}</div></div>`;
 function gTiles(st, now) {
   const p = D.power || {}, w = D.weather || {}, out = [];
   const nx = txt('next').replace(/^Наступне відключення\s*/, '') || '—';
@@ -2698,11 +2716,12 @@ function gCap(st) {
 }
 function gRibbon() {
   const n = M && M.now && M.now.state && M.now.state !== 'IDLE' ? M.now : null, ts = gTimers().filter(t => t.state !== 'ring');
-  if (!n && !ts.length) return '';
+  if (!n) return '';   // a timer alone sits in the dock row (gDockHtml)
+  if (n && !ST.length) loadStations();
   const stn = n && (ST.find(x => x.id === n.station) || {});
-  const play = n ? `<div class="now glass">${n.station ? `<span class="art" data-act="g-open" data-k="music" style="background-image:url(/radio/${esc(n.station)}.png)"></span>` : ''}<span class="nm" data-act="g-open" data-k="music">${esc((stn && stn.name) || n.title || 'Радіо')}${n.song ? `<small>${esc(n.song)}</small>` : ''}</span>
+  const play = n ? `<div class="now glass">${n.station ? `<span class="art" data-act="g-open" data-k="music">${mono((stn && stn.name) || n.station)}<img src="/radio/${esc(n.station)}.png" alt="" onerror="this.remove()"></span>` : ''}<span class="nm" data-act="g-open" data-k="music">${esc((stn && stn.name) || n.station || 'Радіо')}${n.song ? `<small>${esc(n.song)}</small>` : ''}</span>
       ${n.state === 'PLAYING' ? '<span class="geq"><i></i><i></i><i></i><i></i></span>' : ''}<em>${esc(tName(n.target))}</em><span class="sp" style="flex:1"></span>
-      <span class="rb" data-act="m-prev">${ico('prev', 20)}</span><span class="rb" data-act="m-toggle">${ico(n.state === 'PLAYING' ? 'pause' : 'play', 20)}</span><span class="rb" data-act="m-next">${ico('next', 20)}</span></div>` : '<div style="flex:1"></div>';
+      <span class="rb" data-act="m-prev">${ico('prev', 20)}</span><span class="rb pp" data-act="m-toggle">${ico(n.state === 'PLAYING' ? 'pause' : 'play', 22)}</span><span class="rb" data-act="m-next">${ico('next', 20)}</span></div>` : '<div style="flex:1"></div>';
   const t = ts.sort((a, b) => tLeft(a) - tLeft(b))[0];
   return play + (t ? `<div class="tm glass" data-act="g-open" data-k="timers">${ico('timer', 20)}${esc(t.name)}<b class="gtl" data-id="${t.id}">${tfmt(tLeft(t))}</b></div>` : '');
 }
@@ -2719,16 +2738,34 @@ function renderGlance(force) {
   if (st !== gState) { const t = TINT[st] || TINT.day, b = document.body.style; b.setProperty('--a1', t[0]); b.setProperty('--a2', t[1]); b.setProperty('--a3', t[2]);
     g.style.setProperty('--gglow', t[3]); g.style.setProperty('--gdot', t[4]); g.classList.add('enter'); setTimeout(() => g.classList.remove('enter'), 900); }
   const rib = st === 'timer' || st === 'alert' ? '' : gRibbon(), hero = gHero(st, now), tiles = st === 'alert' || st === 'timer' && false ? '' : gTiles(st, now);
-  const sig = st + '|' + hero.replace(/<b class="gtl"[^>]*>[^<]*<\/b>|id="g(Clk|Air|Ch)">[^<]*/g, '') + '|' + tiles + '|' + rib.replace(/<b class="gtl"[^>]*>[^<]*<\/b>/g, '');
+  const sig = st + '|' + hero.replace(/<b class="gtl"[^>]*>[^<]*<\/b>|id="g(Clk|Air|Ch)">[^<]*/g, '') + '|' + tiles + '|' + rib.replace(/<b class="gtl"[^>]*>[^<]*<\/b>/g, '') + '|' + gTimers().map(t => t.id + t.state).join();
   gState = st;
   if (sig !== gSig || force) {
     gSig = sig; g.dataset.s = st; g.classList.toggle('solo', st === 'alert'); g.classList.toggle('rib', !!rib);
     g.classList.toggle('ring', st === 'timer' && gTimers().some(t => t.state === 'ring'));
     $('gCap').textContent = gCap(st); $('gHero').innerHTML = hero; $('gStack').innerHTML = tiles; gFit(); $('gRib').innerHTML = rib;
-    $('gDock').innerHTML = DOCK.filter(([k]) => (k !== 'cams' || (D.cams || []).some(c => c.at)) && (k !== 'family' || famHas()) && (k !== 'church' || D.church))
-      .map(([k, i, n]) => `<div class="glass" data-act="g-open" data-k="${k}">${ico(i, 26)}${n}</div>`).join('');
+    setTimeout(gFitCheck, 1500, sig);
+    requestAnimationFrame(() => { const nw = document.querySelector('#gRib .now'), nm = nw && nw.querySelector('.nm'); if (!nm) return;   // the text steps down until it fits (never cut)
+      const over = () => nm.scrollHeight > nw.clientHeight - 6; if (over()) { nw.classList.add('t1'); if (over()) nw.classList.add('t2'); } });
+    const tq = gTimers().filter(t => t.state !== 'ring').sort((a, b) => tLeft(a) - tLeft(b))[0];
+    $('gDock').innerHTML = (!rib && tq ? `<div class="glass tmd" data-act="g-open" data-k="timers">${ico('timer', 22)}<span>${esc(tq.name)}</span><b class="gtl" data-id="${tq.id}">${tfmt(tLeft(tq))}</b></div>` : '') + DOCK.filter(([k]) => (k !== 'cams' || (D.cams || []).some(c => c.at)) && (k !== 'family' || famHas()) && (k !== 'church' || D.church))
+      .filter(([k]) => !(tq && !rib && k === 'timers')).map(([k, i, n]) => `<div class="glass" data-act="g-open" data-k="${k}">${ico(i, 26)}${n}</div>`).join('');
   }
   gTick();
+}
+let gFitSent = {};
+function gFitCheck(sig) {   // on the Hub itself: anything of home cut by the screen edge or under ⌂/📌 is reported (once per layout per 10 min)
+  if (TEST || TV || sig !== gSig || !document.body.classList.contains('gl') || view) return;
+  const W = innerWidth, H = innerHeight, bad = [], R = e => e.getBoundingClientRect();
+  const nav = [...document.querySelectorAll('#hnav .hb')].filter(b => b.offsetParent).map(R);
+  for (const e of document.querySelectorAll('#g .gt > *, #gHero, #gStack > *, #gRib > *, #gDock > *')) {
+    const r = R(e); if (!r.width) continue;
+    if (r.right > W + 1 || r.bottom > H + 1 || r.left < -1 || r.top < -1) bad.push('edge-' + (e.id || e.className.split(' ')[0]));
+    if (e.scrollHeight > e.clientHeight + 2 && getComputedStyle(e).overflow !== 'visible') bad.push('cut-' + (e.id || e.className.split(' ')[0]));
+    for (const b of nav) if (r.left < b.right && r.right > b.left && r.top < b.bottom && r.bottom > b.top) bad.push('nav-' + (e.id || e.className.split(' ')[0]));
+  }
+  const k = gState + bad.join(); if (!bad.length || (gFitSent[k] || 0) > Date.now() - 600000) return;
+  gFitSent[k] = Date.now(); beacon(`fit${/CrKey/.test(navigator.userAgent) ? 'K' : ''}-${gState}-w${W}x${H}-${[...new Set(bad)].slice(0, 6).join('.')}`.slice(0, 120));
 }
 function gTick() {   // once a second: only the changing numbers, never a re-render
   if (!GL || !D || !document.body.classList.contains('gl')) return;
