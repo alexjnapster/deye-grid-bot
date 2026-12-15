@@ -157,10 +157,13 @@ def status_page(hub: Any, key: str) -> bytes:
     import html as _h
     d = hub.cfg.data
     def rj(n: str) -> Dict[str, Any]:
-        try:
-            return json.loads((d / n).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
+        # the data folder first; on the server it holds only links to the screens' files, the rest is in the bot folder
+        for folder in (d, HERE.parent.parent):
+            try:
+                return json.loads((folder / n).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+        return {}
     now = time.time()
     ago = lambda t: "—" if not t else (f"{int(now - t)} с тому" if now - t < 120 else f"{int((now - t) // 60)} хв тому")
     rel, health, wd, live = release_version(), rj("cloud-health.json"), rj("watchdog.json"), rj("live.json")

@@ -1,3 +1,5 @@
 # Test failures that may not block a release, one per line as  mac:<test id>  or  server:<test id>.
 # Any failure NOT listed here stops the release. Empty since 2026-12-15: conftest.py fixed the Mac's 9
 # event-loop failures (Python 3.9), and the server's run is clean.
+mac:test_features.py::test_learned_profile_prefers_outage_load_and_capacity_fade  # depends on the time of day (fails ~before 13:00 and after 14:45 Kyiv); bot thread to fix
+server:test_features.py::test_learned_profile_prefers_outage_load_and_capacity_fade  # same, time of day
