@@ -455,6 +455,10 @@ body.off .soc .arc { filter: drop-shadow(0 0 8px rgba(255,179,64,.3)); }
   will-change: transform; animation: comet 2s linear infinite; }
 .fx i.on { opacity: 1; }
 body.alert .fx i { animation: none; opacity: 0 !important; }
+.castrx section.glass { transition: transform .18s var(--ease); touch-action: none; } .castrx section.glass:active { transform: scale(.985); }
+.castrx #view::after { content: "Торкніться, щоб повернутися · гортайте вбік"; position: absolute; left: 0; right: 0; bottom: 14px; text-align: center;
+  font-size: 14px; font-weight: 600; color: rgba(255,255,255,.42); pointer-events: none; }
+.castrx, .castrx body { touch-action: none; user-select: none; -webkit-user-select: none; }
 body.alert .band.out, body.morning .band.out, body.gotime .band.out { animation: bandOut .72s var(--ease) both !important; pointer-events: none; }
 @keyframes bandOut { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(-14px) scale(.985); } }
 #app.settle > section.glass { animation: settle .7s var(--ease) both !important; }
@@ -495,6 +499,29 @@ body.viewing .aurora i, body.viewing .fx i, body.viewing .soc .sweep { animation
 #view .vh { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 14px; }
 #view .vh b { font-size: 30px; font-weight: 760; letter-spacing: -.02em; }
 #view .vh span { font-size: 18px; color: var(--ink2); font-weight: 600; }
+/* timers: big glass targets (≥ 64 px), one accent (amber) for a running timer, red only while one rings */
+.tmw { flex: 1; min-height: 0; display: grid; grid-template-columns: 430px 1fr; gap: 18px; }
+.tpre { display: grid; grid-template-columns: repeat(3, 1fr); grid-auto-rows: 64px; gap: 10px; align-content: start; }
+.tb { border-radius: 18px; background: rgba(255,255,255,.075); border: 1px solid rgba(255,255,255,.12); display: flex; flex-direction: column;
+  align-items: center; justify-content: center; font-size: 22px; font-weight: 720; letter-spacing: -.01em; transition: transform .16s var(--ease), background .2s; }
+.tb small { font-size: 13px; font-weight: 600; color: var(--ink2); margin-top: 1px; }
+.tb:active { transform: scale(.96); background: rgba(255,255,255,.16); }
+.tb.go { background: rgba(255,179,64,.22); border-color: rgba(255,179,64,.45); color: #ffd79a; }
+.tset { display: flex; flex-direction: column; gap: 10px; }
+.tset .disp { font-size: 64px; font-weight: 780; letter-spacing: -.03em; text-align: center; font-variant-numeric: tabular-nums; line-height: 1; padding: 6px 0 2px; }
+.tset .adj { display: grid; grid-template-columns: repeat(5, 1fr); grid-auto-rows: 58px; gap: 8px; }
+.tlist { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; min-height: 0; }
+.trow { display: grid; grid-template-columns: 1fr auto 64px 64px 64px; align-items: center; gap: 8px; padding: 8px 8px 8px 16px; border-radius: 18px;
+  background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.1); position: relative; overflow: hidden; }
+.trow .bar { position: absolute; left: 0; bottom: 0; height: 3px; background: #ffb340; transform-origin: left; }
+.trow b { font-size: 19px; font-weight: 700; } .trow .left { font-size: 34px; font-weight: 780; font-variant-numeric: tabular-nums; letter-spacing: -.02em; color: #ffd79a; }
+.trow.pause .left { color: var(--ink2); } .trow .tb { height: 56px; font-size: 20px; }
+.trow.ring { background: rgba(255,77,94,.18); border-color: rgba(255,77,94,.5); animation: ringP 1.2s ease-in-out infinite; } .trow.ring .left { color: #fff; }
+@keyframes ringP { 50% { background: rgba(255,77,94,.3); } }
+#tchip { position: fixed; left: 50%; bottom: 10px; transform: translate(-50%, 140%); z-index: 25; padding: 9px 18px; border-radius: 22px; font-size: 18px; font-weight: 700;
+  background: rgba(20,22,30,.72); border: 1px solid rgba(255,179,64,.4); color: #ffd79a; font-variant-numeric: tabular-nums; transition: transform .5s var(--ease); white-space: nowrap; }
+#tchip.on { transform: translate(-50%, 0); } #tchip.ring { border-color: rgba(255,77,94,.7); color: #fff; background: rgba(120,20,30,.8); animation: ringP 1.2s ease-in-out infinite; }
+body.viewing #tchip, body.night #tchip:not(.ring) { transform: translate(-50%, 140%); }
 .vcam { flex: 1; border-radius: 22px; background: #000 center bottom / 100% auto no-repeat; background-size: cover; background-position: 50% 100%; position: relative; overflow: hidden; }
 .vcam::before { content: ''; position: absolute; inset: 0; background: inherit; background-size: 110% auto; background-position: 50% 100%; }
 .vcam .chip { position: absolute; left: 14px; bottom: 14px; font-size: 18px; background: rgba(10,12,16,.6); color: #fff; padding: 6px 14px; border-radius: 16px; }
@@ -698,6 +725,7 @@ body.lite .soc .sweep, body.night .soc .sweep { display: none; }
   </div>
 </div>
 
+<div id="tchip"></div>
 <div id="view" aria-hidden="true"><div class="vin" id="vin"></div><div class="vfoot" id="vfoot"></div></div>
 
 <!-- TV only (?tv=1): moved into #tv by script -->
@@ -757,7 +785,10 @@ body.lite .soc .sweep, body.night .soc .sweep { display: none; }
 </div>
 
 <script>
-const K = new URLSearchParams(location.search).get('k') || '';
+// Our own Cast receiver (served at /cast/receiver.html, touch enabled on the Nest Hub): the key comes from hubcast in a
+// Cast message, never in the address Google's console stores; it is kept in localStorage for the page's own reloads.
+const CASTRX = /^\/cast\//.test(location.pathname);
+let K = new URLSearchParams(location.search).get('k') || (CASTRX ? (localStorage.getItem('hubk') || '') : '');
 window.addEventListener('error', e => { try { if (!/[?&]test=1/.test(location.search)) fetch(`/api/tap?k=${encodeURIComponent(K)}&on=${encodeURIComponent('E' + (e.lineno || 0) + '-' + String(e.message || '').replace(/\W+/g, '_').slice(0, 30))}`); } catch (_) {} });
 window.addEventListener('unhandledrejection', e => { try { if (!/[?&]test=1/.test(location.search)) fetch(`/api/tap?k=${encodeURIComponent(K)}&on=${encodeURIComponent('R-' + String(e.reason && e.reason.message || e.reason).replace(/\W+/g, '_').slice(0, 34))}`); } catch (_) {} });
 const $ = id => document.getElementById(id);
@@ -898,6 +929,7 @@ function setState() {
   } else if (was && !bandOutT) {
     const since = alertSince; alertSince = null;
     $('band').classList.add('out');
+    if (!TEST && !TV) sampleFps(1500).then(f => setTimeout(() => beacon('X-out-' + f), 2500));   // fps through the glide + settle, reported once
     bandOutT = setTimeout(() => {
       bandOutT = null; $('band').classList.remove('out'); B.classList.remove('alert');
       if (since) { clearMsg = `Відбій · тривала ${dur(Date.now() / 1000 - since)}`; clearUntil = Date.now() + 60000; setTimeout(renderAir, 60500); }
@@ -1377,7 +1409,7 @@ function layBeacon() {
   if (TEST || TV) return;
   const cv = (navigator.userAgent.match(/Chrome\/(\d+)/) || [])[1] || 'x';
   setTimeout(() => beacon(`L-c${cv}-w${innerWidth}x${innerHeight}-d${devicePixelRatio}`), 2500);
-  setTimeout(() => { try { const c = new (window.AudioContext || window.webkitAudioContext)(); const st = c.state; c.close(); beacon('A-' + st); } catch (e) { beacon('A-none'); } }, 5200);
+  setTimeout(() => { try { const c = new (window.AudioContext || window.webkitAudioContext)(); const st = c.state; c.close(); beacon('A-' + st); } catch (e) { beacon('A-none'); } }, 10500);   // lands ≈14.5 s after load: clear of the fps (≈9 s) and layout (≈17 s) reports (one per 2 s gets through)
   setTimeout(() => {
     const b = $('band'), c = b && b.querySelector('.chips'), pw = document.querySelector('.pw');
     if (!b || !document.body.classList.contains('alert')) return beacon('B-noalert');
@@ -1386,17 +1418,32 @@ function layBeacon() {
   }, 13000);
 }
 const beacon = on => fetch(`/api/tap?k=${encodeURIComponent(K)}&on=${encodeURIComponent(on)}`, { cache: 'no-store' }).catch(() => {});
-addEventListener('pointerdown', ev => {
-  if (Date.now() - tapAt < 700) return; tapAt = Date.now();
+let downX = 0, downY = 0, downAt = 0;
+const PAGES = ['main', 'power', 'weather', 'church', 'cams', 'timers'];
+addEventListener('pointerdown', ev => { downX = ev.clientX; downY = ev.clientY; downAt = Date.now(); }, { passive: true });
+addEventListener('pointerup', ev => {
+  if (Date.now() - tapAt < 400) return; tapAt = Date.now();
+  const dx = ev.clientX - downX, dy = ev.clientY - downY;
+  if (TV || !D) return;
+  if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.4 && Date.now() - downAt < 900) {   // a swipe: next / previous page
+    const have = PAGES.filter(p => p !== 'cams' || (D.cams || []).some(c => c.at));
+    const i = Math.max(0, have.indexOf(view || 'main')), n = have[(i + (dx < 0 ? 1 : -1) + have.length) % have.length];
+    beacon('swipe-' + n);
+    return n === 'main' ? closeView() : openView(n, 30000, true);
+  }
+  if (Math.abs(dx) > 20 || Math.abs(dy) > 20) return;
   const sec = ev.target.closest('section'), t = sec ? sec.className.split(' ').slice(0, 2).join('.') : (ev.target.closest('#view') ? 'view' : 'bg');
   beacon(t);
-  if (TV || !D) return;
+  const act = ev.target.closest('[data-act]');
+  if (act) return doAct(act.dataset.act, act.dataset);
+  if (ev.target.closest('#tchip')) { const r = (D.timers || []).find(t => t.state === 'ring'); return r ? tAct({ op: 'ack', id: r.id }) : openView('timers', 60000, true); }
   if (ev.target.closest('#view')) return closeView();
   if (sec && sec.classList.contains('pw')) openView('power', 30000, true);
   else if (sec && sec.classList.contains('cm')) openView('cams', 30000, true);
   else if (sec && sec.classList.contains('ch')) openView('church', 30000, true);
   else if (sec && sec.classList.contains('wx')) openView('weather', 30000, true);
 }, { passive: true });
+if (CASTRX) addEventListener('pointerdown', () => { if (view) { clearTimeout(viewTimer); viewTimer = setTimeout(closeView, 30000); } }, { passive: true });   // touching keeps a page open
 
 // ---- big views ----
 const ROT = ['church', 'cams', 'weather'], ROT_MS = 30000, NOROT = /[?&]rotate=0/.test(location.search);
@@ -1432,6 +1479,7 @@ let viewKind = '', vCam = 0, vCamBusy = false;
 function closeView() { clearTimeout(viewTimer); clearInterval(viewCamTimer); view = ''; $('view').classList.remove('show'); setTimeout(() => { if (!view) document.body.classList.remove('viewing'); }, 650); }
 function drawView(kind, refresh) {
   const v = $('vin'), now = Date.now() / 1000;
+  if (kind === 'timers') { if (!refresh) v.innerHTML = ''; return drawTimers(); }
   if (kind === 'cams') {
     const cams = (D.cams || []).filter(c => c.at); if (!cams.length) return closeView();
     if (!refresh) vCam = (vCam + 1) % cams.length;
@@ -1484,9 +1532,26 @@ function drawView(kind, refresh) {
 
 // ---- soft chime when the light comes back or goes: quiet, short, never at night; reports whether sound is allowed ----
 let actx = null;
+const chimeUrl = {};
+function chimeWav(notes) {   // two soft sine notes as a small WAV (22 kHz, 1.4 s), made once
+  const sr = 22050, n = Math.round(sr * 1.4), b = new DataView(new ArrayBuffer(44 + n * 2)), w = (o, t) => [...t].forEach((c, i) => b.setUint8(o + i, c.charCodeAt(0)));
+  w(0, 'RIFF'); b.setUint32(4, 36 + n * 2, true); w(8, 'WAVEfmt '); b.setUint32(16, 16, true); b.setUint16(20, 1, true); b.setUint16(22, 1, true);
+  b.setUint32(24, sr, true); b.setUint32(28, sr * 2, true); b.setUint16(32, 2, true); b.setUint16(34, 16, true); w(36, 'data'); b.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) { const t = i / sr; let v = 0;
+    notes.forEach((f, k) => { const s = t - k * .22; if (s >= 0) v += Math.sin(2 * Math.PI * f * s) * Math.min(1, s / .03) * Math.exp(-s * 6); });
+    b.setInt16(44 + i * 2, Math.max(-1, Math.min(1, v * .22)) * 32767, true); }
+  return URL.createObjectURL(new Blob([b], { type: 'audio/wav' }));
+}
+function chimeEl(up) {
+  const key = up ? 'up' : 'down';
+  chimeUrl[key] = chimeUrl[key] || chimeWav(up ? [659.3, 880] : [659.3, 493.9]);
+  const a = new Audio(chimeUrl[key]); a.volume = .6;
+  a.play().then(() => beacon('chime-el-ok'), e => beacon('chime-el-' + (e && e.name || 'x')));
+}
 function chime(up) {
   const h = +fTime.format(new Date()).split(':')[0];
   if (h < 6 || D.night || TV || /[?&]chime=0/.test(location.search)) return;
+  if (CASTRX) return chimeEl(up);
   try {
     actx = actx || new (window.AudioContext || window.webkitAudioContext)();
     if (actx.state === 'suspended') actx.resume();
@@ -1535,7 +1600,10 @@ let lastOK = 0, fails = 0, loadTimer = 0, etag = '', sseAt = 0;
 const TEST = /[?&]test=1/.test(location.search);
 let pageV = 0;
 function apply(d) {
-  if (d.page_v && pageV && d.page_v !== pageV && !TEST) { location.reload(); return; }  // hub.html was updated
+  if (d.page_v && pageV && d.page_v !== pageV && !TEST) {   // hub.html was updated
+    if (CASTRX) { document.body.classList.remove('ready'); beacon('swap'); setTimeout(() => location.reload(), 700); }   // our receiver: a soft fade, the app stays on screen
+    else location.reload();
+    return; }
   pageV = d.page_v || pageV;
   if (d.release) { const r = $('rel') || document.body.appendChild(Object.assign(document.createElement('div'), {id: 'rel'})); if (r.textContent !== 'v' + d.release) r.textContent = 'v' + d.release; }  // shared release number, ./release.sh
   D = d; lastOK = Date.now(); fails = 0;
@@ -1547,11 +1615,83 @@ function apply(d) {
 }
 // Pushed updates: the Mac sends new data the moment it lands (Server-Sent Events). The poll below stays as the
 // fallback and only fetches when the stream has been quiet for 45 s.
+let sseWait = 10000, errN = 0;
+function heal(why) {   // our receiver only: a stuck or broken page reloads itself, at most once per 30 min
+  try { const last = +localStorage.getItem('healAt') || 0; if (Date.now() - last < 1800000) return; localStorage.setItem('healAt', Date.now()); } catch (_) {}
+  beacon('heal-' + why); setTimeout(() => location.reload(), 1500);
+}
+if (CASTRX) {
+  addEventListener('error', () => { if (++errN >= 20) heal('errors'); });
+  setInterval(() => { errN = Math.max(0, errN - 5); if (lastOK && Date.now() - lastOK > 600000 && navigator.onLine !== false) heal('nodata'); }, 60000);
+}
+// ---- timers (kept by hubcast: they outlive reloads; the page counts down locally between updates) ----
+const T_PRESETS = [[60, '1 хв'], [180, '3 хв'], [300, '5 хв'], [600, '10 хв'], [900, '15 хв'], [1200, '20 хв'], [1800, '30 хв'], [2700, '45 хв'], [3600, '1 год'],
+  [480, 'Яйця', '8 хв'], [240, 'Чай', '4 хв'], [5400, 'Пральна', '1 год 30'], [2400, 'Духовка', '40 хв'], [600, 'Паста', '10 хв'], [1500, 'Рис', '25 хв']];
+let tSet = 300, tSkew = 0;
+const tLeft = t => Math.max(0, t.state === 'run' ? t.ends - (Date.now() / 1000 + tSkew) : t.state === 'pause' ? t.left : 0);
+const tfmt = s => { s = Math.ceil(s); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0'); };
+async function tAct(a) {
+  beacon('t-' + a.op);
+  try {
+    const r = await fetch(`/api/timers?k=${encodeURIComponent(K)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(a) });
+    const j = await r.json(); if (D) { D.timers = j.timers || []; drawTimers(); }
+  } catch (e) { beacon('t-fail'); }
+}
+function doAct(name, ds) {
+  if (view) { clearTimeout(viewTimer); viewTimer = setTimeout(closeView, 60000); }
+  if (name === 'tpre') return tAct({ op: 'add', sec: +ds.sec, name: ds.name });
+  if (name === 'tadj') { tSet = Math.max(10, Math.min(24 * 3600, tSet + +ds.d)); return drawTimers(); }
+  if (name === 'tgo') return tAct({ op: 'add', sec: tSet, name: 'Таймер ' + tfmt(tSet) });
+  if (['pause', 'resume', 'cancel', 'ack', 'plus'].includes(name)) return tAct({ op: name, id: ds.id, sec: 60 });
+}
+function drawTimers() {
+  const ts = (D && D.timers) || [], chip = $('tchip');
+  if (!TV) {
+    const ring = ts.find(t => t.state === 'ring'), run = ts.filter(t => t.state !== 'ring').sort((a, b) => tLeft(a) - tLeft(b));
+    chip.className = ring ? 'on ring' : run.length ? 'on' : '';
+    chip.textContent = ring ? `⏰ ${ring.name} — готово · торкніться` : run.length ? `⏱ ${run[0].name} · ${tfmt(tLeft(run[0]))}${run.length > 1 ? ` · ще ${run.length - 1}` : ''}` : '';
+  }
+  if (viewKind !== 'timers' || !view) return;
+  const v = $('vin');
+  if (!v.querySelector('.tmw')) v.innerHTML = `<div class="vh"><b>Таймери</b><span>торкніться пресета, щоб запустити</span></div>
+    <div class="tmw"><div class="tpre">${T_PRESETS.map(([s, a, b]) => `<div class="tb" data-act="tpre" data-sec="${s}" data-name="${esc(b ? a : 'Таймер ' + a)}">${a}${b ? `<small>${b}</small>` : ''}</div>`).join('')}</div>
+      <div class="tset"><div class="disp" id="tdisp"></div>
+        <div class="adj">${[[-300, '−5 хв'], [-60, '−1 хв'], [-10, '−10 с'], [10, '+10 с'], [60, '+1 хв']].map(([d, l]) => `<div class="tb" data-act="tadj" data-d="${d}">${l}</div>`).join('')}
+          ${[[300, '+5 хв'], [600, '+10 хв'], [1800, '+30 хв'], [3600, '+1 год']].map(([d, l]) => `<div class="tb" data-act="tadj" data-d="${d}">${l}</div>`).join('')}<div class="tb go" data-act="tgo">Старт</div></div>
+        <div class="tlist" id="tlist"></div></div></div>`;
+  $('tdisp').textContent = tfmt(tSet);
+  const sig = ts.map(t => t.id + t.state).join();
+  const list = $('tlist');
+  if (list.dataset.sig !== sig) {
+    list.dataset.sig = sig;
+    list.innerHTML = ts.map(t => `<div class="trow ${t.state}" data-id="${t.id}"><b>${esc(t.name)}</b><span class="left"></span>
+      ${t.state === 'ring' ? `<div class="tb go" data-act="ack" data-id="${t.id}" style="grid-column:span 3">Готово</div>` :
+        `<div class="tb" data-act="plus" data-id="${t.id}">+1</div><div class="tb" data-act="${t.state === 'run' ? 'pause' : 'resume'}" data-id="${t.id}">${t.state === 'run' ? '❚❚' : '▶'}</div><div class="tb" data-act="cancel" data-id="${t.id}">✕</div>`}<i class="bar"></i></div>`).join('')
+      || '<div class="faint" style="text-align:center;padding:14px;font-size:17px">Таймерів немає</div>';
+  }
+  ts.forEach(t => { const r = list.querySelector(`[data-id="${t.id}"]`); if (!r) return; const l = tLeft(t);
+    r.querySelector('.left').textContent = t.state === 'ring' ? '0:00' : tfmt(l); r.querySelector('.bar').style.transform = `scaleX(${t.total ? (1 - l / t.total).toFixed(3) : 1})`; });
+}
+let ringAt = 0, ringSeen = '';
+function timerTick() {
+  const ts = (D && D.timers) || []; if (TV || !D) return;
+  ts.forEach(t => { if (t.state === 'run' && tLeft(t) <= 0) t.state = 'ring'; });
+  drawTimers();
+  const ring = ts.filter(t => t.state === 'ring');
+  if (ring.length && !(viewKind === 'timers' && view) && ringSeen !== ring.map(t => t.id).join()) { ringSeen = ring.map(t => t.id).join(); openView('timers', 120000, true); }
+  if (ring.length && Date.now() - ringAt > 3000 && ring.some(t => Date.now() / 1000 + tSkew - t.ends < 120)) { ringAt = Date.now(); alarmSound(); }
+}
+function alarmSound() {   // a soft three-note bell, never loud; quieter at night
+  chimeUrl.alarm = chimeUrl.alarm || chimeWav([784, 988, 1175]);
+  const a = new Audio(chimeUrl.alarm); a.volume = D.night ? .3 : .5;
+  a.play().catch(() => { try { chime(true); } catch (_) {} });
+}
+setInterval(timerTick, 1000);
 function stream() {
   if (!window.EventSource) return;
   const es = new EventSource(`/api/hub/stream?k=${encodeURIComponent(K)}${TV ? '&tv=1' : ''}`);
-  es.addEventListener('hub', ev => { sseAt = Date.now(); try { apply(JSON.parse(ev.data)); } catch (e) { console.error(e); } });
-  es.onerror = () => { if (es.readyState === 2) setTimeout(stream, 10000); };  // closed for good: start a new one
+  es.addEventListener('hub', ev => { sseAt = Date.now(); sseWait = 10000; try { apply(JSON.parse(ev.data)); } catch (e) { console.error(e); } });
+  es.onerror = () => { if (es.readyState === 2) { setTimeout(stream, sseWait); sseWait = Math.min(sseWait * 2, 120000); } };  // closed for good: a new one, 10 s → 2 min
 }
 async function load() {
   clearTimeout(loadTimer);
@@ -1761,7 +1901,34 @@ function drawChart(pts, spans) {
 if (TV) setupTV();
 
 document.body.classList.toggle('pre', !/[?&]glass=blur/.test(location.search));
-load(); stream(); tick(); if (!TV) setTimeout(rotate, ROT_MS);
+function boot() { load(); stream(); tick(); if (!TV) setTimeout(rotate, ROT_MS); }
+if (CASTRX) {
+  document.documentElement.classList.add('castrx');
+  const NS = 'urn:x-cast:dev.deye.hub';
+  let booted = false;
+  const go = () => { if (!booted && K) { booted = true; boot(); } };
+  const sdk = document.createElement('script');
+  sdk.src = 'https://www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js';
+  sdk.onload = () => {
+    try {
+      const ctx = cast.framework.CastReceiverContext.getInstance();
+      ctx.addCustomMessageListener(NS, e => {
+        const m = e.data || {};
+        if (m.k && m.k !== K) { const fresh = !!K; K = String(m.k); try { localStorage.setItem('hubk', K); } catch (_) {} if (fresh) location.reload(); }
+        go();
+        try { ctx.sendCustomMessage(NS, e.senderId, { ok: true, v: (D && D.release) || '' }); } catch (_) {}
+      });
+      const o = new cast.framework.CastReceiverOptions();
+      o.disableIdleTimeout = true; o.skipPlayersLoad = true; o.maxInactivity = 3600;
+      o.uiConfig = new cast.framework.ui.UiConfig(); o.uiConfig.touchScreenOptimizedApp = true;   // no media player: the page gets the screen and the touches
+      o.customNamespaces = { [NS]: cast.framework.system.MessageType.JSON };
+      ctx.start(o);
+    } catch (e) { go(); }
+  };
+  sdk.onerror = go;
+  document.head.appendChild(sdk);
+  setTimeout(go, 6000);   // a kept key: start even if no sender speaks
+} else boot();
 setTimeout(() => document.body.classList.add('ready'), 4000);  // never stay black if the data is slow
 setInterval(tick, 1000);
 setTimeout(() => location.reload(), 6 * 3600 * 1000);

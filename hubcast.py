@@ -60,11 +60,81 @@ HERE = Path(__file__).resolve().parent
 log = logging.getLogger("hubcast")
 
 DASHCAST_APP = "84912283"
+RX_NS = "urn:x-cast:dev.deye.hub"   # our receiver's message channel: hubcast sends it the page key
 IDLE_APPS = {None, "", "E8C28D3C"}  # nothing / Backdrop (the ambient home screen)
 IDLE_NAMES = {"backdrop", "ambient", "photo frame", "home screen"}
 
 
 # ---------------------------------------------------------------- settings ----
+class Timers:
+    """Kitchen timers for the Hub page, kept here so they outlive page reloads and a switch between this Mac's page and
+    the server's (each keeps its own). States: run (ends at), pause (left), ring (ended; until tapped or 2 min)."""
+    RING = 120
+    MAX = 12
+
+    def __init__(self, path: Path):
+        self.path, self.lock = path, threading.Lock()
+        try:
+            self.items: List[Dict[str, Any]] = json.loads(path.read_text())
+        except Exception:
+            self.items = []
+
+    def _save(self) -> None:
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.items, ensure_ascii=False))
+            os.replace(tmp, self.path)
+        except OSError as e:
+            log.warning("timers not saved (%s)", e)
+
+    def view(self, now: float) -> List[Dict[str, Any]]:
+        with self.lock:
+            out, keep = [], []
+            for t in self.items:
+                if t["state"] == "run" and t["ends"] <= now:
+                    t["state"] = "ring"
+                if t["state"] == "ring" and now - t["ends"] > self.RING:
+                    continue   # rang for 2 min unanswered: gone
+                keep.append(t)
+                out.append(dict(t))
+            if len(keep) != len(self.items):
+                self.items = keep
+                self._save()
+            return out
+
+    def act(self, a: Dict[str, Any], now: float) -> bool:
+        op, tid = str(a.get("op") or ""), str(a.get("id") or "")[:16]
+        with self.lock:
+            t = next((x for x in self.items if x["id"] == tid), None)
+            if op == "add":
+                sec = int(float(a.get("sec") or 0))
+                if not 5 <= sec <= 24 * 3600 or len(self.items) >= self.MAX:
+                    return False
+                name = re.sub(r"[\x00-\x1f<>]", "", str(a.get("name") or ""))[:24] or "Таймер"
+                self.items.append({"id": secrets.token_hex(4), "name": name, "total": sec, "ends": now + sec,
+                                   "left": sec, "state": "run"})
+            elif t is None:
+                return False
+            elif op == "pause" and t["state"] == "run":
+                t.update(state="pause", left=max(1, round(t["ends"] - now)))
+            elif op == "resume" and t["state"] == "pause":
+                t.update(state="run", ends=now + t["left"])
+            elif op == "plus" and t["state"] in ("run", "pause"):
+                d = max(-3600, min(3600, int(float(a.get("sec") or 60))))
+                if t["state"] == "run":
+                    t["ends"] = max(now + 5, t["ends"] + d)
+                else:
+                    t["left"] = max(5, t["left"] + d)
+                t["total"] = max(t["total"], t["left"] if t["state"] == "pause" else round(t["ends"] - now))
+            elif op in ("cancel", "ack"):
+                self.items.remove(t)
+            else:
+                return False
+            self._save()
+            return True
+
+
 def hub_file() -> Path:
     """The page the screens get: the released copy (./release.sh puts it in .release/) when there is one, so
     edits to hub.html reach the Hub only with a release (one reload per release), else hub.html itself."""
@@ -80,6 +150,61 @@ def release_version() -> str:
         except OSError:
             pass
     return ""
+
+
+def status_page(hub: Any, key: str) -> bytes:
+    """/status: the whole home system on one page (versions, server, watchdog, cameras, links). Read-only."""
+    import html as _h
+    d = hub.cfg.data
+    def rj(n: str) -> Dict[str, Any]:
+        try:
+            return json.loads((d / n).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+    now = time.time()
+    ago = lambda t: "—" if not t else (f"{int(now - t)} с тому" if now - t < 120 else f"{int((now - t) // 60)} хв тому")
+    rel, health, wd, live = release_version(), rj("cloud-health.json"), rj("watchdog.json"), rj("live.json")
+    rows = []
+    def row(ok: Any, name: str, detail: str) -> None:
+        mark = {True: "ok", False: "bad"}.get(ok, "na")
+        rows.append(f'<tr class="{mark}"><td>{"●"}</td><td>{_h.escape(name)}</td><td>{_h.escape(str(detail))}</td></tr>')
+    row(True, "Версія системи", rel or "?")
+    if health:
+        row(bool(health.get("ok")), "Сервер", f"бот {health.get('service')}, v{health.get('version') or '?'}, дані {health.get('live_age_s')} с, "
+            f"пам'ять {health.get('mem_avail_mb')} МБ, диск {health.get('disk_free_mb')} МБ, перевірено {ago(health.get('checked'))}"
+            + ("; " + "; ".join(health.get("problems") or []) if health.get("problems") else ""))
+    grid = {"on": "є", "off": "немає"}.get(live.get("grid"), "?")
+    soc = live.get("soc")
+    row(bool(live), "Живі дані", f"світло {grid}, заряд {round(soc) if isinstance(soc, (int, float)) else '?'}%, записано {ago(live.get('written') if isinstance(live.get('written'), (int, float)) else None)}")
+    names = {"server_bot": "Бот на сервері", "server_page": "Сторінка екранів (сервер)", "mirror": "Зв'язок Mac ↔ сервер",
+             "hubcast": "Nest Hub (hubcast)", "cameras": "Камери", "widget": "Віджет на Mac", "tv_agent": "Агент ТВ", "disk": "Диск Mac"}
+    for k, v in (wd.get("parts") or {}).items():
+        row(v.get("ok"), names.get(k, k), (v.get("detail") or "") + (f" · полагоджено: {v['action']}" if v.get("action") and v.get("fails") == 0 and now - (v.get("fixed_at") or 0) < 86400 else ""))
+    nt = rj("nightly.json")
+    if nt:
+        row(bool(nt.get("ok")), "Нічний стрес-тест", (f"v{nt.get('version')}, {ago(nt.get('at'))}, {nt.get('took_s')} с: "
+            + ("усе пройшло" if nt.get("ok") else "не пройшли: " + ", ".join((nt.get("failed") or [])[:4]))))
+    for c in hub.cams.info():
+        row(not c.get("error"), f"Камера «{c.get('name')}»", c.get("error") or (f"кадр {ago(c.get('at'))}" if c.get("at") else "чекає, поки хтось дивиться"))
+    k = urllib_quote(key)
+    links = [("Сторінка Hub", f"/?k={k}"), ("Вигляд для ТВ", f"/?k={k}&tv=1"), ("Дані (JSON)", f"/api/hub?k={k}")]
+    body = (
+        '<!doctype html><html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<meta http-equiv="refresh" content="30"><title>Стан домашньої системи</title><style>'
+        'body{font:15px/1.45 -apple-system,system-ui,sans-serif;margin:0;padding:20px;background:#101218;color:#e8eaf0}'
+        'h1{font-size:20px;margin:0 0 4px}p.s{color:#8a90a0;margin:0 0 16px}table{border-collapse:collapse;width:100%;max-width:900px}'
+        'td{padding:8px 10px;border-bottom:1px solid #22262f;vertical-align:top}td:first-child{width:14px}'
+        'tr.ok td:first-child{color:#4fd18b}tr.bad td:first-child{color:#ff6b6b}tr.na td:first-child{color:#777}'
+        'td:nth-child(2){white-space:nowrap;font-weight:600}a{color:#7fb4ff;margin-right:14px}</style></head><body>'
+        f'<h1>Стан домашньої системи</h1><p class="s">v{_h.escape(rel or "?")} · сторож перевіряв {ago(wd.get("checked"))} · оновлюється кожні 30 с</p>'
+        f'<table>{"".join(rows)}</table><p style="margin-top:18px">'
+        + "".join(f'<a href="{_h.escape(u)}">{_h.escape(t)}</a>' for t, u in links) + "</p></body></html>")
+    return body.encode()
+
+
+def urllib_quote(v: str) -> str:
+    from urllib.parse import quote
+    return quote(v, safe="")
 
 
 def read_env(path: Path) -> Dict[str, str]:
@@ -131,6 +256,9 @@ class Cfg:
         # The page the Hub shows: the server's copy (keeps updating while this Mac sleeps; cameras come from here when
         # awake) when HUB_CAST_URL is set and answers, else this Mac's page on the LAN as before.
         self.cast_url = g("HUB_CAST_URL")
+        # Our own Cast receiver (Cast Developer Console app id; the page is <HUB_CAST_URL host>/cast/receiver.html and lets
+        # the Hub's touch screen through). Empty: DashCast as before. A launch that fails falls back to DashCast for 6 h.
+        self.cast_app = g("HUB_CAST_APP_ID", "").strip().upper()
         self.queue = g("SCHEDULE_QUEUE", "1.1")
         self.city = g("SCHEDULE_CITY", "дніпро").lower()
         # Where the bot's files are (live.json, schedule.json, history.db; church.json is written there too).
@@ -698,7 +826,7 @@ def fetch_weather(cfg: Cfg) -> Dict[str, Any]:
             "code": cur.get("weather_code"), "day": cur.get("is_day", 1), "wind": cur.get("wind_speed_10m"),
             "gusts": cur.get("wind_gusts_10m"), "humidity": cur.get("relative_humidity_2m"), "mm": cur.get("precipitation"),
             "uv": (days[0].get("uv") if days else None), "nowcast": nowcast, "air": air,
-            "models": "ICON (DWD) · ECMWF", "hours": hours[:8], "days": days[:6], "at": time.time()}
+            "models": "ICON (DWD) · ECMWF", "hours": hours[:8], "days": days[:7], "at": time.time()}
 
 
 DAYS = [(r"понеділ|понедел|monday|^mon", 0), (r"вівтор|вторн|tuesday|^tue", 1), (r"серед|сред|wednesday|^wed", 2),
@@ -1183,14 +1311,58 @@ class Cameras:
             time.sleep(self.cfg.cam_seconds)
 
 
+class ServerShare:
+    """One source for the outside data (weather + air, church events): the server's page fetches them, and the
+    Mac's hubcast takes them from there in one small request every 4 min instead of calling the same APIs again.
+    Only on the Mac (it knows the server's address); if the server can't be reached or its value is stale, the
+    Mac fetches by itself as before, so the Hub keeps working when the server is away."""
+
+    def __init__(self) -> None:
+        self.lock, self.at, self.value = threading.Lock(), 0.0, None
+        try:
+            host = (HERE / "cloud" / "web_host.txt").read_text().strip()
+            key = (HERE / "server_web_token.txt").read_text().strip()
+            self.url = f"https://{host}/api/hub?k={urllib_quote(key)}" if host and key else ""
+        except OSError:
+            self.url = ""
+
+    def get(self, field: str) -> Any:
+        if not self.url:
+            raise LookupError("no server")
+        with self.lock:
+            if self.value is None or time.time() - self.at > 240:
+                import urllib.request
+                with urllib.request.urlopen(self.url, timeout=10) as r:
+                    self.value, self.at = json.loads(r.read()), time.time()
+        v = (self.value or {}).get(field)
+        if not v or (isinstance(v, dict) and (v.get("stale") or v.get("error"))):
+            raise LookupError(f"server has no fresh {field}")
+        return v
+
+
+SHARE = ServerShare()
+
+
+def shared(field: str, direct):
+    """The server's copy when it is fresh, else our own fetch."""
+    def fn():
+        try:
+            return SHARE.get(field)
+        except Exception as e:
+            log.debug("%s from the server: %s; fetching here", field, e)
+            return direct()
+    return fn
+
+
 # ------------------------------------------------------------------ state ----
 class Hub:
     def __init__(self, cfg: Cfg):
         self.cfg = cfg
-        self.weather = Cached(600, lambda: fetch_weather(cfg), "weather")
+        self.weather = Cached(600, shared("weather", lambda: fetch_weather(cfg)), "weather")
         self.songs = ChurchSongs(cfg)
-        self.church = Cached(300, lambda: fetch_church(cfg), "church")  # Church UA every 5 min (was 15)
+        self.church = Cached(300, shared("church", lambda: fetch_church(cfg)), "church")  # Church UA every 5 min (was 15)
         self.cams = Cameras(cfg)
+        self.timers = Timers(HERE / ".state" / "timers.json")
         self.cast_state: Dict[str, Any] = {}
         self._good: Dict[str, Tuple[float, Dict[str, Any]]] = {}  # name -> (mtime, last good value)
         self._payload: Dict[bool, Tuple[float, bytes, bytes]] = {}
@@ -1344,6 +1516,7 @@ class Hub:
             "page_v": int(hub_file().stat().st_mtime),
             "release": release_version(),
             "played": self.cast_state.get("played"),
+            "timers": self.timers.view(now),
         }
 
 
@@ -1413,13 +1586,36 @@ def make_handler(hub: Hub, key: str):
         def _refuse(self):
             self._send(405, b"method not allowed", "text/plain")
 
-        do_POST = do_PUT = do_DELETE = do_PATCH = _refuse
+        do_PUT = do_DELETE = do_PATCH = _refuse
+
+        def do_POST(self):
+            """Only the Hub page's own actions (timers for now): key in the address, a small JSON body."""
+            u = urlparse(self.path)
+            if len(self.path) > 2048 or not secrets.compare_digest((parse_qs(u.query).get("k") or [""])[0], key):
+                return self._send(403, b"forbidden", "text/plain")
+            if u.path != "/api/timers":
+                return self._refuse()
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                if not 0 < n <= 2048:
+                    return self._send(413, b"too big", "text/plain")
+                a = json.loads(self.rfile.read(n))
+                assert isinstance(a, dict)
+            except Exception:
+                return self._send(400, b"bad request", "text/plain")
+            ok = hub.timers.act(a, time.time())
+            hub.bump("timers")
+            raw = json.dumps({"ok": ok, "timers": hub.timers.view(time.time())}, ensure_ascii=False).encode()
+            return self._send(200 if ok else 409, raw, "application/json; charset=utf-8")
 
         def do_GET(self):
             if len(self.path) > 2048:
                 return self._send(414, b"too long", "text/plain")
             u = urlparse(self.path)
             q = parse_qs(u.query)
+            if u.path == "/cast/receiver.html":   # our Cast receiver: the page only, its key comes in a Cast message
+                raw, gz = hub.page()
+                return self._send(200, raw, "text/html; charset=utf-8", {"Cache-Control": "no-cache"}, gz=gz)
             if not secrets.compare_digest((q.get("k") or [""])[0], key):
                 return self._send(403, b"forbidden", "text/plain")
             ip = self.client_address[0]
@@ -1435,6 +1631,8 @@ def make_handler(hub: Hub, key: str):
                 if self.headers.get("If-None-Match") == tag:
                     return self._send(304, b"", "application/json", {"ETag": tag})
                 return self._send(200, raw, "application/json; charset=utf-8", {"ETag": tag}, gz=gz)
+            if u.path == "/status":
+                return self._send(200, status_page(hub, key), "text/html; charset=utf-8")
             if u.path == "/api/tap":  # touch probe: does a tap on the cast page reach it? (one line per 2 s at most)
                 if time.time() - _SEEN.get(("tap", ip), 0) > 2:
                     _SEEN[("tap", ip)] = time.time()
@@ -1481,6 +1679,8 @@ class Supervisor:
         self.hub, self.key = hub, key
         self.cast = None
         self.dash = None
+        self.rx = None
+        self.rx_at = 0.0
         self.browser = None
         self.ours_since: Optional[float] = None
         self.hold_until = 0.0
@@ -1506,7 +1706,7 @@ class Supervisor:
         try:  # what was just played, for a quiet «Щойно грало» line on the page
             md = getattr(status, "media_metadata", None) or {}
             title = md.get("title") or md.get("songName")
-            if title and self.cast and getattr(self.cast.status, "app_id", None) != DASHCAST_APP:
+            if title and self.cast and not self.ours_app(getattr(self.cast.status, "app_id", None)):
                 self.hub.cast_state["played"] = {"title": str(title)[:80],
                                                  "artist": str(md.get("artist") or md.get("albumArtist") or "")[:60],
                                                  "at": time.time()}
@@ -1522,10 +1722,29 @@ class Supervisor:
         self.hub.payload_bytes()  # warm: the page's first request is served from cache
         url = self.url()
         log.info("Casting %s (%s)", url.split("?")[0], why)
-        self.dash.load_url(url, force=False)
+        if self.rx_on(now) and getattr(self, "cast_to", "") == "server":
+            log.info("Casting our receiver app %s (%s)", self.hub.cfg.cast_app, why)
+            self.rx_at = now
+            self.rx.launch(callback_function=lambda *a: self.rx_key(), force_launch=True)
+        else:
+            self.dash.load_url(url, force=False)
         self.last_cast = now
         self.hold_until = now + 20
         self.ours_since = None
+
+    def rx_on(self, now: float) -> bool:
+        return bool(self.hub.cfg.cast_app and self.rx is not None and now >= getattr(self, "rx_off_until", 0))
+
+    def rx_key(self) -> None:
+        """Hand our receiver the page key (in a Cast message: never in the address the console stores)."""
+        try:
+            k = (parse_qs(urlparse(self.hub.cfg.cast_url).query).get("k") or [""])[0]   # the server page's own key
+            self.rx.send_message({"k": k})
+        except Exception as e:
+            log.info("receiver key not sent (%s)", e)
+
+    def ours_app(self, app: Any) -> bool:
+        return app == DASHCAST_APP or bool(self.hub.cfg.cast_app and app == self.hub.cfg.cast_app)
 
     def _host(self) -> Optional[str]:
         ci = getattr(self.cast, "cast_info", None)
@@ -1612,6 +1831,11 @@ class Supervisor:
         self.cast.wait(timeout=15)
         self.dash = DashCastController()
         self.cast.register_handler(self.dash)
+        self.rx = None
+        if self.hub.cfg.cast_app:
+            from pychromecast.controllers import BaseController
+            self.rx = BaseController(RX_NS, self.hub.cfg.cast_app)
+            self.cast.register_handler(self.rx)
         try:
             self.cast.register_status_listener(self)
             self.cast.media_controller.register_status_listener(self)
@@ -1626,7 +1850,17 @@ class Supervisor:
         st = self.cast.status
         app = getattr(st, "app_id", None)
         disp = (getattr(st, "display_name", None) or "").lower()
-        ours = app == DASHCAST_APP
+        ours = self.ours_app(app)
+        if self.rx_at:   # our receiver was asked for: on screen within 30 s, else DashCast for the next 6 h
+            if app == self.hub.cfg.cast_app:
+                self.rx_at = 0.0
+                self.rx_key()
+            elif now - self.rx_at > 30:
+                self.rx_at = 0.0
+                self.rx_off_until = now + 6 * 3600
+                self.last_cast = 0.0
+                log.warning("Our receiver app %s did not open (Hub shows %s): DashCast for 6 h", self.hub.cfg.cast_app,
+                            app)
         idle = app in IDLE_APPS or disp in IDLE_NAMES
         # A new hub.html: reload it on the Hub right away, but only while the Hub is showing our page.
         try:
@@ -1637,6 +1871,9 @@ class Supervisor:
             self.page_mt = mt
         elif ours and mt and mt != self.page_mt and self.dash is not None:
             self.page_mt = mt
+            if app != DASHCAST_APP:   # our receiver reloads itself softly on the new version: no relaunch, no blink
+                log.info("hub.html changed: our receiver reloads it in place")
+                return
             # DashCast ignores a new address while it runs, so close it and open it again at once (no backoff:
             # this close is ours, not a person's). The Hub shows its home screen for a few seconds in between.
             self.cast.quit_app()
@@ -1652,7 +1889,7 @@ class Supervisor:
                                    hold_until=self.hold_until, checked=now)
         name = disp or str(app)
         if (app, disp) != self.seen:  # log every change of what the Hub shows, with the decision
-            prev_ours, self.seen = self.seen[0] == DASHCAST_APP, (app, disp)
+            prev_ours, self.seen = self.ours_app(self.seen[0]), (app, disp)
             log.info("Hub shows: %s%s", name, " (idle)" if idle else "")
             if ours and self.other_ended:
                 log.info("Dashboard back on screen %.0f s after %s ended", now - self.other_ended,

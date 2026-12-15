@@ -49,3 +49,4 @@ screens/luma-tv/measure/
 screens/luma-tv/projector/*.txt
 .local/
 patches/
+.state/

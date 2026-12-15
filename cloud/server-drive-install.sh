@@ -85,8 +85,8 @@ fi
 "${SSHC[@]}" "umask 077; mkdir -p ~/.config/deye-backup && printf '%s\n' '$RECIPIENT' > ~/.config/deye-backup/recipient.txt"
 ok "public key on the server"
 # only the gdrive section; contains the Drive token: piped, never printed
-rclone config show "$REMOTE_NAME" | grep -q '^type = drive' || die "rclone config show gdrive gave no drive section"
-rclone config show "$REMOTE_NAME" | "${SSHC[@]}" "umask 077; mkdir -p ~/.config/rclone; f=~/.config/rclone/rclone.conf; [ -f \$f ] && cp -p \$f \$f.bak-\$(date +%Y%m%d-%H%M); cat > \$f.new && mv \$f.new \$f && chmod 600 \$f"
+env -u RCLONE_LOG_LEVEL rclone config show "$REMOTE_NAME" | grep -q '^type = drive' || die "rclone config show gdrive gave no drive section"
+env -u RCLONE_LOG_LEVEL rclone config show "$REMOTE_NAME" | "${SSHC[@]}" "umask 077; mkdir -p ~/.config/rclone; f=~/.config/rclone/rclone.conf; [ -f \$f ] && cp -p \$f \$f.bak-\$(date +%Y%m%d-%H%M); cat > \$f.new && mv \$f.new \$f && chmod 600 \$f"
 "${SSHC[@]}" "rclone lsd gdrive: >/dev/null 2>&1 && rclone mkdir '$DEST'" || die "rclone on the server cannot reach Google Drive"
 ok "rclone on the server reaches Google Drive"
 
