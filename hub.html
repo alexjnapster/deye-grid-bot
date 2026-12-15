@@ -776,6 +776,29 @@ body.gl #view .vh { margin-left: 210px; min-height: 52px; align-items: center; }
 .gbtn .ic { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 @media (prefers-reduced-motion: reduce) { #g *, .gfly, .ghint { animation: none !important; transition: none !important; } }
 body.still #g .geq i, body.lite #g .geq i { animation: none; }
+
+/* ---- the doorbell: only when someone rings (Starling → hubcast); a full-screen glass card, tap to dismiss ---- */
+#door { position: fixed; inset: 0; z-index: 80; display: flex; align-items: center; justify-content: center; padding: 26px;
+  background: radial-gradient(120% 90% at 50% 0%, rgba(120,86,40,.95), #08090c 62%); opacity: 0; pointer-events: none;
+  transition: opacity .45s var(--ease); }
+#door.on { opacity: 1; pointer-events: auto; }
+#door .dc { width: 100%; height: 100%; border-radius: 30px; display: grid; grid-template-columns: 1.55fr 1fr; gap: 26px; padding: 22px;
+  background: linear-gradient(160deg, rgba(255,255,255,.09), rgba(255,255,255,.025)), #0e1015; box-shadow: inset 0 0 0 1px rgba(255,255,255,.14), 0 30px 80px rgba(0,0,0,.55);
+  transform: scale(.96); transition: transform .6s var(--spring); }
+#door.on .dc { transform: none; }
+#door .dimg { border-radius: 20px; background: #0c0d10 center/cover no-repeat; position: relative; overflow: hidden; box-shadow: inset 0 0 0 1px rgba(255,255,255,.1); }
+#door .dimg .wait { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--ink2); font-size: 18px; }
+#door .dimg.has .wait { display: none; }
+#door .dt { display: flex; flex-direction: column; justify-content: center; gap: 14px; }
+#door .dk { font-size: 15px; letter-spacing: .14em; text-transform: uppercase; color: #ffc46e; font-weight: 700; }
+#door h2 { margin: 0; font-size: 52px; line-height: 1.02; letter-spacing: -.02em; font-weight: 760; }
+#door .ds { font-size: 22px; color: var(--ink2); font-variant-numeric: tabular-nums; }
+#door .dh { margin-top: 18px; font-size: 16px; color: var(--ink3, rgba(255,255,255,.5)); }
+#door .ring { width: 64px; height: 64px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: rgba(255,196,110,.16);
+  box-shadow: 0 0 0 0 rgba(255,196,110,.5); animation: doorPulse 1.6s var(--ease) infinite; }
+#door .ring .ic { width: 32px; height: 32px; stroke: #ffc46e; }
+@keyframes doorPulse { 0% { box-shadow: 0 0 0 0 rgba(255,196,110,.45); } 100% { box-shadow: 0 0 0 26px rgba(255,196,110,0); } }
+body.lite #door .ring { animation: none; }
 </style>
 </head>
 <body class="nocams">
@@ -1579,6 +1602,7 @@ addEventListener('pointerdown', ev => { downX = ev.clientX; downY = ev.clientY; 
 addEventListener('pointerup', ev => {
   if (Date.now() - tapAt < 400) return; tapAt = Date.now();
   const dx = ev.clientX - downX, dy = ev.clientY - downY;
+  if (doorShown) return doorDismiss();   // the doorbell card: any tap closes it
   if (TV || !D || downSlider) return;
   if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.4 && Date.now() - downAt < 900) {   // a swipe: next / previous page
     const have = PAGES.filter(p => (p !== 'cams' || (D.cams || []).some(c => c.at)) && (p !== 'church' || D.church) && (p !== 'family' || famHas()));
@@ -1756,7 +1780,7 @@ function fxLayout() {
 }
 addEventListener('resize', () => { fxKey = ''; fxLayout(); });
 function render() {
-  setState(); renderAir(); renderBand(); renderPower(); renderSchedule(); renderWeather(); renderChurch(); renderCams(); renderNight(); try { focusNow(); watchGrid(); if (view && holdMain() && view === 'rot') closeView(); } catch (e) {} tick(); try { renderGlance(); } catch (e) { console.error(e); beacon('g-err-' + String(e && e.message).replace(/\W+/g, '_').slice(0, 30)); }
+  setState(); renderAir(); renderBand(); renderPower(); renderSchedule(); renderWeather(); renderChurch(); renderCams(); renderNight(); try { focusNow(); watchGrid(); if (view && holdMain() && view === 'rot') closeView(); } catch (e) {} tick(); try { renderGlance(); } catch (e) { console.error(e); beacon('g-err-' + String(e && e.message).replace(/\W+/g, '_').slice(0, 30)); } try { renderDoor(); } catch (e) { beacon('door-err'); }
 }
 
 // Polling: one request at a time, 10 s timeout; on failure keep the last data on screen,
@@ -2216,6 +2240,7 @@ if (TV) setupTV();
 // sections that slides in on touch. The old dashboard keeps computing its texts underneath; we read them. =====
 const GL = !TV && !/[?&]glance=0/.test(location.search);
 const GI = {
+  bell: '<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15L6 16z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>',
   bolt: '<path d="M13 2 4.5 13.5H11L10 22l8.5-11.5H12L13 2z"/>',
   boltoff: '<path d="M13 2 9.6 6.6M7.4 9.6 4.5 13.5H11L10 22l3.3-4.5M15.9 13.9l2.6-3.4H12L13 2"/><path d="m3 3 18 18"/>',
   timer: '<circle cx="12" cy="13.5" r="7.5"/><path d="M12 9.5v4l2.5 2M9.5 2.5h5M19 6.5l1.5-1.5"/>',
@@ -2429,6 +2454,34 @@ if (GL) {
   setInterval(gTick, 1000);
 }
 
+
+// ---- the doorbell (Starling): the card while a ring is < 90 s old and not dismissed; a soft ding-dong once ----
+let doorSeen = +(sessionStorage.getItem('doorSeen') || 0), doorShown = 0, doorSnap = null;
+function doorEl() {
+  let el = $('door'); if (el) return el;
+  el = document.createElement('div'); el.id = 'door';
+  el.innerHTML = `<div class="dc"><div class="dimg" id="doorImg"><div class="wait">Отримую знімок…</div></div>
+    <div class="dt"><div class="ring">${ico('bell', 32)}</div><div class="dk" id="doorWhere">Двері</div><h2>Дзвінок у двері</h2>
+    <div class="ds" id="doorAgo">щойно</div><div class="dh">Торкніться, щоб закрити</div></div></div>`;
+  document.body.appendChild(el); return el;
+}
+function doorDong() {   // two soft notes, quieter at night
+  try { chimeUrl.door = chimeUrl.door || chimeWav([659, 523]); const a = new Audio(chimeUrl.door); a.volume = D && D.night ? .25 : .55; a.play().catch(() => {}); } catch (_) {}
+}
+function renderDoor() {
+  const d = D && D.door, now = Date.now() / 1000;
+  const show = !!(d && d.at && d.at > doorSeen && now - d.at < 90);
+  if (!show) { if (doorShown) { const el = $('door'); el && el.classList.remove('on'); doorShown = 0; } return; }
+  const el = doorEl();
+  if (doorShown !== d.at) { doorShown = d.at; doorSnap = null; el.classList.add('on'); doorDong(); beacon('door-show');
+    const im = $('doorImg'); im.classList.remove('has'); im.style.backgroundImage = ''; }
+  $('doorWhere').textContent = d.name || 'Двері';
+  const ago = Math.max(0, Math.round(now - d.at)); $('doorAgo').textContent = ago < 5 ? 'щойно' : ago < 60 ? `${ago} с тому` : '1 хв тому';
+  if (d.snap && d.snap !== doorSnap) { doorSnap = d.snap; const u = `/door.jpg?k=${encodeURIComponent(K)}&t=${d.snap}`, img = new Image();
+    img.onload = () => { const im = $('doorImg'); if (im) { im.style.backgroundImage = `url(${u})`; im.classList.add('has'); } }; img.src = u; }
+}
+function doorDismiss() { const d = D && D.door; doorSeen = d && d.at || Date.now() / 1000; try { sessionStorage.setItem('doorSeen', String(doorSeen)); } catch (_) {} beacon('door-close'); renderDoor(); }
+setInterval(() => { try { if (doorShown) renderDoor(); } catch (_) {} }, 1000);
 document.body.classList.toggle('pre', !/[?&]glass=blur/.test(location.search));
 function boot() { load(); stream(); tick(); if (!TV) setTimeout(rotate, ROT_MS); }
 if (CASTRX) {

@@ -103,6 +103,47 @@ class RemoteCams:
             time.sleep(5)
 
 
+class RemoteDoor:
+    """Stands in for hubcast.Doorbell on the server: the Mac watches the doorbell on the home Wi-Fi and the mirror
+    sends cams/door.json + cams/door.jpg up the moment someone rings (only then)."""
+    SHOW = 90
+
+    def __init__(self, cfg):
+        self.cfg, self.wanted_until, self.on_ring = cfg, 0.0, None
+        self._seen = 0.0
+        self._jpg: tuple[float, bytes] | None = None
+
+    @property
+    def snap(self):
+        p = CAMS / "door.jpg"
+        try:
+            st = p.stat()
+            if not self._jpg or self._jpg[0] != st.st_mtime:
+                self._jpg = (st.st_mtime, p.read_bytes())
+            return self._jpg[1], st.st_mtime
+        except OSError:
+            return None
+
+    def info(self):
+        d = _read_json(CAMS / "door.json", {})
+        at = d.get("at") or 0
+        if not at or time.time() - at > self.SHOW:
+            return None
+        return {"at": at, "name": str(d.get("name") or "Двері")[:40], "snap": d.get("snap")}
+
+    def run(self) -> None:   # a new ring: wake the open screens at once
+        while True:
+            try:
+                at = (_read_json(CAMS / "door.json", {}).get("at") or 0)
+                if at != self._seen:
+                    self._seen = at
+                    if self.on_ring:
+                        self.on_ring()
+            except Exception:
+                pass
+            time.sleep(0.3)
+
+
 def _watch_fast(self) -> None:
     """Linux has no kqueue, so hubcast would look only once a second: look every 0.2 s instead (two stat() calls,
     ~free), so the page's stream follows a new live.json within ~0.2 s."""
@@ -131,6 +172,7 @@ def _watch_fast(self) -> None:
 
 
 hubcast.Cameras = RemoteCams
+hubcast.Doorbell = RemoteDoor
 hubcast.Hub.watch = _watch_fast
 
 if __name__ == "__main__":

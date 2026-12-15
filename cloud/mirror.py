@@ -355,6 +355,7 @@ class CamRelay:
         self.last = 0.0
         self.sent: dict[int, float] = {}
         self.sent_t: dict[int, float] = {}
+        self.sent_door: dict[str, float] = {}
         self.moving = False   # a camera saw motion recently: send every ~2.5 s, otherwise every ~7 s
 
     def due(self, now: float) -> bool:
@@ -363,6 +364,23 @@ class CamRelay:
         except (OSError, ValueError):
             return False
         return now - at < 45 and now - self.last >= (2.5 if self.moving else 7)
+
+    def door(self) -> dict:
+        """The doorbell rang (hubcast on this Mac wrote door.json / door.jpg): send both up at once, whoever looks."""
+        up = {}
+        for name in ("door.json", "door.jpg"):
+            p = BOT / name
+            try:
+                m = p.stat().st_mtime
+            except OSError:
+                continue
+            if self.sent_door.get(name) != m and time.time() - m < 120:
+                try:
+                    up[f"cams/{name}"] = p.read_bytes()
+                    self.sent_door[name] = m
+                except OSError:
+                    pass
+        return up
 
     def collect(self, now: float) -> dict:
         import urllib.request
@@ -517,6 +535,9 @@ def loop() -> None:
         while True:
             try:
                 t = time.time()
+                d = cams.door()
+                if d:
+                    send_up(d)
                 if cams.due(t):
                     up = cams.collect(t)
                     if up:

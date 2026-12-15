@@ -531,6 +531,7 @@ final class Store: ObservableObject {
     /// The folder watcher saw the bot write something (already coalesced to one call per 300 ms).
     private func filesChanged() {
         tick()
+        DoorNotifier.check(dir)
         historyIfChanged()
     }
 

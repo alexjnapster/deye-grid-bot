@@ -20,14 +20,14 @@ import android.widget.TextView;
  *  Sent by the Mac (tv-agent) the moment the hub sees a change, so nothing polls on the TV. Only the shell (adb) or
  *  the system can send it (android.permission.DUMP). It never takes focus or touch, fades out after ~5 s, and is
  *  skipped while the church kiosk or hall screen is full screen.
- *  Extras: kind = alert | clear | grid-off | grid-on, text = the line to show, dim = true at night. */
+ *  Extras: kind = alert | clear | grid-off | grid-on | door, text = the line to show, dim = true at night. */
 public final class ToastReceiver extends BroadcastReceiver {
     private static View showing;
 
     /** A system text toast: Google TV draws it over any app, video included (app overlays are hidden on this TV). */
     static void systemToast(Context c, Intent in) {
         String k = in.getStringExtra("kind");
-        String mark = "alert".equals(k) ? "🔴  " : "clear".equals(k) ? "🟢  " : "grid-off".equals(k) ? "🟠  " : "🟢  ";
+        String mark = "alert".equals(k) ? "🔴  " : "clear".equals(k) ? "🟢  " : "grid-off".equals(k) ? "🟠  " : "door".equals(k) ? "🔔  " : "🟢  ";
         android.widget.Toast.makeText(c.getApplicationContext(), mark + in.getStringExtra("text"), android.widget.Toast.LENGTH_LONG).show();
     }
     /** Fallback: a high-priority notification, which Google TV shows as a small pop-up over any app. */
@@ -58,6 +58,7 @@ public final class ToastReceiver extends BroadcastReceiver {
         if ("alert".equals(kind)) { accent = 0xFFFF453A; glyph = "siren"; }
         else if ("clear".equals(kind)) { accent = 0xFF34C759; glyph = "siren"; }
         else if ("grid-off".equals(kind)) { accent = 0xFFFF9F0A; glyph = "bolt-off"; }
+        else if ("door".equals(kind)) { accent = 0xFFFFC46E; glyph = "home"; }
         else { accent = 0xFF34C759; glyph = "bolt"; }
 
         LinearLayout pill = new LinearLayout(app);

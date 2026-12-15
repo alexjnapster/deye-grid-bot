@@ -42,6 +42,7 @@ import socket
 import sqlite3
 import subprocess
 import threading
+import urllib.request
 import zlib
 import time
 from datetime import date, datetime, timedelta
@@ -539,6 +540,11 @@ class Cfg:
         self.church_url = g("CHURCH_SUPABASE_URL")
         self.church_key = g("CHURCH_SUPABASE_KEY")
         self.cam_seconds = max(5.0, float(g("HUB_CAMERA_SECONDS", "15")))
+        # The Nest doorbell through the Starling Home Hub's local Developer Connect API (read + camera key, added by the
+        # owner). Without a key the doorbell part stays off. It never streams: one snapshot on a ring, refreshed at most
+        # every 10 s while a screen shows the card (30 s at most).
+        self.starling_key = g("STARLING_KEY").strip()
+        self.starling_host = g("STARLING_HOST", "192.168.86.244").strip()
         self.cameras: List[Tuple[str, str]] = []
         for i, part in enumerate(p for p in g("HUB_CAMERAS").split(";") if p.strip()):
             name, _, url = part.partition("=") if "=" in part.split("://")[0] else ("", "", part)
@@ -1480,6 +1486,125 @@ def write_church_json(cfg: Cfg, items: List[Dict[str, Any]], t: datetime, addres
 
 
 # ---------------------------------------------------------------- cameras ----
+class Doorbell:
+    """The Nest doorbell, only when someone rings. Polls the Starling Home Hub on the home Wi-Fi once a second
+    (Starling's own cache: no request to Nest, no battery used); on a press takes one snapshot (the ring's own image
+    when Nest has it), and while a screen shows the card refreshes it every 10 s for 30 s at most. Never a stream.
+    door.json / door.jpg land in the data folder for the server mirror and the bot."""
+    SHOW, LIVE, EVERY = 90, 30, 10   # card on screens for 90 s; snapshots for 30 s after the ring, one per 10 s
+
+    def __init__(self, cfg: Cfg):
+        self.cfg, self.key, self.host = cfg, cfg.starling_key, cfg.starling_host
+        self.id: Optional[str] = None
+        self.name = "Двері"
+        self.at = 0.0
+        self.snap: Optional[Tuple[bytes, float]] = None
+        self.error: Optional[str] = None
+        self.wanted_until = 0.0
+        self.on_ring = None   # set by Hub: pushes the new state to open screens
+
+    def _get(self, path: str, raw: bool = False, timeout: float = 4.0):
+        sep = "&" if "?" in path else "?"
+        url = f"http://{self.host}:3080/api/connect/v1{path}{sep}key={self.key}"
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            b = r.read()
+        return b if raw else json.loads(b)
+
+    @staticmethod
+    def _pushed(v: Any) -> Optional[bool]:
+        """doorbellPushed wherever the answer puts it ({"properties": {...}} or flat)."""
+        if isinstance(v, dict):
+            if "doorbellPushed" in v:
+                return bool(v["doorbellPushed"])
+            for x in v.values():
+                r = Doorbell._pushed(x)
+                if r is not None:
+                    return r
+        return None
+
+    def find(self) -> bool:
+        st = self._get("/status")
+        if not (st.get("apiReady") and st.get("connectedToNest")):
+            self.error = "Starling не готовий"; return False
+        perms = st.get("permissions") or {}
+        if not perms.get("read"):
+            self.error = "ключ Starling без права read"; return False
+        for d in self._get("/devices").get("devices") or []:
+            if d.get("type") != "cam":
+                continue
+            props = self._get(f"/devices/{d.get('id')}").get("properties") or {}
+            if "doorbellPushed" in props:
+                self.id, self.name = str(d["id"]), str(d.get("name") or d.get("where") or "Двері")[:40]
+                self.error = None if perms.get("camera") else "ключ без права camera: без знімка"
+                log.info("doorbell: %s via Starling (snapshots %s)", self.name, "on" if perms.get("camera") else "off")
+                return True
+        self.error = "дзвінок не знайдено в Starling"; return False
+
+    def snapshot(self, now: float) -> None:
+        if self.snap and now - self.snap[1] < self.EVERY:
+            return
+        try:
+            jpg = self._get(f"/devices/{self.id}/snapshot", raw=True, timeout=12)
+        except Exception as e:
+            log.info("doorbell snapshot: %s", e); return
+        if jpg[:2] == b"\xff\xd8":
+            self.snap = (jpg, time.time())
+            self._files()
+
+    def _files(self) -> None:
+        d = self.cfg.data
+        try:
+            if self.snap:
+                tmp = d / ".door.jpg.tmp"; tmp.write_bytes(self.snap[0]); os.replace(tmp, d / "door.jpg")
+            tmp = d / ".door.json.tmp"
+            tmp.write_text(json.dumps({"at": self.at, "name": self.name, "snap": self.snap[1] if self.snap else None},
+                                      ensure_ascii=False))
+            os.replace(tmp, d / "door.json")
+        except OSError as e:
+            log.warning("doorbell files: %s", e)
+
+    def ring(self, now: float) -> None:
+        self.at, self.snap = now, None
+        log.info("doorbell: ring at %s", self.name)
+        self._files()
+        if self.on_ring:
+            self.on_ring()
+        self.snapshot(now)
+        if self.on_ring:
+            self.on_ring()
+
+    def info(self) -> Optional[Dict[str, Any]]:
+        now = time.time()
+        if not self.at or now - self.at > self.SHOW:
+            return None
+        return {"at": self.at, "name": self.name, "snap": self.snap[1] if self.snap else None}
+
+    def run(self) -> None:
+        if not self.key:
+            return
+        was, fails = False, 0
+        while True:
+            try:
+                if not self.id and not self.find():
+                    time.sleep(60); continue
+                v = self._pushed(self._get(f"/devices/{self.id}/doorbellPushed", timeout=3))
+                now = time.time()
+                if v and not was and now - self.at > 20:   # one press is true for 5 s; a second ring within 20 s is the same
+                    self.ring(now)
+                was = bool(v)
+                if now - self.at < self.LIVE and now < self.wanted_until:
+                    self.snapshot(now)
+                fails = 0
+                time.sleep(1)
+            except Exception as e:
+                fails += 1
+                if fails in (1, 30) or fails % 600 == 0:
+                    log.info("doorbell: Starling not answering (%s)", e)
+                if fails > 30:
+                    self.id = None
+                time.sleep(2 if fails < 30 else 10)
+
+
 class Cameras:
     """Grabs one JPEG frame per camera with ffmpeg, only while someone is looking."""
 
@@ -1757,6 +1882,8 @@ class Hub:
         self.songs = ChurchSongs(cfg)
         self.church = Cached(300, shared("church", lambda: fetch_church(cfg)), "church")  # Church UA every 5 min (was 15)
         self.cams = Cameras(cfg)
+        self.door = Doorbell(cfg)
+        self.door.on_ring = lambda: self.bump("door")
         self.timers = Timers(HERE / ".state" / "timers.json")
         self.church_screen = ChurchScreen(cfg)
         self.cast_state: Dict[str, Any] = {}
@@ -1893,6 +2020,7 @@ class Hub:
         now, t = time.time(), now_local()
         live = self.live()
         self.cams.wanted_until = now + 75
+        self.door.wanted_until = now + 15
         return {
             "now": now, "tz": "Europe/Kyiv", "night": in_quiet(self.cfg.quiet, t),
             "power": dict(power_view(live, now), time_left_smoothed=time_left_view(
@@ -1903,6 +2031,7 @@ class Hub:
             "charge": charge_view(live),
             "weather": self.weather.get(), "church": self.church.get(),
             "cams": self.cams.info(), "cam_seconds": self.cfg.cam_seconds,
+            "door": self.door.info(),
             # The bot's smart extras, passed through as they are (each absent or null until the bot writes it).
             "smart": {k: live.get(k) for k in ("morning_brief", "readiness", "battery_health", "appliance_hint",
                                                 "schedule_accuracy", "status_text", "runtime_learned", "soc_forecast",
@@ -2052,6 +2181,9 @@ def make_handler(hub: Hub, key: str):
                 return self._send(200, json.dumps(v, ensure_ascii=False).encode(), "application/json; charset=utf-8")
             if u.path == "/api/hub/stream":
                 return self._stream((q.get("tv") or [""])[0] == "1")
+            if u.path == "/door.jpg":   # the doorbell's latest ring snapshot (only around a ring)
+                f = hub.door.snap if hub.door.info() else None
+                return self._send(200, f[0], "image/jpeg", {"Cache-Control": "no-store"}) if f else self._send(404, b"", "image/jpeg")
             m = re.fullmatch(r"/cam/(\d+)\.jpg", u.path)
             if m:
                 f = hub.cams.frames.get(int(m.group(1)))
@@ -2524,6 +2656,7 @@ def main() -> None:
     srv = Server(("0.0.0.0", cfg.port), make_handler(hub, key))
     threading.Thread(target=srv.serve_forever, daemon=True, name="http").start()
     threading.Thread(target=hub.cams.run, daemon=True, name="cams").start()
+    threading.Thread(target=hub.door.run, daemon=True, name="door").start()
     threading.Thread(target=hub.watch, daemon=True, name="watch").start()
 
     def heartbeat() -> None:  # one line every 30 min: memory and threads, to spot leaks

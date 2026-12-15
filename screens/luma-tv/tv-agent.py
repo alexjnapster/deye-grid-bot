@@ -10,6 +10,7 @@
 Never logs the hub key, the hub URL or any playlist URL.
 """
 import json, os, subprocess, time, urllib.request, datetime, logging, logging.handlers
+from pathlib import Path
 
 HOME = os.path.expanduser("~")
 TOKEN = os.path.join(HOME, "Developer/deye-grid-bot/hub_token.txt")
@@ -116,8 +117,31 @@ class Debounce:
         return None
 
 
+DOOR = Path(os.getenv("DEYE_BOT_DIR") or Path(__file__).resolve().parents[2]) / "door.json"
+
+
+def door_rang(seen):
+    """The Nest doorbell rang (hubcast writes door.json only then): (new seen, ring or None). A ring older than 60 s
+    (agent restarted, TV was off) is not toasted."""
+    try:
+        m = DOOR.stat().st_mtime
+    except OSError:
+        return seen, None
+    if m == seen[0]:
+        return seen, None
+    try:
+        d = json.loads(DOOR.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return (m, seen[1]), None
+    at = d.get("at") or 0
+    if at == seen[1] or time.time() - at > 60:
+        return (m, at), None
+    return (m, at), d
+
+
 def main():
     alert, grid = Debounce(), Debounce()
+    door_seen = (0, 0)
     grid_off_at = None
     fails, next_luma_check, luma_backoff = 0, 0, 30
     log.info("started")
@@ -178,7 +202,12 @@ def main():
                     luma_backoff = min(luma_backoff * 2, 1800)
                 elif pid.strip():
                     luma_backoff = 30
-        time.sleep(POLL)
+        # Between hub reads: the doorbell, once a second (a file stat; nothing on the TV is polled)
+        for _ in range(POLL):
+            time.sleep(1)
+            door_seen, d = door_rang(door_seen)
+            if d and connected():
+                toast("door", "Дзвінок у двері" + (f" · {d['name']}" if d.get("name") and d["name"] != "Двері" else ""), dim=quiet())
 
 
 if __name__ == "__main__":
