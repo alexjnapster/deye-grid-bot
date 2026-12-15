@@ -563,9 +563,14 @@ body.dragging .vsl i { transition: none; }
 .fcel .ic { width: 54px; height: 54px; border-radius: 16px; display: grid; place-items: center; font-size: 27px; background: rgba(255,255,255,.08); }
 .fcel b { font-size: 22px; font-weight: 740; letter-spacing: -.01em; display: block; } .fcel span { font-size: 15px; font-weight: 600; color: var(--ink2); }
 .fcel.today span { color: #ffd79a; }
-.fpr { padding: 16px 18px; border-radius: 20px; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.09); animation: clearIn .8s var(--ease) both; }
+.fpr { position: relative; padding: 16px 18px 16px 22px; border-radius: 20px; background: linear-gradient(160deg, rgba(167,139,250,.12), rgba(255,255,255,.035)); box-shadow: inset 0 1px 0 rgba(255,255,255,.12), inset 0 0 0 1px rgba(255,255,255,.06); animation: prIn .7s var(--spring) both; }
+.fpr::before { content: ''; position: absolute; left: 9px; top: 18px; bottom: 18px; width: 3px; border-radius: 2px; background: linear-gradient(180deg, #c4b5fd, #7fc0ff); }
+.fpr + .fpr { animation-delay: .08s; } @keyframes prIn { from { opacity: 0; transform: translateY(10px); } }
+.fcel { transition: transform .3s var(--spring); } #vin.fresh .fcel:nth-of-type(2) { animation-delay: .05s; } #vin.fresh .fcel:nth-of-type(3) { animation-delay: .1s; }
+.fcel.today .ic { animation: wob 2.4s ease-in-out infinite; } @keyframes wob { 0%, 80%, 100% { transform: none; } 86% { transform: rotate(-8deg) scale(1.06); } 92% { transform: rotate(6deg) scale(1.06); } }
+body.lite .fpr, body.lite .fcel.today .ic { animation: none; }
 .fpr b { display: block; font-size: 21px; font-weight: 720; margin-bottom: 6px; } .fpr p { margin: 0; font-size: 18px; line-height: 1.45; color: rgba(255,255,255,.86); font-weight: 500; }
-.fpage { font-size: 14px; color: var(--ink2); font-weight: 600; text-align: right; }
+.fpage { display: flex; justify-content: flex-end; gap: 6px; padding: 2px 4px; } .fpage i { width: 7px; height: 7px; border-radius: 4px; background: rgba(255,255,255,.25); transition: width .4s var(--spring), background .3s; } .fpage i.on { width: 20px; background: rgba(255,255,255,.85); }
 .fpair { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 24px; align-items: center; padding: 0 8px; }
 .fpair .card { border-radius: 30px; padding: 30px 28px 26px; text-align: center; background: linear-gradient(160deg, rgba(255,214,140,.16), rgba(167,139,250,.10));
   box-shadow: inset 0 1px 0 rgba(255,255,255,.18), inset 0 0 0 1px rgba(255,255,255,.1), 0 30px 70px -30px rgba(255,190,120,.45); }
@@ -660,25 +665,50 @@ body.lite .vstage .ly { transition: none; } body.lite .vcap .dot, body.lite .vst
 .vcam { flex: 1; border-radius: 22px; background: #000 center bottom / 100% auto no-repeat; background-size: cover; background-position: 50% 100%; position: relative; overflow: hidden; }
 .vcam::before { content: ''; position: absolute; inset: 0; background: inherit; background-size: 110% auto; background-position: 50% 100%; }
 .vcam .chip { position: absolute; left: 14px; bottom: 14px; font-size: 18px; background: rgba(10,12,16,.6); color: #fff; padding: 6px 14px; border-radius: 16px; }
-.vwk { display: grid; gap: 10px; } .vwk div { display: flex; gap: 22px; align-items: baseline; font-size: 28px; padding: 16px 22px; border-radius: 16px; background: rgba(255,255,255,.06); }
-.vwk div span { min-width: 190px; color: var(--ink2); font-weight: 600; font-size: 22px; } .vwk div b { font-weight: 680; }
-.vwk div.today { background: rgba(255,210,122,.14); } .vwk div.today span { color: #ffd27a; }
-.vsongs { margin-top: 14px; font-size: 17px; color: var(--ink2); line-height: 1.5; } .vsongs b { color: var(--ink); }
+.vwk { display: grid; gap: 10px; align-content: start; min-height: 0; overflow-y: auto; }
+.vwk > div { display: grid; grid-template-columns: 128px 1fr auto; gap: 18px; align-items: center; padding: 12px 18px 12px 14px; border-radius: 20px;
+  background: linear-gradient(160deg, rgba(255,255,255,.07), rgba(255,255,255,.035)); box-shadow: inset 0 1px 0 rgba(255,255,255,.1), inset 0 0 0 1px rgba(255,255,255,.05); }
+.vwk > div span { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 64px; border-radius: 16px; background: rgba(255,255,255,.07);
+  font-size: 26px; font-weight: 760; letter-spacing: -.02em; font-variant-numeric: tabular-nums; color: var(--ink); line-height: 1.05; }
+.vwk > div span small { font-size: 13px; font-weight: 700; letter-spacing: .04em; color: var(--ink2); text-transform: uppercase; margin-bottom: 3px; }
+.vwk > div b { font-size: 22px; font-weight: 700; line-height: 1.22; letter-spacing: -.01em; text-wrap: pretty; overflow-wrap: anywhere; }
+.vwk > div em { font-style: normal; font-size: 14px; font-weight: 700; color: #ffd27a; white-space: nowrap; padding: 6px 12px; border-radius: 14px; background: rgba(255,210,122,.12); }
+.vwk > div em:empty { display: none; }
+.vwk > div.today { background: linear-gradient(135deg, rgba(255,210,122,.20), rgba(255,170,120,.07)); box-shadow: inset 0 0 0 1px rgba(255,210,122,.3); }
+.vwk > div.today span { background: rgba(255,210,122,.18); color: #ffe2a8; } .vwk > div.today span small { color: #ffd27a; }
+.vwk > div.live em { color: #fff; background: rgba(61,220,132,.28); }
+.vwk.dense { gap: 8px; } .vwk.dense > div { padding: 7px 16px 7px 10px; } .vwk.dense > div span { height: 50px; font-size: 21px; } .vwk.dense > div span small { font-size: 11.5px; margin-bottom: 1px; } .vwk.dense > div b { font-size: 18.5px; }
+.vwk.tight > div span small { font-size: 10.5px; margin-bottom: 0; } .vwk.tight > div span { height: 44px; font-size: 18px; } .vwk.tight > div b { font-size: 16.5px; } .vwk.tight > div { padding: 5px 14px 5px 8px; }
+.vsongs { margin-top: 12px; font-size: 15.5px; color: var(--ink2); line-height: 1.4; padding: 12px 16px; border-radius: 18px; background: rgba(255,255,255,.04); } .vsongs b { color: var(--ink); }
 .vwx { display: flex; gap: 30px; align-items: center; } .vwx .big { font-size: 96px; font-weight: 760; letter-spacing: -.05em; }
 .vwx .sub { font-size: 22px; color: var(--ink2); line-height: 1.4; }
-.vhrs { display: flex; justify-content: space-between; margin-top: 18px; } .vhrs div { display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 17px; color: var(--ink2); font-weight: 600; }
+.vhrs { display: flex; justify-content: space-between; margin-top: 16px; padding: 12px 14px; border-radius: 22px; background: linear-gradient(180deg, rgba(255,255,255,.07), rgba(255,255,255,.03)); box-shadow: inset 0 1px 0 rgba(255,255,255,.12), inset 0 0 0 1px rgba(255,255,255,.06); } .vhrs div { display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 17px; color: var(--ink2); font-weight: 600; }
 .vhrs div b { font-size: 24px; color: var(--ink); }
 .vdays { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); grid-auto-flow: column; gap: 10px; margin-top: 14px; }
 .vdays div { display: flex !important; flex-direction: column; align-items: center; gap: 4px; padding: 10px 6px 8px !important; text-align: center; }
 .vdays div > span { font-size: 16px; font-weight: 650; color: var(--ink2); white-space: nowrap; }
 .vdays div b { font-size: 24px !important; margin-top: 2px; } .vdays div small { font-size: 16px; color: var(--ink3); font-weight: 600; }
 .vdays div em { font-style: normal; font-size: 13px; color: #7fc0ff; height: 15px; font-weight: 650; }
+.vdays .rng { display: block; position: relative; width: 78%; height: 5px; border-radius: 3px; background: rgba(255,255,255,.1); margin-top: 4px; }
+.vdays .rng s { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: linear-gradient(90deg, #7fc0ff, #ffd27a); min-width: 6px; }
+#vin.fresh .vhrs > div, #vin.fresh .vdays > div, #vin.fresh .vwk > div, #vin.fresh .kv, #vin.fresh .fcel { animation: rise .55s var(--spring) both; }
+#vin.fresh .vhrs > div:nth-child(2), #vin.fresh .vdays > div:nth-child(2), #vin.fresh .vwk > div:nth-child(2) { animation-delay: .03s; }
+#vin.fresh .vhrs > div:nth-child(3), #vin.fresh .vdays > div:nth-child(3), #vin.fresh .vwk > div:nth-child(3) { animation-delay: .06s; }
+#vin.fresh .vhrs > div:nth-child(4), #vin.fresh .vdays > div:nth-child(4), #vin.fresh .vwk > div:nth-child(4) { animation-delay: .09s; }
+#vin.fresh .vhrs > div:nth-child(5), #vin.fresh .vdays > div:nth-child(5), #vin.fresh .vwk > div:nth-child(5) { animation-delay: .12s; }
+#vin.fresh .vhrs > div:nth-child(6), #vin.fresh .vdays > div:nth-child(6), #vin.fresh .vwk > div:nth-child(6) { animation-delay: .15s; }
+#vin.fresh .vhrs > div:nth-child(n+7), #vin.fresh .vdays > div:nth-child(n+7), #vin.fresh .vwk > div:nth-child(n+7) { animation-delay: .18s; }
+body.lite #vin.fresh * { animation: none !important; }
 .vdays div.today { background: rgba(255,255,255,.11) !important; box-shadow: inset 0 0 0 1px rgba(255,255,255,.14); }
 .vdays .wi * { animation: none !important; } .vdays div { flex: 1; padding: 10px 14px; border-radius: 16px; background: rgba(255,255,255,.06); font-size: 18px; color: var(--ink2); font-weight: 600; }
 .vdays div b { color: var(--ink); font-size: 22px; display: block; }
-.vpw svg { width: 100%; height: 300px; } .vpw .row { display: flex; gap: 14px; margin-top: 10px; }
-.vpw .row div { flex: 1; padding: 10px 16px; border-radius: 16px; background: rgba(255,255,255,.06); font-size: 16px; color: var(--ink2); font-weight: 600; }
-.vpw .row div b { display: block; font-size: 26px; color: var(--ink); font-weight: 740; }
+.vpw svg { width: 100%; height: 300px; overflow: visible; } .vpw .row { display: flex; gap: 14px; margin-top: 10px; }
+.vpw .row div { flex: 1; padding: 12px 18px; border-radius: 20px; background: linear-gradient(160deg, rgba(255,255,255,.08), rgba(255,255,255,.035));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.12), inset 0 0 0 1px rgba(255,255,255,.05); font-size: 12.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--ink2); font-weight: 700; }
+.vpw .row div b { display: block; margin-top: 4px; font-size: 28px; letter-spacing: -.02em; text-transform: none; color: var(--ink); font-weight: 760; font-variant-numeric: tabular-nums; }
+.vpw .row div:first-child b { color: #7ef0b5; }
+#vin.fresh .vpw .row > div { animation: rise .55s var(--spring) both; } #vin.fresh .vpw .row > div:nth-child(2) { animation-delay: .05s; } #vin.fresh .vpw .row > div:nth-child(3) { animation-delay: .1s; } #vin.fresh .vpw .row > div:nth-child(4) { animation-delay: .15s; }
+#vin.fresh .vpw svg polyline, #vin.fresh .vpw svg polygon { animation: drawIn .9s var(--ease) both; } @keyframes drawIn { from { opacity: 0; transform: translateY(8px); } }
 .spans { display: none; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
 .sc.roomy .spans { display: flex; }
 .spans span { font-size: 15px; font-weight: 650; padding: 6px 12px; border-radius: 14px; background: rgba(255,255,255,.05); color: var(--ink); font-variant-numeric: tabular-nums; }
@@ -874,18 +904,23 @@ body.still #g .geq i, body.lite #g .geq i { animation: none; }
   transform: scale(.96); transition: transform .6s var(--spring); }
 #door.on .dc { transform: none; }
 #door .dimg { border-radius: 20px; background: #0c0d10 center/cover no-repeat; position: relative; overflow: hidden; box-shadow: inset 0 0 0 1px rgba(255,255,255,.1); }
-#door .dimg .wait { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--ink2); font-size: 18px; }
+#door .dimg .wait { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 14px; align-items: center; justify-content: center; color: var(--ink2); font-size: 17px; font-weight: 600;
+  background: linear-gradient(110deg, transparent 30%, rgba(255,255,255,.05) 50%, transparent 70%) 0 0 / 220% 100%; animation: shim 1.4s linear infinite; }
+#door .dimg .wait::before { content: ''; width: 34px; height: 34px; border-radius: 50%; border: 3px solid rgba(255,196,110,.25); border-top-color: #ffc46e; animation: spin .9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+#door .dimg.has { animation: snapIn .5s var(--ease) both; } @keyframes snapIn { from { filter: blur(8px) brightness(.7); } }
+body.lite #door .dimg .wait, body.lite #door .dimg .wait::before, body.lite #door .dimg.has { animation: none; }
 #door .dimg.has .wait { display: none; }
 #door .dt { display: flex; flex-direction: column; justify-content: center; gap: 14px; }
-#door .dk { font-size: 15px; letter-spacing: .14em; text-transform: uppercase; color: #ffc46e; font-weight: 700; }
+#door .dk { font-size: 14px; letter-spacing: .1em; line-height: 1.3; text-transform: uppercase; color: #ffc46e; font-weight: 700; text-wrap: balance; }
 #door h2 { margin: 0; font-size: 52px; line-height: 1.02; letter-spacing: -.02em; font-weight: 760; }
 #door .ds { font-size: 22px; color: var(--ink2); font-variant-numeric: tabular-nums; }
 #door .dh { margin-top: 18px; font-size: 16px; color: var(--ink3, rgba(255,255,255,.5)); }
 #door .ring { width: 64px; height: 64px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: rgba(255,196,110,.16);
   box-shadow: 0 0 0 0 rgba(255,196,110,.5); animation: doorPulse 1.6s var(--ease) infinite; }
-#door .ring .ic { width: 32px; height: 32px; stroke: #ffc46e; }
+#door .ring .ic { width: 32px; height: 32px; stroke: #ffc46e; transform-origin: 50% 12%; animation: bellSwing 1.6s ease-in-out infinite; } @keyframes bellSwing { 0%, 55%, 100% { transform: none; } 62% { transform: rotate(16deg); } 70% { transform: rotate(-13deg); } 78% { transform: rotate(8deg); } 86% { transform: rotate(-4deg); } }
 @keyframes doorPulse { 0% { box-shadow: 0 0 0 0 rgba(255,196,110,.45); } 100% { box-shadow: 0 0 0 26px rgba(255,196,110,0); } }
-body.lite #door .ring { animation: none; }
+body.lite #door .ring, body.lite #door .ring .ic { animation: none; }
 /* CAF puts its own full-screen <touch-controls> layer on smart displays (seen on the Hub after a reconnect): it ate
    every tap. The page draws its own controls, so the layer is never shown and never takes a touch. */
 touch-controls, cast-media-player { display: none !important; pointer-events: none !important; visibility: hidden !important; }
@@ -1796,8 +1831,11 @@ function camGo(n) { const cams = (D.cams || []).filter(c => c.at); if (!cams.len
   if (n === 'next') { const k = cams.findIndex(c => c.i === vCam); n = cams[(k + 1) % cams.length].i; }
   vCam = +n; beacon('cam-' + vCam); drawCamsView($('vin'), true); }
 function closeView() { clearTimeout(viewTimer); clearInterval(viewCamTimer); view = ''; $('view').classList.remove('show'); setTimeout(() => { if (!view) document.body.classList.remove('viewing'); }, 650); }
+const wRange = (days, d) => { const ds = (days || []).slice(0, 7), lo = Math.min(...ds.map(x => x.min)), hi = Math.max(...ds.map(x => x.max)), sp = Math.max(1, hi - lo);
+  return `left:${((d.min - lo) / sp * 100).toFixed(1)}%;right:${((hi - d.max) / sp * 100).toFixed(1)}%`; };   // the week's range: where this day sits
 function drawView(kind, refresh) {
   const v = $('vin'), now = Date.now() / 1000;
+  if (!refresh) { v.classList.remove('fresh'); void v.offsetWidth; v.classList.add('fresh'); clearTimeout(v._fr); v._fr = setTimeout(() => v.classList.remove('fresh'), 1400); }   // entrance motion only on opening
   if (kind === 'timers') { if (!refresh) v.innerHTML = ''; return drawTimers(); }
   if (kind === 'family') return drawFamily(v);
   if (kind === 'music') { if (!refresh) v.innerHTML = ''; mSend({ op: 'state' }); return drawMusic(); }
@@ -1807,8 +1845,12 @@ function drawView(kind, refresh) {
     const sets = songsIdx && songsIdx.sets && songsIdx.sets.length ? songsIdx.sets : null, title = {};
     if (sets) for (const b of songsIdx.books || []) for (const s of b.songs || []) title[s.id] = `№ ${s.no} ${s.title}`;
     v.innerHTML = `<div class="vh"><b>${esc((D.church && D.church.name) || 'Церква')}</b><span>Тиждень</span></div>
-      <div class="vwk">${items.map(e => `<div class="${dayDiff(e.start) === 0 ? 'today' : ''}"><span>${shortWhen(e.start)}</span><b>${esc(e.title)}</b></div>`).join('') || '<div><b>Найближчих подій немає</b></div>'}</div>
+      <div class="vwk${items.length > 4 ? ' dense' : ''}" id="vwk">${items.map(e => { const w = shortWhen(e.start), k = w.lastIndexOf(' '), dt = e.start - now, live = dt <= 0 && (e.end || e.start + 5400) > now;
+        const soon = live ? 'триває' : dt < 3600 ? `через ${Math.max(1, Math.round(dt / 60))} хв` : dt < 6 * 3600 ? `через ${Math.floor(dt / 3600)} год ${Math.round(dt % 3600 / 60)} хв` : '';
+        return `<div class="${dayDiff(e.start) === 0 ? 'today' : ''}${live ? ' live' : ''}"><span><small>${k > 0 ? w.slice(0, k) : ''}</small>${k > 0 ? w.slice(k + 1) : w}</span><b>${esc(e.title)}</b>${soon ? `<em>${soon}</em>` : '<em></em>'}</div>`; }).join('') || '<div><b>Найближчих подій немає</b></div>'}</div>
       ${sets ? `<div class="vsongs">${sets.slice(0, 3).map(s => `<b>${esc(s.title)}:</b> ${(s.items || []).slice(0, 5).map(i => esc(title[i.song] || '')).filter(Boolean).join(' · ')}`).join('<br>')}</div>` : ''}`;
+    { const k = $('vwk'), need = () => [...k.children].reduce((a, c) => a + c.offsetHeight, 0) + (k.children.length - 1) * parseFloat(getComputedStyle(k).rowGap || 0);   // natural size: entrance transforms don't count
+      if (k && need() > k.clientHeight + 1) { k.classList.add('dense'); if (need() > k.clientHeight + 1) k.classList.add('tight'); } }   // fit, never cut
     if (Date.now() - songsAt > 10 * 60000) { songsAt = Date.now();
       fetch(`/api/songs?k=${encodeURIComponent(K)}`, { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(j => { if (j) { songsIdx = j; if (viewKind === 'church' && view) drawView('church'); } }).catch(() => {}); }
     return;
@@ -1818,7 +1860,7 @@ function drawView(kind, refresh) {
     v.innerHTML = `<div class="vh"><b>Погода · ${esc(w.place || '')}</b><span>${WMO[w.code] || ''}</span></div>
       <div class="vwx">${icon(w.code, w.day, 110)}<div class="big">${deg(w.temp)}</div><div class="sub">відчувається ${deg(w.feels)}<br>вітер ${Math.round(w.wind || 0)} м/с · вологість ${Math.round(w.humidity || 0)}%</div></div>
       <div class="vhrs">${(w.hours || []).slice(0, 8).map(h => `<div>${h.t}${icon(h.code, h.day, 46)}<b>${deg(h.temp)}</b></div>`).join('')}</div>
-      ${(w.days || []).length >= 2 ? `<div class="vdays">${(w.days || []).slice(0, 7).map((d, i) => `<div class="${i === 0 ? 'today' : ''}"><span>${i === 0 ? 'Сьогодні' : cap(fWdS.format(new Date(d.date + 'T12:00')))}</span>${icon(d.code, true, 40)}<b>${deg(d.max)}</b><small>${deg(d.min)}</small><em>${d.pop >= 20 ? d.pop + '%' : ''}</em></div>`).join('')}</div>` : ''}`;
+      ${(w.days || []).length >= 2 ? `<div class="vdays">${(w.days || []).slice(0, 7).map((d, i) => `<div class="${i === 0 ? 'today' : ''}"><span>${i === 0 ? 'Сьогодні' : cap(fWdS.format(new Date(d.date + 'T12:00')))}</span>${icon(d.code, true, 40)}<b>${deg(d.max)}</b><small>${deg(d.min)}</small><em>${d.pop >= 20 ? d.pop + '%' : ''}</em><i class="rng"><s style="${wRange(w.days, d)}"></s></i></div>`).join('')}</div>` : ''}`;
     return;
   }
   if (kind === 'power') {
@@ -1826,7 +1868,7 @@ function drawView(kind, refresh) {
     const span = fpts.length ? 30 * 3600 : 86400, t0 = now - (fpts.length ? 18 * 3600 : 86400);
     const pts = ((D.history || {}).points || []).filter(x => x[0] > t0), X = t => ((t - t0) / span * 1000).toFixed(1);
     const fsoc = fpts.length ? [[now, p.soc != null ? p.soc : fpts[0][1]]].concat(fpts.filter(x => x[0] > now)).map(x => `${X(x[0])},${(290 - x[1] * 2.6).toFixed(1)}`).join(' ') : '';
-    const fOff = fpts.filter(x => x[2] === 0 || x[2] === false || x[2] === 'off').map(x => `<rect x="${X(x[0])}" y="0" width="${(1000 * 1800 / span).toFixed(1)}" height="300" fill="rgba(255,179,64,.05)"/>`).join('');
+    const fOff = fpts.filter(x => x[2] === 0 || x[2] === false || x[2] === 'off').map(x => `<rect x="${X(x[0])}" y="0" width="${(1000 * 1800 / span).toFixed(1)}" height="300" fill="rgba(255,179,64,.10)"/>`).join('');
     const nowLine = fpts.length ? `<line x1="${X(now)}" x2="${X(now)}" y1="0" y2="300" stroke="rgba(255,255,255,.25)" stroke-dasharray="3 5"/><text x="${(+X(now) + 8).toFixed(0)}" y="18" fill="rgba(255,255,255,.55)" font-size="15" font-weight="600">зараз → прогноз</text>` : '';
     const soc = pts.filter(x => x[2] != null).map(x => `${X(x[0])},${(290 - x[2] * 2.6).toFixed(1)}`).join(' ');
     const mx = Math.max(1000, ...pts.map(x => x[3] || 0)), load = pts.filter(x => x[3] != null).map(x => `${X(x[0])},${(290 - x[3] / mx * 200).toFixed(1)}`).join(' ');
@@ -1963,7 +2005,7 @@ function drawFamily(v) {
   v.innerHTML = `<div class="vh"><b>Громада</b><span>${cel.some(x => x.is_today) ? 'Сьогодні є кого привітати' : 'Найближчий тиждень'}</span></div>
     <div class="fam ${cel.length && pr.length ? '' : 'one'}">
       ${cel.length ? `<div class="fcol"><h4>Свята</h4>${cel.map(x => `<div class="fcel ${x.is_today ? 'today' : ''}"><div class="ic">${(CEL[x.kind] || CEL.birthday)[0]}</div><div><b>${who(x)}</b><span>${when(x)} · ${(CEL[x.kind] || CEL.birthday)[1]}</span></div></div>`).join('')}</div>` : ''}
-      ${pr.length ? `<div class="fcol"><h4>Молитовні потреби</h4>${show.map(x => `<div class="fpr">${x.title ? `<b>${esc(x.title)}</b>` : ''}<p>${esc(x.body)}</p></div>`).join('')}${pages > 1 ? `<div class="fpage">${pg + 1} / ${pages}</div>` : ''}</div>` : ''}
+      ${pr.length ? `<div class="fcol"><h4>Молитовні потреби</h4>${show.map(x => `<div class="fpr">${x.title ? `<b>${esc(x.title)}</b>` : ''}<p>${esc(x.body)}</p></div>`).join('')}${pages > 1 ? `<div class="fpage">${Array.from({ length: pages }, (_, i) => `<i class="${i === pg ? 'on' : ''}"></i>`).join('')}</div>` : ''}</div>` : ''}
     </div>`;
 }
 setInterval(() => { if (viewKind === 'family' && view && D && D.church_screen && (D.church_screen.prayers || []).length > 2) drawView('family', true); }, 14000);
