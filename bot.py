@@ -460,7 +460,7 @@ TEXTS = {
         "denied_group": "⛔ Бот ще не підключений до цієї групи. Власник бота має надіслати тут /start.",
         "no_keys": "Інвертор не повідомляє напругу мережі (немає ключа GridVoltage…). Вкажіть GRID_VOLTAGE_KEYS у .env, див. /keys.",
         "keys": "Ключі інвертора {sn}, пов'язані з мережею/напругою:\n{k}\n\nЗараз використовуються: {used}",
-        "h": "год", "m": "хв", "lt1m": "менше хвилини",
+        "h": "год", "m": "хв", "lt1m": "менше хвилини", "d": "д",
         "v": "В", "w": "Вт", "kw": "кВт",
     },
     "en": {
@@ -650,7 +650,7 @@ TEXTS = {
         "denied_group": "⛔ The bot is not connected to this group yet. The bot owner has to send /start here.",
         "no_keys": "The inverter reports no grid voltage (no GridVoltage… key). Set GRID_VOLTAGE_KEYS in .env, see /keys.",
         "keys": "Grid and voltage keys of inverter {sn}:\n{k}\n\nIn use now: {used}",
-        "h": "h", "m": "min", "lt1m": "under a minute",
+        "h": "h", "m": "min", "lt1m": "under a minute", "d": "d",
         "v": "V", "w": "W", "kw": "kW",
     },
 }
@@ -661,6 +661,8 @@ def fmt_duration(seconds: float, t: dict) -> str:
     if minutes < 1:
         return t["lt1m"]
     h, m = divmod(minutes, 60)
+    if h >= 48:                                   # «2 д 3 год» reads better than «51 год»
+        return f"{h // 24} {t.get('d', 'd')} {h % 24} {t['h']}" if h % 24 else f"{h // 24} {t.get('d', 'd')}"
     if h and m:
         return f"{h} {t['h']} {m} {t['m']}"
     if h:
@@ -1814,7 +1816,9 @@ class GridBot:
         else:
             why = (f"Батарея {b.soc:.0f}%: треба ще {need_kwh:.1f} кВт·год" if uk else
                    f"Battery {b.soc:.0f}%: {need_kwh:.1f} kWh to go")
-        if urgent:
+        if need_kwh < 0.1:
+            why = None                            # full: nothing to plan, don't show «треба ще 0.0 кВт·год»
+        if urgent and why:
             why += " · поспішаю: крок щохвилини, поки напруга дозволяє" if uk else " · hurrying: a step every minute while voltage allows"
         return {"until": until, "source": source, "need_kwh": round(need_kwh, 2), "need_amps": need_amps,
                 "urgent": urgent, "text": why}
@@ -6093,6 +6097,12 @@ class GridBot:
             return t["bf_unknown"]
         usable = kwh * max(0.0, b.soc - cfg.battery_empty) / 100
         out = [t["bf_title"].format(soc=f"{b.soc:.0f}", kwh=f"{usable:.1f}", tot=f"{kwh:.1f}", e=cfg.battery_empty)]
+        if self.state.grid == "on":               # the runtime lines below are a what-if while the grid is on
+            out.append("<i>" + ("Якщо світло зникне:" if cfg.lang == "uk" else "If the power goes:") + "</i>")
+        # the learned hour-by-hour estimate (with the weather) is the best one: first
+        rt = self.learned_runtime(r)
+        if rt:
+            out.append(t["bf_usual"].format(d=fmt_duration(rt, t), at=self.clock(now + rt)))
         def line(key, watts):
             if not watts or watts < 30:
                 return
@@ -6105,10 +6115,6 @@ class GridBot:
             line("bf_avg", sum(loads) / len(loads) / 0.95)
         if loads:
             line("bf_peak", max(loads) / 0.95)
-        prof = self.get_profile()
-        rt = prof.runtime(usable * 1000, now) if prof.ready else None
-        if rt:
-            out.append(t["bf_usual"].format(d=fmt_duration(rt, t), at=self.clock(now + rt)))
         eta = self.charge_eta(r)
         if eta:
             out.insert(1, eta["text"])

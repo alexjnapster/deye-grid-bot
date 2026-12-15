@@ -238,7 +238,7 @@ const T = {
         confirmRestore: 'Вимкнути автокерування зарядкою і повернути налаштування інвертора, які були до нього?',
         sched: 'Графік · черга', noOut: 'Відключень не заплановано', unknown: 'Графіка ще немає', ago: 'тому', data: 'Дані інвертора', refresh: 'оновлюється кожні 30 с',
         forbidden: 'Немає доступу. Відкрийте застосунок з бота.', notifyTitle: 'Сповіщення в Telegram', toFull: 'До 100%', ifClimbs: 'якщо струм виросте до {a} А:', airAlerts: 'Повітряні тривоги', airSub: 'Тихі сповіщення з причиною загрози в Дніпрі', weather: 'Погода', days: ['Сьогодні', 'Завтра', 'Післязавтра'], risk: 'Мережа може зникнути: краще тримати батарею зарядженою', frost: 'мороз', wind: 'вітер', storm: 'негода', recent: 'Останні відключення', people: 'Доступ', invite: 'Запросити людину',
-        nobody: 'Поки що лише ви', groupsN: 'груп', now: 'триває', removeQ: 'Забрати доступ у', inviteText: 'Запрошення до бота про світло й батарею', fcTitle: 'Прогноз · 24 год', cams: 'Камери', camWait: 'вмикаю…', camOff: 'немає кадру', camSec: 'с тому', camShared: 'бачать усі, кому ви дали доступ', fcMin: 'мінімум', fcEmpty: 'За цим прогнозом батарея сяде о', fcFull: 'Повна о', fcOk: 'Вистачить до кінця всіх відключень за графіком', fcAssumed: 'якщо світла не буде весь час', fcLegend: 'червоне: без світла за графіком', kw: 'кВт', A: 'А', months: ['січня','лютого','березня','квітня','травня','червня','липня','серпня','вересня','жовтня','листопада','грудня'] },
+        nobody: 'Поки що лише ви', groupsN: 'груп', now: 'триває', removeQ: 'Забрати доступ у', inviteText: 'Запрошення до бота про світло й батарею', fcTitle: 'Прогноз · 24 год', d: 'д', yesterday: 'вчора', justNow: 'щойно', ifLost: 'без світла', full: 'повна', cams: 'Камери', camWait: 'вмикаю…', camOff: 'немає кадру', camSec: 'с тому', camShared: 'бачать усі, кому ви дали доступ', fcMin: 'мінімум', fcEmpty: 'За цим прогнозом батарея сяде о', fcFull: 'Повна о', fcOk: 'Вистачить до кінця всіх відключень за графіком', fcAssumed: 'якщо світла не буде весь час', fcLegend: 'червоне: без світла за графіком', kw: 'кВт', A: 'А', months: ['січня','лютого','березня','квітня','травня','червня','липня','серпня','вересня','жовтня','листопада','грудня'] },
   en: { on: 'Power on', off: 'Power off', unk: 'No data', since: 'since', volts: 'volts', battery: 'Battery', house: 'House',
         day: 'Last 24 hours', lv: 'voltage', ls: 'battery', lo: 'outage', charging: 'Grid charging',
         restore: '↩️ Restore my settings', resume: 'Resume automatic control', today: 'Today', tomorrow: 'Tomorrow',
@@ -247,13 +247,23 @@ const T = {
         confirmRestore: 'Turn off automatic charge control and put back the inverter settings you had before?',
         sched: 'Schedule · queue', noOut: 'No outages planned', unknown: 'No schedule yet', ago: 'ago', data: 'Inverter data', refresh: 'refreshes every 30 s',
         forbidden: 'No access. Open the app from the bot.', notifyTitle: 'Telegram notifications', toFull: 'To 100%', ifClimbs: 'if the current climbs to {a} A:', airAlerts: 'Air-raid alerts', airSub: 'Silent alerts with the threat type for Dnipro', weather: 'Weather', days: ['Today', 'Tomorrow', 'Day after'], risk: 'The grid may go down: keep the battery charged', frost: 'frost', wind: 'wind', storm: 'storm', recent: 'Recent outages', people: 'Access', invite: 'Invite someone',
-        nobody: 'Only you so far', groupsN: 'groups', now: 'ongoing', removeQ: 'Remove access for', inviteText: 'Invite to the power and battery bot', fcTitle: 'Forecast · 24 h', cams: 'Cameras', camWait: 'starting…', camOff: 'no frame', camSec: 's ago', camShared: 'visible to everyone you gave access', fcMin: 'lowest', fcEmpty: 'By this forecast the battery runs out at', fcFull: 'Full at', fcOk: 'Lasts through every planned outage', fcAssumed: 'if the power stays off', fcLegend: 'red: planned outage', kw: 'kW', A: 'A', months: ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'] } };
+        nobody: 'Only you so far', groupsN: 'groups', now: 'ongoing', removeQ: 'Remove access for', inviteText: 'Invite to the power and battery bot', fcTitle: 'Forecast · 24 h', d: 'd', yesterday: 'yesterday', justNow: 'just now', ifLost: 'on battery', full: 'full', cams: 'Cameras', camWait: 'starting…', camOff: 'no frame', camSec: 's ago', camShared: 'visible to everyone you gave access', fcMin: 'lowest', fcEmpty: 'By this forecast the battery runs out at', fcFull: 'Full at', fcOk: 'Lasts through every planned outage', fcAssumed: 'if the power stays off', fcLegend: 'red: planned outage', kw: 'kW', A: 'A', months: ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'] } };
 let t = T[LANG];
 const $ = id => document.getElementById(id);
 const pad = n => String(n).padStart(2, '0');
 const hm = ts => { const d = new Date(ts * 1000); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
 const mm = m => pad(Math.floor(m / 60)) + ':' + pad(m % 60);
-const dur = s => { s = Math.max(0, Math.round(s / 60)); const h = Math.floor(s / 60), m = s % 60; return h ? `${h} ${t.h} ${pad(m)} ${t.m}` : `${m} ${t.m}`; };
+const dur = s => { s = Math.max(0, Math.round(s / 60)); const h = Math.floor(s / 60), m = s % 60;
+  if (h >= 48) return `${Math.floor(h / 24)} ${t.d} ${h % 24} ${t.h}`;
+  if (h >= 10) return `${Math.round(s / 60)} ${t.h}`;                // «17 год», not «17 год 08 хв»
+  return h ? `${h} ${t.h} ${pad(m)} ${t.m}` : `${m} ${t.m}`; };
+// a time with the date when it isn't today: «16:19» or «13 груд 16:19»
+const when = ts => { const d = new Date(ts * 1000), n = new Date();
+  if (d.toDateString() === n.toDateString()) return hm(ts);
+  const y = new Date(n); y.setDate(n.getDate() - 1);
+  if (d.toDateString() === y.toDateString()) return `${t.yesterday} ${hm(ts)}`;
+  return `${d.getDate()} ${t.months[d.getMonth()]} ${hm(ts)}`; };
+const ago = s => s < 60 ? t.justNow : `${dur(s)} ${t.ago}`;
 const kw = w => (Math.abs(w) / 1000).toFixed(1) + ' ' + t.kw;
 let D = null;
 // read-only family link: ?family=<token> (works in any browser, no Telegram needed, no controls)
@@ -281,7 +291,7 @@ function render() {
   const g = d.grid;
   $('dot').className = 'dot ' + (g === 'on' ? 'on' : g === 'off' ? 'off' : 'unk');
   $('status').textContent = g === 'on' ? t.on : g === 'off' ? t.off : t.unk;
-  $('since').textContent = d.since ? `${t.since} ${hm(d.since)} · ${dur(Date.now() / 1000 - d.since)}` : '';
+  $('since').textContent = d.since ? `${t.since} ${when(d.since)} · ${dur(Date.now() / 1000 - d.since)}` : '';
   $('updated').textContent = d.collected_at ? hm(d.collected_at) : '';
   const volts = d.voltages ? Object.values(d.voltages) : [];
   const v = volts.length ? Math.max(...volts) : null;
@@ -301,6 +311,8 @@ function render() {
   $('bleft').innerHTML = ef ? `${t.toFull} <b>≈ ${dur(ef.seconds)}</b> · ${hm(ef.at)}` +
       (ef.fast_seconds ? `<div class="sub">${t.ifClimbs.replace('{a}', ef.fast_amps)} ≈ ${dur(ef.fast_seconds)}</div>` : '')
     : (d.runtime_learned && g === 'off' ? `${t.lasts} <b>≈ ${dur(d.runtime_learned.seconds)}</b> · ${hm(d.runtime_learned.until)}`
+       : g === 'on' && (d.runtime_learned || d.hours_left)
+         ? `${soc >= 99.5 ? t.full + '<br>' : ''}${t.ifLost} <b>≈ ${dur(d.runtime_learned ? d.runtime_learned.seconds : d.hours_left * 3600)}</b>`
        : d.hours_left ? `${t.lasts} <b>≈ ${dur(d.hours_left * 3600)}</b>` : '');
   $('load').textContent = d.load != null ? kw(d.load) : '—';
 
@@ -400,7 +412,8 @@ function render() {
       $('bands').innerHTML = R.map(x => `<span class="chip">${x}</span>`).join('');
     } else
     $('bands').innerHTML = bands.map(([vv, a], i) => `<span class="chip ${i + 1 === ch.level ? 'act' : ''}">${vv} V → ${a} ${t.A}</span>`).join('');
-    $('cap').textContent = ch.grid_limit_kw ? `${t.cap}: ${ch.grid_limit_kw} ${t.kw} · ${t.step} ${ch.level || 0} ${t.of} ${ch.levels || bands.length}` : '';
+    const steady = ch.grid_mode && ch.grid_mode.mode && ch.grid_mode.mode !== 'off';   // steady grid-limit mode: no steps
+    $('cap').textContent = ch.grid_limit_kw ? `${t.cap}: ${ch.grid_limit_kw} ${t.kw}` + (steady ? '' : ` · ${t.step} ${ch.level || 0} ${t.of} ${ch.levels || bands.length}`) : '';
     const planLine = [ch.status_text, ch.plan && ch.plan.text].filter(Boolean).join(' · ');
     if (planLine) $('cap').textContent += ($('cap').textContent ? ' · ' : '') + planLine;
     $('charge').innerHTML = ch.amps != null && g === 'on' ? `⚡ ${t.charging.toLowerCase()} <b>${ch.amps} ${t.A}</b>` : '';
@@ -430,7 +443,7 @@ function render() {
     });
   }
   document.querySelector('main').classList.remove('loading');
-  $('foot').textContent = d.collected_at ? `${t.data}: ${hm(d.collected_at)}, ${dur(Date.now() / 1000 - d.collected_at)} ${t.ago} · ${t.refresh}` : '';
+  $('foot').textContent = d.collected_at ? `${t.data}: ${hm(d.collected_at)}, ${ago(Date.now() / 1000 - d.collected_at)} · ${t.refresh}` : '';
 }
 
 function drawForecast(f) {
