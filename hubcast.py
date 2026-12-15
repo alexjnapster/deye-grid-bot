@@ -1895,6 +1895,7 @@ class Hub:
         self.version = 0
         self.changed = threading.Condition()
         self.streams = 0
+        self.stream_gen: Dict[str, int] = {}   # screen id → newest live stream; older ones close
 
     def bump(self, why: str = "") -> None:
         """New data on disk: drop the cached payload and wake every open stream."""
@@ -2078,10 +2079,16 @@ def make_handler(hub: Hub, key: str):
         def _stream(self, tv: bool) -> None:
             """Server-Sent Events: the full payload as soon as new data lands, and at least every 30 s (clock-driven
             parts: weather, church, cameras). A comment every 15 s keeps the connection alive. At most 6 at once."""
+            cid = ((parse_qs(urlparse(self.path).query).get("c") or [""])[0])[:24]
+            with hub.changed:
+                gen = hub.stream_gen.get(cid, 0) + 1 if cid else 0
+                if cid:
+                    hub.stream_gen[cid] = gen      # an older stream of this screen ends at its next wake-up
+                    hub.changed.notify_all()
             if hub.streams >= 6:
                 return self._send(503, b"busy", "text/plain")
             hub.streams += 1
-            log.info("live stream opened by %s (%d open)", self.client_address[0], hub.streams)
+            log.info("live stream opened by %s%s (%d open)", self.client_address[0], f" screen {cid}" if cid else "", hub.streams)
             try:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -2095,6 +2102,8 @@ def make_handler(hub: Hub, key: str):
                     with hub.changed:
                         if hub.version == seen and time.time() - sent_at < 30:
                             hub.changed.wait(15)
+                        if cid and hub.stream_gen.get(cid) != gen:
+                            break
                     if hub.version != seen or time.time() - sent_at >= 30:
                         seen = hub.version
                         raw, _ = hub.payload_bytes(tv=tv)
