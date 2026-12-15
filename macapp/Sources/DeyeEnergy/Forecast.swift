@@ -6,6 +6,7 @@ import SwiftUI
 struct ForecastCard: View {
     @EnvironmentObject var store: Store
     let f: SocForecast
+    @State private var hoverAt: Date?
 
     var body: some View {
         let start = f.points[0].t, end = f.points[f.points.count - 1].t
@@ -44,10 +45,21 @@ struct ForecastCard: View {
                             Text("зараз").font(Typo.micro).foregroundStyle(.secondary)
                         }
                 }
-                if let l = low, l.soc < 99 {
+                if let h = hoverAt, let v = f.soc(at: h) {
+                    RuleMark(x: .value("час", h)).foregroundStyle(.secondary.opacity(0.35))
+                    PointMark(x: .value("час", h), y: .value("Заряд", v))
+                        .symbolSize(36).foregroundStyle(tint)
+                        .annotation(position: .top, alignment: .center, spacing: 4) {
+                            Text("\(Fmt.time(h, tz: store.tz)) · \(Int(v.rounded()))%")
+                                .font(Typo.micro.weight(.semibold)).monospacedDigit()
+                                .padding(.horizontal, 5).padding(.vertical, 2)
+                                .background(Capsule().fill(Palette.card2))
+                        }
+                }
+                if let l = low, l.soc < 99, hoverAt == nil {
                     PointMark(x: .value("Час", l.t), y: .value("Заряд", l.soc))
                         .symbolSize(28).foregroundStyle(tint)
-                        .annotation(position: .bottom, spacing: 2) {
+                        .annotation(position: abs(l.t.timeIntervalSince(store.now)) < 5400 ? .trailing : .bottom, spacing: 3) {
                             Text("\(Int(l.soc.rounded()))%").font(Typo.micro.weight(.semibold)).foregroundStyle(tint)
                         }
                 }
@@ -66,10 +78,26 @@ struct ForecastCard: View {
                     AxisValueLabel { if let d = v.as(Date.self) { Text(Fmt.time(d, tz: store.tz)).font(Typo.micro) } }
                 }
             }
+            .chartOverlay { proxy in
+                GeometryReader { g in
+                    Rectangle().fill(.clear).contentShape(Rectangle())
+                        .onContinuousHover { phase in
+                            switch phase {
+                            case .active(let p):
+                                let x = p.x - (proxy.plotFrame.map { g[$0].origin.x } ?? 0)
+                                hoverAt = proxy.value(atX: x, as: Date.self).map { min(max($0, start), end) }
+                            case .ended: hoverAt = nil
+                            }
+                        }
+                }
+            }
             .frame(height: 104)
             .padding(.top, 6)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Прогноз заряду на 24 години. " + summary(low: low))
+            .accessibilityChartDescriptor(TimeSeriesDescriptor(
+                title: "Прогноз заряду на 24 години", summary: summary(low: low), tz: store.tz,
+                series: [.init(name: "Заряд", unit: "%", range: 0...100, points: f.points.map { ($0.t, $0.soc) })]))
             if !offs.isEmpty {
                 HStack(spacing: 4) {
                     RoundedRectangle(cornerRadius: 2).fill(Palette.red.opacity(0.25)).frame(width: 10, height: 8)
@@ -87,7 +115,7 @@ struct ForecastCard: View {
         var out: [Date] = []
         var d = cal.dateInterval(of: .day, for: a)?.start ?? a
         while d < b {
-            if d > a.addingTimeInterval(1800), d < b.addingTimeInterval(-5400) { out.append(d) }
+            if d > a.addingTimeInterval(1800), d < b.addingTimeInterval(-9000) { out.append(d) }
             d = d.addingTimeInterval(6 * 3600)
         }
         return out

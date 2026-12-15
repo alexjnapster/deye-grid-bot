@@ -123,6 +123,12 @@ struct BatteryWeekView: View {
         return parts.joined(separator: " · ")
     }
 
+    static let tileHelp: [String: String] = [
+        "циклів": "Повних циклів за тиждень: уся віддана енергія ÷ ємність батареї. Стрілка — порівняно з минулим тижнем",
+        "мін. заряд": "Найнижчий заряд за тиждень. Що вище — то краще для батареї",
+        "кВт·год віддала": "Скільки енергії батарея віддала будинку за тиждень",
+    ]
+
     static func hours(_ h: Double) -> String {
         h < 1 ? "\(Int((h * 60).rounded())) хв" : String(format: h < 10 ? "%.1f год" : "%.0f год", h)
     }
@@ -150,6 +156,7 @@ struct BatteryWeekView: View {
             }
             Text(t.label).font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.75)
         }
+        .help(Self.tileHelp[t.label] ?? "")
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(Space.m)
         .background(RoundedRectangle(cornerRadius: Radius.inner, style: .continuous).fill(Palette.card2))

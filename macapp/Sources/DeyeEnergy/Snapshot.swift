@@ -25,6 +25,31 @@ enum Snapshot {
             }
             exit(0)
         }
+        // `DeyeEnergy --camsoak <seconds>` (DEYE_BOT_DIR set): the camera feed alone at 1 fps, printing frames and memory
+        if let i = args.firstIndex(of: "--camsoak"), i + 1 < args.count,
+           let dirPath = ProcessInfo.processInfo.environment["DEYE_BOT_DIR"] {
+            let secs = Double(args[i + 1]) ?? 60
+            let feed = CameraFeed(dir: URL(fileURLWithPath: dirPath))
+            Task { @MainActor in
+                await feed.refresh()
+                print("cams=\(feed.cams.map(\.name)) offline=\(feed.offline)")
+                for c in feed.cams { feed.watch(c.i); try? await Task.sleep(nanoseconds: 2_000_000_000) }   // switch like a hover
+                guard let first = feed.cams.first else { exit(1) }
+                feed.watch(first.i)
+                let t0 = Date()
+                while Date().timeIntervalSince(t0) < secs {
+                    try? await Task.sleep(nanoseconds: 30_000_000_000)
+                    var info = mach_task_basic_info(); var n = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size / 4)
+                    _ = withUnsafeMutablePointer(to: &info) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(n)) {
+                        task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &n) } }
+                    print("t=\(Int(Date().timeIntervalSince(t0))) frames=\(CameraFeed.fetched) cached=\(feed.frames.count) rss_mb=\(info.resident_size / 1_048_576)")
+                    fflush(stdout)
+                }
+                feed.stop()
+                exit(0)
+            }
+            NSApplication.shared.run()
+        }
         guard let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count else { return }
         let out = URL(fileURLWithPath: args[i + 1])
         try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
@@ -93,6 +118,14 @@ enum Snapshot {
         w.setFrame(NSRect(x: rect.minX, y: rect.maxY - final.height, width: final.width, height: final.height), display: true)
         try? await Task.sleep(nanoseconds: 500_000_000)
         _ = Shell.run("/usr/sbin/screencapture", ["-x", "-o", "-l", "\(w.windowNumber)", url.path])
+        if !FileManager.default.fileExists(atPath: url.path) {
+            // locked screen: screencapture can't see windows. Draw the view itself (no blur behind it).
+            fx.layer?.backgroundColor = (dark ? NSColor(white: 0.11, alpha: 1) : NSColor(white: 0.93, alpha: 1)).cgColor
+            if let rep = fx.bitmapImageRepForCachingDisplay(in: fx.bounds) {
+                fx.cacheDisplay(in: fx.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: url)
+            }
+        }
         w.orderOut(nil)
     }
 }

@@ -86,6 +86,7 @@ struct ChargeRulesView: View {
                     }
                     .accessibilityElement(children: .combine)
                     .accessibilityAddTraits(here ? .isSelected : [])
+                    .help("Як бот змінює струм заряду, коли напруга в цьому діапазоні" + (here ? " · зараз тут" : ""))
                 }
             }
             .animation(.smooth(duration: 0.35), value: now)

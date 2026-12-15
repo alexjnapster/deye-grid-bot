@@ -243,6 +243,8 @@ private struct SettingRow: View {
         .padding(.horizontal, Space.m).padding(.vertical, 9)
         .background(changed ? Palette.blue.opacity(0.08) : .clear)
         .animation(.easeInOut(duration: 0.15), value: changed)
+        .contentShape(Rectangle())
+        .copyable("\(item.key)=\(item.format(v))", title: "Скопіювати \(item.key)")
     }
 }
 

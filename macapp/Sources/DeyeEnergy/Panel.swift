@@ -48,6 +48,7 @@ extension View {
 
 struct CardBackground: ViewModifier {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
     let padding: CGFloat
     var tint: Color?
 
@@ -65,7 +66,8 @@ struct CardBackground: ViewModifier {
                         shape.fill(RadialGradient(colors: [tint.opacity(dark ? 0.16 : 0.08), .clear],
                                                   center: .topLeading, startRadius: 0, endRadius: 260))
                     }
-                    if dark { shape.strokeBorder(Color.white.opacity(0.06), lineWidth: 0.5) }
+                    if contrast == .increased { shape.strokeBorder(Color.primary.opacity(0.45), lineWidth: 1) }
+                    else if dark { shape.strokeBorder(Color.white.opacity(0.06), lineWidth: 0.5) }
                 }
                 .shadow(color: .black.opacity(dark ? 0 : 0.04), radius: 8, y: 2)
             }
@@ -106,6 +108,7 @@ struct TintedButtonStyle: ButtonStyle {
         @State private var hover = false
         @Environment(\.isEnabled) private var enabled
         @Environment(\.colorScheme) private var scheme
+        @Environment(\.colorSchemeContrast) private var contrast
         /// In dark mode the tint alone is too dim on its own fill: lift it towards white.
         var label: Color {
             guard scheme == .dark else { return color }
@@ -121,7 +124,8 @@ struct TintedButtonStyle: ButtonStyle {
                 .padding(.horizontal, Space.m).padding(.vertical, Space.s)
                 .frame(maxWidth: .infinity)
                 .background(shape.fill((enabled ? color : Color.gray).opacity(hover && enabled ? 0.24 : scheme == .dark ? 0.18 : 0.12)))
-                .overlay(shape.strokeBorder((enabled ? color : Color.gray).opacity(0.22), lineWidth: 0.5))
+                .overlay(shape.strokeBorder((enabled ? color : Color.gray).opacity(contrast == .increased ? 0.8 : 0.22),
+                                            lineWidth: contrast == .increased ? 1 : 0.5))
                 .contentShape(shape)
                 .scaleEffect(configuration.isPressed ? 0.98 : 1)
                 .onHover { hover = $0 }
@@ -138,6 +142,7 @@ struct SegmentBar<T: Hashable>: View {
     let title: (T) -> String
     var symbol: ((T) -> String)? = nil
     var tint: (T) -> Color? = { _ in nil }
+    var shortcuts = false          // ⌘1, ⌘2, … pick the items
     let pick: (T) -> Void
     @Namespace private var ns
     @State private var hover: T?
@@ -172,12 +177,32 @@ struct SegmentBar<T: Hashable>: View {
                 .buttonStyle(.plain)
                 .onHover { inside in if inside { hover = item } else if hover == item { hover = nil } }
                 .accessibilityAddTraits(sel ? .isSelected : [])
+                .modifier(Shortcut(index: shortcuts ? items.firstIndex(of: item) : nil))
             }
         }
         .padding(3)
         .background(RoundedRectangle(cornerRadius: Radius.inner - 2, style: .continuous).fill(scheme == .dark ? Palette.card : Palette.track.opacity(0.8)))
         .animation(.spring(response: 0.32, dampingFraction: 0.86), value: selection)
         .animation(.easeOut(duration: 0.12), value: hover)
+        // ← → move the selection while a segment has keyboard focus
+        .onMoveCommand { d in
+            guard let s = selection, let i = items.firstIndex(of: s) else { return }
+            switch d {
+            case .left where i > 0: pick(items[i - 1])
+            case .right where i + 1 < items.count: pick(items[i + 1])
+            default: break
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    private struct Shortcut: ViewModifier {
+        let index: Int?
+        func body(content: Content) -> some View {
+            if let i = index, i < 9 {
+                content.keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: .command)
+            } else { content }
+        }
     }
 }
 
@@ -362,7 +387,7 @@ struct MainPage: View {
         VStack(spacing: Space.m) {
             TopBar(page: $page)
             if let a = store.live.airAlert, a.active {
-                AlertBanner(alert: a)
+                AlertBanner(alert: a).copyable(a.spokenSummary, title: "Скопіювати тривогу")
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
             MorningBriefCard()
@@ -378,7 +403,7 @@ struct MainPage: View {
             } else if let s = store.live.charge.extra.suggestedSettings, !store.bandsDismissed {
                 SettingsSuggestionCard(s: s).transition(.opacity)
             }
-            SegmentBar(items: Tab.allCases, selection: tab, title: \.rawValue, symbol: { $0.symbol }) { tab = $0 }
+            SegmentBar(items: Tab.allCases, selection: tab, title: \.rawValue, symbol: { $0.symbol }, shortcuts: true) { tab = $0 }
             Group {
                 switch tab {
                 case .chart: ChartCard()
@@ -658,6 +683,8 @@ struct TopBar: View {
                     .background(Circle().fill(Color.primary.opacity(moreHover ? 0.07 : 0)))
             }
             .menuStyle(.button)
+            .accessibilityLabel("Більше")
+            .help("Більше")
             .buttonStyle(.plain)
             .menuIndicator(.hidden)
             .fixedSize()
@@ -680,6 +707,7 @@ struct HeroView: View {
         let on = l.grid == "on", off = l.grid == "off", bad = l.gridUnusable
         let tint: Color = bad ? Palette.orange : on ? Palette.on : off ? Palette.off : .secondary
         let loading = !store.hasData
+        let old = (store.dataAge ?? 0) >= 30 * 60
         HStack(alignment: .center, spacing: Space.l) {
             VStack(alignment: .leading, spacing: Space.xs) {
                 HStack(spacing: 7) {
@@ -693,7 +721,9 @@ struct HeroView: View {
                         .foregroundStyle(loading ? Color.secondary : tint)
                         .contentTransition(.interpolate)
                         .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    if !loading { FreshnessLabel() }
                 }
+                if !loading { ServerSilentLine() }
                 Group {
                     if off {
                         // without power the useful number is how long it has been off
@@ -703,6 +733,8 @@ struct HeroView: View {
                             .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                     } else {
                         VoltageGauge(voltage: l.voltage)
+                            .help("Напруга в мережі. Червоний < 130 В, помаранчевий < 160, жовтий < 200, зелений — норма")
+                            .copyable(l.voltage.map { "\(Int($0.rounded())) В" } ?? "—")
                         HStack(spacing: 6) {
                             if let f = l.frequency, f > 1 { Text(String(format: "%.2f Гц", f)) }
                             if l.phases.count > 1 {
@@ -714,16 +746,28 @@ struct HeroView: View {
                     }
                 }
                 .placeholder(loading)
+                .opacity(old ? 0.5 : 1)   // over 30 min old: never shown as if live
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 0)
             BatteryRing(soc: l.soc, power: l.batteryPower, hoursLeft: off && l.eta == nil ? l.hoursLeft : nil, animate: store.panelVisible,
                         eta: l.eta.map { e in (e.duration, Fmt.clock(e.at, tz: store.tz, now: store.now), e.estimated) })
                 .placeholder(loading)
+                .help(ringHelp(l))
+                .opacity(old ? 0.5 : 1)
         }
         .animation(.smooth(duration: 0.5), value: l.voltage)
         .animation(.smooth(duration: 0.4), value: l.grid)
         .card(padding: Space.l, tint: loading ? nil : tint)
+    }
+
+    func ringHelp(_ l: Live) -> String {
+        var p = ["Заряд батареї"]
+        if let k = l.insights.health?.capacityKWh ?? l.batteryKWh, let s = l.soc {
+            p.append(String(format: "≈ %.1f з %.1f кВт·год", k * s / 100, k))
+        }
+        if let p0 = l.batteryPower, abs(p0) >= 30 { p.append(p0 < 0 ? "заряджається \(Fmt.power(-p0))" : "віддає \(Fmt.power(p0))") }
+        return p.joined(separator: " · ")
     }
 
     /// "2 год 15 хв" with big numbers and small units.
@@ -777,7 +821,7 @@ struct BatteryRing: View {
                     .animation(.spring(duration: 0.8), value: frac)
                 HStack(alignment: .firstTextBaseline, spacing: 1) {
                     Text(soc.map { "\(Int($0.rounded()))" } ?? "—")
-                        .font(Typo.number(26)).monospacedDigit()
+                        .font(Typo.number(26)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
                         .contentTransition(.numericText(value: soc ?? 0))
                     Text("%").font(Typo.number(12, .medium)).foregroundStyle(.secondary)
                 }
@@ -880,7 +924,11 @@ struct ScheduleStrip: View {
                 Text("Графіка ще немає").font(.caption).foregroundStyle(.secondary)
             } else {
                 VStack(spacing: Space.s) {
-                    ForEach(days) { d in DayBar(day: d, now: store.now, tz: store.tz) }
+                    ForEach(days) { d in
+                        DayBar(day: d, now: store.now, tz: store.tz)
+                            .help(d.ranges.isEmpty ? "Відключень за графіком немає"
+                                  : "Відключення: " + d.ranges.map { "\(Fmt.hm($0.lowerBound))–\(Fmt.hm($0.upperBound))" }.joined(separator: ", "))
+                    }
                 }
             }
             AccuracyLine()
@@ -1089,9 +1137,21 @@ struct EnergyFlowView: View {
             }
         }
         .placeholder(!store.hasData)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Потоки енергії")
+        .accessibilityValue(spokenFlow(l, gridW: gridW, solarW: solarW, battW: battW, off: off, hasSolar: hasSolar))
         .animation(.smooth(duration: 0.45), value: l.load)
         .animation(.smooth(duration: 0.45), value: l.batteryPower)
         .animation(.smooth(duration: 0.45), value: l.grid)
+    }
+
+    func spokenFlow(_ l: Live, gridW: Double, solarW: Double, battW: Double, off: Bool, hasSolar: Bool) -> String {
+        var p: [String] = [off ? "Мережі немає" : "З мережі \(Fmt.power(gridW))", "Будинок споживає \(Fmt.power(l.load))"]
+        if battW < -30 { p.append("батарея заряджається \(Fmt.power(-battW))") }
+        else if battW > 30 { p.append("батарея віддає \(Fmt.power(battW))") }
+        else { p.append("батарея в спокої") }
+        if hasSolar { p.append("сонце \(Fmt.power(solarW))") }
+        return p.joined(separator: ", ")
     }
 
     func batterySymbol(_ soc: Double?) -> String {
@@ -1207,6 +1267,17 @@ struct ChartCard: View {
             wasOn = on
             return Point(t: s.t, v: on ? s.voltage : nil, soc: s.soc, seg: seg)
         }
+    }
+
+    /// Spoken: lowest / highest voltage and the battery range over the window.
+    var chartSummary: String {
+        let v = store.samples.compactMap(\.voltage), b = store.samples.compactMap(\.soc)
+        var p: [String] = []
+        if let lo = v.min(), let hi = v.max() { p.append("напруга від \(Int(lo)) до \(Int(hi)) вольт") }
+        if let lo = b.min(), let hi = b.max() { p.append("батарея від \(Int(lo)) до \(Int(hi)) відсотків") }
+        let off = store.samples.filter { $0.grid == "off" }.count
+        if off > 0 { p.append("були відключення") }
+        return p.joined(separator: ", ")
     }
 
     var body: some View {
@@ -1336,6 +1407,14 @@ struct ChartCard: View {
                 .font(.system(size: 9.5).monospacedDigit())
                 .frame(height: 136)
                 .accessibilityLabel("Графік напруги і заряду батареї за \(store.chartHours) год")
+                .copyable("Останні \(store.chartHours) год: " + chartSummary, title: "Скопіювати підсумок")
+                .accessibilityChartDescriptor(TimeSeriesDescriptor(
+                    title: "Напруга і батарея за \(store.chartHours) год",
+                    summary: chartSummary, tz: store.tz,
+                    series: [.init(name: "Напруга", unit: "В", range: 0...260,
+                                   points: store.samples.compactMap { s in s.voltage.map { (s.t, $0) } }),
+                             .init(name: "Батарея", unit: "%", range: 0...100,
+                                   points: store.samples.compactMap { s in s.soc.map { (s.t, $0) } })]))
                 HStack(spacing: Space.l) {
                     legend(Palette.voltage, "Напруга, В", block: true)
                     legend(Palette.battery, "Батарея, %", block: true)
@@ -1439,12 +1518,20 @@ struct StatsCard: View {
         .card()
     }
 
+    static let explain: [String: String] = [
+        "Спожито": "Усе, що спожив будинок сьогодні (з мережі, батареї і сонця)",
+        "З мережі": "Куплено з мережі сьогодні, разом із зарядом батареї",
+        "У батарею": "Скільки енергії батарея прийняла сьогодні",
+        "З батареї": "Скільки енергії батарея віддала будинку сьогодні",
+    ]
+
     func energy(_ title: String, _ v: Double?, _ c: Color, _ symbol: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Image(systemName: symbol).font(.system(size: 11, weight: .semibold)).foregroundStyle(c)
+                .help(Self.explain[title] ?? "")
                 .accessibilityHidden(true)
             Text(v.map { String(format: $0 >= 100 ? "%.0f" : "%.1f", $0) } ?? "—")
-                .font(Typo.number(17)).monospacedDigit()
+                .font(Typo.number(17)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
                 .contentTransition(.numericText(value: v ?? 0))
                 .lineLimit(1).minimumScaleFactor(0.7)
             Text(title).font(Typo.micro).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
@@ -1693,13 +1780,11 @@ struct FooterView: View {
         if let p = store.setupProblem { return p }
         if store.cloud != nil {
             if store.botRunning == false { parts.append("Бот на сервері не працює" + (store.cloud?.problems.first.map { ": \($0)" } ?? "")) }
-            if store.source == .direct { parts.append("Немає свіжих даних із сервера: беру напряму з Deye") }
+            if store.source == .direct, store.serverSilentSince == nil { parts.append("Немає свіжих даних із сервера: беру напряму з Deye") }
         } else if store.botRunning == false { parts.append("Бот не працює: дані беру напряму з Deye") }
         else if store.source == .direct { parts.append("Бот не оновлює дані: беру напряму з Deye") }
         if !l.online { parts.append("Інвертор не на зв'язку") }
-        else if let c = l.collectedAt, store.now.timeIntervalSince(c) > 900 {
-            parts.append("Дані застарілі (\(Fmt.duration(store.now.timeIntervalSince(c))))")
-        }
+
         if let e = l.error, !e.isEmpty { parts.append("Deye: \(e)") }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
@@ -1711,7 +1796,6 @@ struct BotRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let l = store.live
         let stopped = store.botRunning == false
         let dot: Color = stopped ? Palette.red : store.source == .bot && store.botRunning != nil ? Palette.green : Palette.orange
         HStack(spacing: Space.s) {
@@ -1724,15 +1808,11 @@ struct BotRow: View {
                 Text(status).font(.caption.weight(.semibold))
                     .foregroundStyle(stopped ? Palette.red : Color.primary)
                     .contentTransition(.interpolate)
-                if store.cloud != nil, let w = l.written {
-                    // cloud: what matters is when the server bot last wrote (mirrored here within seconds)
-                    let ago = store.now.timeIntervalSince(w)
-                    Text(ago < 60 ? "оновлено щойно · \(Fmt.time(w, tz: store.tz))" : "оновлено \(Fmt.duration(ago)) тому · \(Fmt.time(w, tz: store.tz))")
-                        .font(.caption2).foregroundStyle(ago > 300 ? Palette.orange : .secondary)
-                } else if let c = l.collectedAt {
-                    let ago = store.now.timeIntervalSince(c)
-                    Text(ago < 60 ? "дані оновлено щойно" : "дані \(Fmt.duration(ago)) тому · \(Fmt.time(c, tz: store.tz))")
-                        .font(.caption2).foregroundStyle(.secondary)
+                if let t = store.dataTime {
+                    let ago = store.now.timeIntervalSince(t)
+                    Text(Freshness.text(ago) + " · \(Fmt.time(t, tz: store.tz))")
+                        .font(.caption2).foregroundStyle(Freshness.color(ago))
+                        .accessibilityLabel(Freshness.spoken(ago))
                 }
             }
             .monospacedDigit()
@@ -1944,16 +2024,34 @@ struct ValuesPage: View {
                 Text("Всі показники").font(.headline)
                 HStack { BackButton(page: $page); Spacer() }
             }
-            TextField("Пошук", text: $filter).textFieldStyle(.roundedBorder)
+            let shown = store.live.values.filter { filter.isEmpty || $0.key.localizedCaseInsensitiveContains(filter)
+                || $0.value.localizedCaseInsensitiveContains(filter) }
+            HStack(spacing: Space.s) {
+                TextField("Пошук: назва або значення", text: $filter).textFieldStyle(.roundedBorder)
+                Button("Скопіювати") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(shown.map { "\($0.key): \($0.value)" }.joined(separator: "\n"), forType: .string)
+                    store.show("Скопійовано: \(shown.count)", ok: true)
+                }
+                .controlSize(.small).disabled(shown.isEmpty)
+                .help("Скопіювати показані показники")
+            }
+            if shown.isEmpty {
+                Text(store.live.values.isEmpty ? "Показників ще немає: бот їх ще не прочитав" : "Нічого не знайдено")
+                    .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.vertical, Space.l)
+            }
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    ForEach(store.live.values.filter { filter.isEmpty || $0.key.localizedCaseInsensitiveContains(filter) }, id: \.key) { v in
+                    ForEach(shown, id: \.key) { v in
                         HStack {
                             Text(v.key).font(.caption)
                             Spacer()
                             Text(v.value).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                .textSelection(.enabled)
                         }
                         .padding(.vertical, Space.xs)
+                        .contentShape(Rectangle())
+                        .copyable("\(v.key): \(v.value)")
                         Divider()
                     }
                 }

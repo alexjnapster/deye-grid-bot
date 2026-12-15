@@ -12,6 +12,7 @@ final class CameraFeed: ObservableObject {
     struct Frame { let image: NSImage; let data: Data; let fetched: Date; var changed: Date }
 
     @Published private(set) var cams: [Cam] = []
+    static var fetched = 0          // frames fetched since launch (test dump)
     @Published private(set) var frames: [Int: Frame] = [:]
     @Published private(set) var offline = false     // hubcast didn't answer
     @Published private(set) var loaded = false
@@ -83,6 +84,7 @@ final class CameraFeed: ObservableObject {
             let now = Date()
             let same = frames[i]?.data == data
             frames[i] = Frame(image: img, data: data, fetched: now, changed: same ? frames[i]!.changed : now)
+            Self.fetched += 1
             offline = false
         } catch {
             if frames[i] == nil { offline = cams.isEmpty }
@@ -156,7 +158,12 @@ struct CamerasRow: View {
         }
         .task(id: store.panelVisible) {
             if PanelView.uncapped { if !feed.loaded { feed.loadForSnapshot() }; return }
-            if store.panelVisible { await feed.refresh() } else { feed.stop() }
+            if store.panelVisible {
+                await feed.refresh()
+                // soak tests (test copies only): keep the first camera "hovered" while the window is shown
+                if ProcessInfo.processInfo.environment["DEYE_TEST_CAMWATCH"] == "1",
+                   ProcessInfo.processInfo.environment["DEYE_BOT_DIR"] != nil, let c = feed.cams.first { feed.watch(c.i) }
+            } else { feed.stop() }
         }
         .onDisappear { feed.stop() }
     }
@@ -173,43 +180,53 @@ private struct CameraThumb: View {
 
     var body: some View {
         let f = feed.frames[cam.i]
-        ZStack(alignment: .bottomLeading) {
-            RoundedRectangle(cornerRadius: Radius.inner, style: .continuous).fill(Palette.card2)
-            if let f {
-                Image(nsImage: f.image).resizable().aspectRatio(contentMode: .fill)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
-                    .opacity(cam.error == nil ? 1 : 0.55)
-            } else {
-                Image(systemName: cam.error == nil ? "video" : "video.slash")
-                    .font(.system(size: 18)).foregroundStyle(.tertiary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+        Button { pinned.toggle(); update() } label: { thumb(f) }
+            .buttonStyle(.plain)
+            .onHover { h in hoverThumb = h; update() }
+            .popover(isPresented: Binding(get: { shown }, set: { v in if !v { pinned = false; hoverThumb = false; hoverPop = false; update() } }),
+                     arrowEdge: .bottom) {
+                CameraPreview(cam: cam, feed: feed, pinned: pinned) { pinned = false; hoverPop = false; hoverThumb = false; update() }
+                    .onHover { h in hoverPop = h; update() }
             }
-            HStack(spacing: 4) {
-                Circle().fill(cam.error == nil && f != nil ? Palette.green : Color.gray).frame(width: 6, height: 6)
-                Text(cam.name).font(.caption.weight(.semibold)).lineLimit(1)
+            .help(cam.name)
+            .contextMenu {
+                Button("Оновити кадр") { Task { await feed.fetch(cam.i) } }
+                Button(pinned ? "Закрити перегляд" : "Закріпити перегляд") { pinned.toggle(); update() }
             }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 7).padding(.vertical, 3)
-            .background(Capsule().fill(.black.opacity(0.45)))
-            .padding(6)
-        }
-        .frame(height: 74)
-        .clipShape(RoundedRectangle(cornerRadius: Radius.inner, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: Radius.inner, style: .continuous)
-            .strokeBorder(pinned ? Palette.blue : .clear, lineWidth: 2))
-        .contentShape(Rectangle())
-        .onHover { h in hoverThumb = h; update() }
-        .onTapGesture { pinned.toggle(); update() }
-        .popover(isPresented: Binding(get: { shown }, set: { v in if !v { pinned = false; hoverThumb = false; hoverPop = false; update() } }),
-                 arrowEdge: .bottom) {
-            CameraPreview(cam: cam, feed: feed, pinned: pinned) { pinned = false; hoverPop = false; hoverThumb = false; update() }
-                .onHover { h in hoverPop = h; update() }
-        }
-        .help(cam.name)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Камера \(cam.name)")
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction { pinned.toggle(); update() }
+            .accessibilityLabel("Камера \(cam.name)")
+            .accessibilityValue(cam.error != nil ? "не відповідає" : f == nil ? "немає кадру"
+                                : Freshness.text(Date().timeIntervalSince(f!.changed)).replacingOccurrences(of: "дані", with: "кадр"))
+            .accessibilityHint(pinned ? "Закрити перегляд" : "Відкрити перегляд")
+    }
+
+    func thumb(_ f: CameraFeed.Frame?) -> some View {
+        // equal widths whatever the frames' sizes: the picture is an overlay on a flexible base
+        RoundedRectangle(cornerRadius: Radius.inner, style: .continuous).fill(Palette.card2)
+            .frame(maxWidth: .infinity).frame(height: 74)
+            .overlay {
+                if let f {
+                    Image(nsImage: f.image).resizable().aspectRatio(contentMode: .fill)
+                        .opacity(cam.error == nil ? 1 : 0.55)
+                } else {
+                    Image(systemName: cam.error == nil ? "video" : "video.slash")
+                        .font(.system(size: 18)).foregroundStyle(.tertiary)
+                        .offset(y: -8)
+                }
+            }
+            .overlay(alignment: .bottomLeading) {
+                HStack(spacing: 4) {
+                    Circle().fill(cam.error == nil && f != nil ? Palette.green : Color.gray).frame(width: 6, height: 6)
+                    Text(cam.name).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
+                }
+                .foregroundStyle(f == nil ? Color.primary : Color.white)
+                .padding(.horizontal, 7).padding(.vertical, 3)
+                .background(Capsule().fill(f == nil ? Color.clear : Color.black.opacity(0.45)))
+                .padding(5)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: Radius.inner, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Radius.inner, style: .continuous)
+                .strokeBorder(pinned ? Palette.blue : .clear, lineWidth: 2))
+            .contentShape(Rectangle())
     }
 
     /// Open while hovered (thumb or preview) or pinned; a short grace period so moving the mouse onto the preview

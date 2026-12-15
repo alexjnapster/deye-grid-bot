@@ -56,7 +56,7 @@ struct GridModeHero: View {
                     .padding(.horizontal, 6).padding(.vertical, 2)
                     .background(Capsule().fill(Palette.orange.opacity(0.14)))
             }
-            Text("\(GridMode.kwText(g.kw)) кВт").font(Typo.number(17)).monospacedDigit()
+            Text("\(GridMode.kwText(g.kw)) кВт").font(Typo.number(17)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
                 .contentTransition(.numericText(value: g.kw))
             VStack(alignment: .leading, spacing: 0) {
                 Text("ліміт мережі").font(.caption).foregroundStyle(.secondary)
@@ -111,6 +111,7 @@ struct GridModeRules: View {
                     }
                     .accessibilityElement(children: .combine)
                     .accessibilityAddTraits(here ? .isSelected : [])
+                    .help("Що робить бот, коли середня напруга за 5 хв у цьому діапазоні" + (here ? " · зараз тут" : ""))
                 }
             }
             .animation(.smooth(duration: 0.35), value: now)

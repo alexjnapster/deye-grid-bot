@@ -114,7 +114,7 @@ struct HeroStation: View {
                 Spacer()
                 HStack(alignment: .firstTextBaseline, spacing: 1) {
                     Text(s.soc.map { "\(Int($0.rounded()))" } ?? "—")
-                        .font(Typo.number(30)).monospacedDigit()
+                        .font(Typo.number(30)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
                         .foregroundStyle(s.online ? Color.primary : Color.secondary)
                         .contentTransition(.numericText(value: s.soc ?? 0))
                     Text("%").font(Typo.number(14, .medium)).foregroundStyle(.secondary)

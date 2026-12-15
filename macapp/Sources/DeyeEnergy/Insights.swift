@@ -51,12 +51,12 @@ struct ChargeLiveHeader: View {
             HStack(alignment: .firstTextBaseline, spacing: Space.s) {
                 if l.grid == "on", let v = x.voltage ?? l.voltage {
                     Image(systemName: "bolt.fill").font(.caption).foregroundStyle(Palette.voltage)
-                    Text("\(Int(v.rounded())) В").font(Typo.number(17)).monospacedDigit()
+                    Text("\(Int(v.rounded())) В").font(Typo.number(17)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
                         .contentTransition(.numericText(value: v))
                     if let kw = x.chargeKW {
                         Text("·").foregroundStyle(.tertiary)
                         Text("заряд").font(.callout).foregroundStyle(.secondary)
-                        Text(String(format: "%.1f кВт", kw)).font(Typo.number(17)).monospacedDigit()
+                        Text(String(format: "%.1f кВт", kw)).font(Typo.number(17)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
                             .foregroundStyle(kw > 0.05 ? Palette.battery : .secondary)
                             .contentTransition(.numericText(value: kw))
                     }
@@ -69,7 +69,7 @@ struct ChargeLiveHeader: View {
                     GridModeHero(g: g)
                 } else if let level = c.level, let n = c.levels {
                     if let amps = c.amps, amps > 0 {
-                        Text("\(amps) А").font(Typo.number(17)).monospacedDigit()
+                        Text("\(amps) А").font(Typo.number(17)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
                             .contentTransition(.numericText(value: Double(amps)))
                         Text("рівень \(level) з \(n)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
                     } else {
@@ -468,6 +468,7 @@ struct BandSuggestionCard: View {
             }
         }
         .card(tint: s.isWartime ? Palette.orange : nil)
+        .copyable(s.bands, title: "Скопіювати кроки")
         .animation(.easeInOut(duration: 0.2), value: store.bandsPending)
         .animation(.easeInOut(duration: 0.2), value: editing)
     }
@@ -627,7 +628,7 @@ struct ReadinessCard: View {
                         Spacer(minLength: 0)
                         if let h = r.hours, !r.text.contains("год"), !r.text.contains("хв") {   // no repeat of the text
                             Text(h >= 10 ? "\(Int(h)) год" : String(format: "%.1f год", h))
-                                .font(Typo.number(17)).monospacedDigit().foregroundStyle(c)
+                                .font(Typo.number(17)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(c)
                         }
                     }
                     .accessibilityElement(children: .combine)
@@ -742,12 +743,13 @@ struct BatteryHealthSection: View {
 
     func tile(_ value: String, _ label: String, _ c: Color) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(value).font(Typo.number(17)).monospacedDigit().foregroundStyle(c)
+            Text(value).font(Typo.number(17)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(c)
             Text(label).font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(Space.m)
         .background(RoundedRectangle(cornerRadius: Radius.inner, style: .continuous).fill(Palette.card2))
+        .accessibilityElement(children: .combine)
     }
 }
 

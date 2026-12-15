@@ -106,9 +106,11 @@ struct StatusLabel: View {
         }
         if UserDefaults.standard.object(forKey: "showSchedule") as? Bool ?? true {
             if let o = store.currentOutage {
-                parts.append("до \(Fmt.time(o.end, tz: store.tz))")
+                let left = o.end.timeIntervalSince(store.now)
+                parts.append(left < 3600 ? "світло за \(max(1, Int(left / 60))) хв" : "до \(Fmt.time(o.end, tz: store.tz))")
             } else if let o = store.nextOutage, o.start.timeIntervalSince(store.now) < 12 * 3600 {
-                parts.append("відкл. \(Fmt.time(o.start, tz: store.tz))")
+                let left = o.start.timeIntervalSince(store.now)
+                parts.append(left < 3600 ? "відкл. за \(max(1, Int(left / 60))) хв" : "відкл. \(Fmt.time(o.start, tz: store.tz))")
             }
         }
         return parts.joined(separator: " · ")
@@ -172,7 +174,10 @@ struct WindowVisibility: NSViewRepresentable {
 
         private func update(closing: Bool) {
             guard let w = window else { report(false); return }
-            report(!closing && w.isVisible && w.occlusionState.contains(.visible))
+            // soak tests on a locked screen (test copies only): count a shown test window as visible
+            let forced = ProcessInfo.processInfo.environment["DEYE_TEST_FORCE_VISIBLE"] == "1"
+                && ProcessInfo.processInfo.environment["DEYE_BOT_DIR"] != nil
+            report(!closing && w.isVisible && (forced || w.occlusionState.contains(.visible)))
         }
 
         private func report(_ v: Bool) {

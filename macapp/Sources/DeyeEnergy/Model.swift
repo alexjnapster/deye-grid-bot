@@ -174,6 +174,7 @@ struct Live: Sendable {
     var sn: String?
     var values: [(key: String, value: String)] = []
     var insights = Insights()
+    var hasNumbers: Bool { soc != nil || voltage != nil || grid != nil }
     var etaFull: ChargeETA?      // bot's time to 100 % (only while charging)
     var batteryKWh: Double?      // rated Ah × battery volts, for the fallback estimate
     var forecast: SocForecast?   // the bot's 24 h charge forecast (same as the Mini App's)
@@ -454,6 +455,7 @@ final class Store: ObservableObject {
     private var scheduleParsing = false
     private var wakeObserver: NSObjectProtocol?
     private var screenObserver: NSObjectProtocol?
+    private var panelObserver: NSObjectProtocol?
     private var debugObserver: NSObjectProtocol?
     private var dumpObserver: NSObjectProtocol?
 
@@ -462,7 +464,7 @@ final class Store: ObservableObject {
         let l = live
         let line = "state source=\(source) grid=\(l.grid ?? "nil") v=\(l.voltage.map { "\(Int($0))" } ?? "nil") soc=\(l.soc.map { "\(Int($0))" } ?? "nil") "
             + "written=\(l.written.map { "\(Int($0.timeIntervalSince1970))" } ?? "nil") err=\(l.error ?? "nil") days=\(scheduleDays.count) outages=\(outages.count) "
-            + "samples=\(samples.count) setup=\(setupProblem ?? "ok") retry=\(retryAt.keys.sorted()) inflight=\(inFlight.sorted()) requests=\(outstanding.keys.sorted())\n"
+            + "samples=\(samples.count) setup=\(setupProblem ?? "ok") retry=\(retryAt.keys.sorted()) inflight=\(inFlight.sorted()) requests=\(outstanding.keys.sorted()) cloud=\(cloud?.checked.map { Int($0.timeIntervalSince1970) } ?? -1) silent=\(serverSilentSince.map { Int($0.timeIntervalSince1970) } ?? -1) age=\(Int(dataAge ?? -1)) visible=\(panelVisible) camframes=\(CameraFeed.fetched)\n"
         FileHandle.standardError.write(Data(line.utf8))
     }
     private var lastLiveRead = Date.distantPast
@@ -504,6 +506,16 @@ final class Store: ObservableObject {
         }
         // lets a test run the wake path without sleeping the Mac:
         // (`bash macapp/stress.sh` posts "com.deye.energy.test.wake" with its own folder)
+        // test window only: show / hide it, so a soak test can open and close "the panel"
+        if ProcessInfo.processInfo.environment["DEYE_BOT_DIR"] != nil {
+            panelObserver = DistributedNotificationCenter.default().addObserver(
+                forName: Notification.Name("com.deye.energy.test.panel"), object: dir.path, queue: .main) { _ in
+                Task { @MainActor in
+                    guard let w = Instance.testWindow else { return }
+                    if w.isVisible { w.orderOut(nil) } else { w.orderFront(nil) }
+                }
+            }
+        }
         debugObserver = DistributedNotificationCenter.default().addObserver(
             forName: Notification.Name("com.deye.energy.test.wake"), object: dir.path, queue: .main) { [weak self] _ in
             Task { @MainActor in await self?.didWake() }
@@ -636,6 +648,14 @@ final class Store: ObservableObject {
                 if source != .bot { source = .bot }
                 Log.recovered("live")
                 return
+            }
+            // stale: still better than a blank panel. Shown as old (freshness label, dimmed numbers)
+            // unless a direct read from Deye already gave newer numbers.
+            let directOK = source == .direct && live.error == nil && live.hasNumbers
+            if !directOK, (l.written ?? m) > (live.written ?? .distantPast) || !live.hasNumbers {
+                live = l
+                lastLiveData = data
+                liveMTime = m
             }
         case .bad:
             if Date().timeIntervalSince(m) < 30 { return }   // being written right now

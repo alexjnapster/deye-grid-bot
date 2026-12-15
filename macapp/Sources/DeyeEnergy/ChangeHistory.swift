@@ -130,6 +130,8 @@ private struct ChangeRow: View {
         }
         .padding(.horizontal, Space.m).padding(.vertical, Space.s)
         .accessibilityElement(children: .combine)
+        .contentShape(Rectangle())
+        .copyable("\(Fmt.clock(entry.at, tz: store.tz, now: store.now)) · \(entry.text)")
     }
 }
 
