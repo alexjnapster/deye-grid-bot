@@ -2218,6 +2218,7 @@ class Supervisor:
         self.dash = None
         self.rx = None
         self.rx_at = 0.0
+        self.key_at = 0.0   # last hello to our receiver (it answers on the newest sender only)
         self.music: Optional[Music] = None
         self.browser = None
         self.ours_since: Optional[float] = None
@@ -2295,6 +2296,11 @@ class Supervisor:
         if not isinstance(m, dict):
             return
         self._music()
+        if m.get("op") not in (None, "", "state"):   # an instant ack: the page knows the Mac heard it (a play can take ~25 s)
+            try:
+                (reply or self.rx).send_message({"music": dict(self.music.state(), busy=str(m.get("op")))})
+            except Exception:
+                pass
         try:
             out = self.music.act(m)
         except Exception as e:
@@ -2440,6 +2446,17 @@ class Supervisor:
 
             self.rx = Rx(RX_NS, self.hub.cfg.cast_app)
             self.cast.register_handler(self.rx)
+        self.key_at = 0.0
+        try:   # a socket reset makes a new sender: say hello again at the next step
+            sup2 = self
+
+            class _Conn:
+                def new_connection_status(self, status: Any) -> None:
+                    if getattr(status, "status", "") == "CONNECTED":
+                        sup2.key_at = 0.0
+            self.cast.socket_client.register_connection_listener(_Conn())
+        except Exception:
+            pass
         try:
             self.cast.register_status_listener(self)
             self.cast.media_controller.register_status_listener(self)
@@ -2465,6 +2482,17 @@ class Supervisor:
                 self.last_cast = 0.0
                 log.warning("Our receiver app %s did not open (Hub shows %s): DashCast for 6 h", self.hub.cfg.cast_app,
                             app)
+        # Our receiver answers music commands to the sender that last wrote to it. After a Cast socket reset
+        # (pychromecast reconnects as a new sender) the page kept writing to the dead one and every radio tap was
+        # lost. A key hello every 20 s while our app is on screen re-binds it within 20 s, and at once after a
+        # reconnect (key_at is cleared then).
+        if app == self.hub.cfg.cast_app and self.rx is not None and now - self.key_at > 20:
+            self.key_at = now
+            try:
+                k = (parse_qs(urlparse(self.hub.cfg.cast_url).query).get("k") or [""])[0]
+                self.rx.send_message({"k": k})
+            except Exception as e:
+                log.info("receiver hello not sent (%s)", e)
         idle = app in IDLE_APPS or disp in IDLE_NAMES
         # A new hub.html: reload it on the Hub right away, but only while the Hub is showing our page.
         try:

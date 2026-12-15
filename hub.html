@@ -799,6 +799,9 @@ body.still #g .geq i, body.lite #g .geq i { animation: none; }
 #door .ring .ic { width: 32px; height: 32px; stroke: #ffc46e; }
 @keyframes doorPulse { 0% { box-shadow: 0 0 0 0 rgba(255,196,110,.45); } 100% { box-shadow: 0 0 0 26px rgba(255,196,110,0); } }
 body.lite #door .ring { animation: none; }
+/* CAF puts its own full-screen <touch-controls> layer on smart displays (seen on the Hub after a reconnect): it ate
+   every tap. The page draws its own controls, so the layer is never shown and never takes a touch. */
+touch-controls, cast-media-player { display: none !important; pointer-events: none !important; visibility: hidden !important; }
 </style>
 </head>
 <body class="nocams">
@@ -1614,7 +1617,7 @@ addEventListener('pointerup', ev => {
   // What is under the finger, looking through decorative layers on top (the alert glow, comets): on the Hub a tap on a
   // card reached only those layers, so the topmost element alone is not enough.
   const px = ev.clientX || lastTouch.x, py = ev.clientY || lastTouch.y;   // some receivers report touch coordinates only on touch events
-  const under = [ev.target, ...(document.elementsFromPoint ? document.elementsFromPoint(px, py) : [])].filter(e => e && e.closest);
+  const under = [ev.target, ...(document.elementsFromPoint ? document.elementsFromPoint(px, py) : [])].filter(e => e && e.closest && !/^(TOUCH-CONTROLS|CAST-MEDIA-PLAYER)$/.test(e.tagName));
   const pick = q => { for (const e of under) { const m = e.closest(q); if (m) return m; } return null; };
   const sec = pick('section'), inView = view && pick('#view'), top = under[0];
   const tgt = ev.target && ev.target.tagName ? (ev.target.id || ev.target.tagName.toLowerCase()) : 'x';
@@ -1858,7 +1861,18 @@ function hubAudio(a) {
   hubA = new Audio(a.url); hubA.preload = 'auto';
   hubA.play().then(() => beacon('ha-playing'), e => beacon('ha-blocked-' + String(e && e.name || '').slice(0, 20)));
 }
-function onMusic(m) { M = m; try { renderGlance(); } catch (_) {} if (m.last && m.last.target && !mPick) mPick = m.last.target; if (viewKind === 'music' && view) drawMusic(); }
+let mAsk = 0;
+// Never a silent failure: the Mac acks every command at once. No ack in 4 s: send it once more; still none: say so.
+function mWatch(cmd, tries) {
+  const sent = mAsk = Date.now();
+  setTimeout(() => {
+    if (mAsk !== sent) return;
+    if (tries > 0 && mSend(cmd)) { beacon('m-retry'); return mWatch(cmd, tries - 1); }
+    mAsk = 0; M = M || { targets: [], now: {}, last: {} }; M.err = 'Mac не відповідає. Спробуйте ще раз за хвилину'; beacon('m-noreply');
+    if (viewKind === 'music' && view) drawMusic(); try { renderGlance(); } catch (_) {}
+  }, 4000);
+}
+function onMusic(m) { mAsk = 0; M = m; try { renderGlance(); } catch (_) {} if (m.last && m.last.target && !mPick) mPick = m.last.target; if (viewKind === 'music' && view) drawMusic(); }
 let stLoading = null;
 function loadStations() {   // once; the grid redraws when the list arrives
   if (ST.length || stLoading) return; stLoading = fetch('/radio/stations.json').then(r => r.json()).then(j => { ST = j || []; if (viewKind === 'music' && view) drawMusic(true); }).catch(() => { stLoading = null; });
@@ -1885,6 +1899,7 @@ function musicAct(op, ds) {
   if (op === 'play') mLocal = { station: ds.id, target };
   beacon('m-' + cmd.op);
   if (!mSend(cmd)) { M = M || { targets: [], now: {}, last: {} }; M.err = 'Музика працює лише в нашому застосунку на Hub'; }
+  else if (cmd.op !== 'state') mWatch(cmd, 1);
   drawMusic();
 }
 let mDrag = false;   // a volume drag in progress: the sheet is not redrawn under the finger
@@ -1932,7 +1947,7 @@ function drawMusic(gridOnly) {
   if (art.dataset.id !== sid) { art.dataset.id = sid; art.innerHTML = `<img src="/radio/${sid}.png" alt="" crossorigin="anonymous">`;
     const im = art.querySelector('img'); im.onload = () => glowFrom(im); im.onerror = () => { art.innerHTML = `<span class="mono">${mono(st.name)}</span>`; $('view').style.removeProperty('--mglow'); }; }
   $('mname').textContent = st.name || 'Радіо';
-  $('msub').textContent = M && M.err ? M.err : playing ? (now.title && now.title !== st.name ? now.title : st.group || '') + ' · ' + tName(now.target) : now.state === 'PAUSED' ? 'На паузі' : 'Торкніться станції, щоб увімкнути';
+  $('msub').textContent = M && M.err ? M.err : (mAsk || (M && M.busy === 'play')) && mLocal && mLocal.station && !playing ? 'Вмикаю…' : playing ? (now.title && now.title !== st.name ? now.title : st.group || '') + ' · ' + tName(now.target) : now.state === 'PAUSED' ? 'На паузі' : 'Торкніться станції, щоб увімкнути';
   $('meq').className = 'eq' + (playing ? ' on' : ''); { const ic = playing ? 'pause' : 'play'; const pb = $('mplay'); if (pb.dataset.ic !== ic) { pb.dataset.ic = ic; pb.innerHTML = ico(ic, 28); } }
   const su = M && M.sleep_until ? Math.max(0, Math.round((M.sleep_until - Date.now() / 1000) / 60)) : 0;
   $('msleep').innerHTML = su ? `<div class="tb on" data-act="m-sleep" data-min="0">☾ вимкнеться через ${su} хв &nbsp;✕</div>`
@@ -2080,7 +2095,13 @@ function sampleFps(ms) {
   if (!TV && !TEST) beacon(`fps-${blurWanted ? 'blur' : 'pre'}-${f}`);
   // Under 50 fps: blur is already off, so the next step down is the lighter look (no aurora drift, comets, sweeps);
   // measured again so the log shows whether that was enough.
-  if (f < 50) { B.classList.add('lite'); const f2 = await sampleFps(4000); if (!TV && !TEST) beacon(`fps-lite-${f2}`); }
+  // One low reading is not enough (the first seconds after a load or a reconnect are busy): three in a row, 10 s apart.
+  if (f < 50) {
+    const more = [];
+    for (let i = 0; i < 2; i++) { await new Promise(r => setTimeout(r, 10000)); more.push(await sampleFps(4000)); }
+    if (!TV && !TEST) beacon(`fps-recheck-${more.join('-')}`);
+    if (more.every(x => x < 50)) { B.classList.add('lite'); const f2 = await sampleFps(4000); if (!TV && !TEST) beacon(`fps-lite-${f2}`); }
+  }
   if (/[?&]probe=1/.test(location.search) || PROBE_ONCE) {   // which motion costs what, on the real Hub (one-off diagnostics)
     const out = [];
     for (const c of ['p-cm', 'p-wi', 'p-clk', 'p-al', 'p-fx']) { B.classList.add(c); out.push(c.slice(2) + await sampleFps(3000)); }
@@ -2526,6 +2547,9 @@ if (CASTRX) {
       o.uiConfig = new cast.framework.ui.UiConfig(); o.uiConfig.touchScreenOptimizedApp = true;   // no media player: the page gets the screen and the touches
       o.customNamespaces = { [NS]: cast.framework.system.MessageType.JSON };
       ctx.start(o);
+      // belt and braces: if CAF adds its touch layer later, take it out of the way at once
+      const killTc = () => document.querySelectorAll('touch-controls, cast-media-player').forEach(e => { e.style.setProperty('display', 'none', 'important'); e.style.setProperty('pointer-events', 'none', 'important'); });
+      try { new MutationObserver(killTc).observe(document.documentElement, { childList: true, subtree: true }); killTc(); } catch (_) {}
     } catch (e) { go(); }
   };
   sdk.onerror = go;
