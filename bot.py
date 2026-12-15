@@ -1520,7 +1520,9 @@ class GridBot:
                                       threat_credit=(airalert.NEPTUN_CREDIT["uk" if cfg.lang == "uk" else "en"]
                                                      if st_air.threat_source == "neptun" else None),
                                       threat_text=airalert.threat_text(self.air.state.threats, cfg.lang),
-                                      kind_text=airalert.kind_text(self.air.state.kinds, cfg.lang))
+                                      kind_text=airalert.kind_text(self.air.state.kinds, cfg.lang),
+                                      warn_text=airalert.warn_text(st_air.warn, cfg.lang),
+                                      history_text=airalert.history_text(st_air.history, cfg.lang))
             if self.stations.enabled:
                 d["stations"] = self.stations.snapshot()
             if self.weather and self.weather.forecast:
@@ -4321,7 +4323,12 @@ class GridBot:
             self.set_air_pref(chat, arg == "on")
         t = self.t
         key = "air_pref_on" if self.air_wants(chat) else "air_pref_off"
-        await update.effective_message.reply_html(t[key] + ("" if self.air else "\n" + t["air_not_set"]))
+        extra = ""
+        if self.air:
+            now_line = self.air_line()
+            hist = airalert.history_text(self.air.state.history, self.cfg.lang)
+            extra = "".join("\n\n" + x for x in (now_line, html.escape(hist) if hist else None) if x)
+        await update.effective_message.reply_html(t[key] + (extra if self.air else "\n" + t["air_not_set"]))
 
     async def cmd_menu_edit(self, q, chat, uid) -> None:
         await q.edit_message_reply_markup(self.menu_kb(chat, uid))
@@ -4335,9 +4342,12 @@ class GridBot:
         return airalert.kind_text(st.kinds, self.cfg.lang) + (f": {x}" if x else "") + f" · {st.place}"
 
     def air_line(self) -> str | None:
-        """One line for status texts and cards while an alert is on."""
-        if not self.air or not self.air.state.active:
+        """One line for status texts while an alert is on; the calmer yellow level when only that is on."""
+        if not self.air:
             return None
+        if not self.air.state.active:
+            w = airalert.warn_text(self.air.state.warn, self.cfg.lang)
+            return html.escape(w) if w else None
         st, t = self.air.state, self.t
         line = t["air_now"].format(k=airalert.kind_text(st.kinds, self.cfg.lang), p=html.escape(st.place),
                                    s=self.clock(st.since) if st.since else "?")
@@ -4379,6 +4389,8 @@ class GridBot:
                 text += "\n" + t["air_threat"].format(x=airalert.threat_text(new.threats, lang))
                 if new.threat_source == "neptun":
                     text += "\n<i>" + airalert.NEPTUN_CREDIT[lang if lang in ("uk", "en") else "en"] + "</i>"
+            if new.notes:
+                text += "\n<i>" + html.escape(new.notes) + "</i>"
             await self.broadcast(context, text, important=not silent, silent=silent, only=self.air_subscribers())
         elif new.active and old.active:
             added = [x for x in new.threats if x not in old.threats]
@@ -4394,7 +4406,30 @@ class GridBot:
             if added:
                 await self.broadcast(context, t["air_more"].format(x=airalert.threat_text(added, lang)), important=not silent,
                                      silent=silent, only=self.air_subscribers())
-        elif old.active and not new.active and old.checked:
+        elif not new.active and not old.active and new.warn and not old.warn:
+            # yellow level: a possible threat, silent, at most once in 20 min (it can blink on and off)
+            if time.time() - getattr(self, "_yellow_at", 0) > 1200:
+                self._yellow_at = time.time()
+                self._yellow_told = True
+                await self.broadcast(context, html.escape(airalert.warn_text(new.warn, lang)) + "\n<i>" +
+                                     ("Це ще не тривога. Якщо оголосять, напишу одразу." if lang == "uk" else
+                                      "Not an alert yet. If one is declared, I'll tell you at once.") + "</i>",
+                                     silent=True, only=self.air_subscribers())
+        elif not new.active and not old.active and old.warn and not new.warn:
+            down = getattr(self, "_air_down", None)
+            self._air_down = None
+            if down:
+                # the red alert went yellow and now ended for real: this is the all-clear
+                await self.broadcast(context, t["air_off"].format(p=html.escape(down["place"]),
+                                                                  d=fmt_duration(time.time() - down["since"], t)),
+                                     important=not silent, silent=silent, only=self.air_subscribers())
+            elif getattr(self, "_yellow_told", False):
+                await self.broadcast(context, "⚪️ " + ("Жовтий рівень знято" if lang == "uk" else "Yellow level lifted"),
+                                     silent=True, only=self.air_subscribers())
+            self._yellow_told = False
+        if new.active:
+            self._air_down, self._yellow_told = None, False
+        if old.active and not new.active and old.checked:
             self._air_told = set()
             if old.since:
                 path = self.cfg.state_file.with_name("air_log.json")
@@ -4402,9 +4437,19 @@ class GridBot:
                 lg.append({"start": old.since, "end": time.time(), "threats": list(old.threats), "kinds": list(old.kinds)})
                 safeio.write_json(path, lg[-400:])
             dur = fmt_duration(time.time() - old.since, t) if old.since else ""
-            await self.broadcast(context, t["air_off"].format(p=html.escape(old.place), d=dur), important=not silent,
-                                 silent=silent, only=self.air_subscribers())
-        if new.active != old.active:
+            if new.warn:
+                # red went down to yellow: not an all-clear (that comes only when the alert really ends)
+                self._air_down = {"since": old.since or time.time(), "place": old.place}
+                self._yellow_told = True
+                off = ("🟡 <b>Червоний рівень знято</b> · {p}\nДіє жовтий рівень: можлива загроза. Відбою ще немає."
+                       if lang == "uk" else
+                       "🟡 <b>Red level lifted</b> · {p}\nThe yellow level is on: a possible threat. Not all clear yet."
+                       ).format(p=html.escape(new.warn.get("place") or old.place))
+                await self.broadcast(context, off, silent=True, only=self.air_subscribers())
+            else:
+                off = t["air_off"].format(p=html.escape(old.place), d=dur)
+                await self.broadcast(context, off, important=not silent, silent=silent, only=self.air_subscribers())
+        if new.active != old.active or bool(new.warn) != bool(old.warn):
             self.write_live()
             await self.update_dashboards(context, force=True)
 
@@ -4733,6 +4778,8 @@ class GridBot:
         lines.append(now_line)
         if self.air and getattr(self.air.state, "active", False):
             lines.append("🚨 Зараз повітряна тривога" if uk else "🚨 Air alert right now")
+        elif self.air and getattr(self.air.state, "warn", None):
+            lines.append("🟡 Жовтий рівень: можлива загроза" if uk else "🟡 Yellow level: possible threat")
         banner = self.emergency_banner()
         if banner:
             lines.append(banner)

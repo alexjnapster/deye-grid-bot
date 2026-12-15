@@ -18,6 +18,9 @@ import math
 import httpx
 
 API = "https://api.alerts.in.ua/v1/alerts/active.json"
+# Alert history of one location (own limit: 2 requests a minute; we ask once in 3 hours). Global: 8-10 a minute per IP.
+HISTORY_API = "https://api.alerts.in.ua/v1/regions/{uid}/alerts/month_ago.json"
+HISTORY_EVERY = 3 * 3600
 UA_ALARM_API = "https://api.ukrainealarm.com/api/v3/alerts"
 UBILLING_API = "https://ubilling.net.ua/aerialalerts/"
 UA_ALARM_TYPES = {"AIR": "air_raid", "ARTILLERY": "artillery_shelling", "URBAN_FIGHTS": "urban_fights",
@@ -81,17 +84,28 @@ class AirState:
     place: str = ""                      # most local title that has the alert, e.g. "м. Дніпро"
     kinds: list[str] = field(default_factory=list)      # alert types: air_raid, ...
     threats: list[str] = field(default_factory=list)    # threat types: drones, ...
-    level: str | None = None             # red / yellow
+    level: str | None = None             # "red" (a declared alert: active) / "yellow" (possible threat only) / None
     checked: float | None = None
     error: str | None = None
     source: str = ""                     # which source answered
     threat_source: str = ""              # "" (the alert source itself) or "neptun"
     nearby: list[dict] = field(default_factory=list)    # NEPTUN tracks near us: {type, text, km}
+    # alerts.in.ua yellow level (user 2026-12-15): a possible threat, never a declared alert. Only while no red one:
+    # {"place", "since", "kinds", "threats"}. Same rule as the church kiosks (alert-state.js).
+    warn: dict | None = None
+    # everything else alerts.in.ua tells (2026-12-15 audit, devs.alerts.in.ua):
+    areas: list[dict] = field(default_factory=list)       # each active record for us: {title, type, level, kind, since, uid}
+    threat_items: list[dict] = field(default_factory=list)  # {type, level, since, text (source_message)}
+    notes: str = ""                      # the alert's notes («За повідомленням голови ОВА»)
+    updated: float | None = None         # newest updated_at of our records
+    history: dict | None = None          # month history summary, see history_summary()
 
     def as_dict(self) -> dict:
         return {"active": self.active, "since": self.since, "place": self.place, "kinds": self.kinds,
                 "threats": self.threats, "level": self.level, "checked": self.checked, "error": self.error,
-                "source": self.source, "threat_source": self.threat_source, "nearby": self.nearby}
+                "source": self.source, "threat_source": self.threat_source, "nearby": self.nearby, "warn": self.warn,
+                "areas": self.areas, "threat_items": self.threat_items, "notes": self.notes, "updated": self.updated,
+                "history": self.history}
 
 
 @dataclass
@@ -196,27 +210,145 @@ def relevant(alert: dict, oblast_uid: str, place: str) -> bool:
     return bool(stem) and any(stem in str(alert.get(k) or "").lower() for k in ("location_title", "location_raion"))
 
 
+def is_yellow(a: dict) -> bool:
+    """Yellow = possible threat. A missing or unknown level counts as red: an alert (the kiosk rule)."""
+    return str(a.get("alert_level") or "").lower() == "yellow"
+
+
+def _threats(alerts: list[dict], red: bool) -> list[str]:
+    out = []
+    for a in alerts:
+        for t in a.get("threats") or []:
+            if not isinstance(t, dict):
+                continue
+            if red and str(t.get("level") or t.get("alert_level") or "").lower() == "yellow":
+                continue                       # a yellow threat is not the reason of a red alert
+            tt = t.get("threat_type") or t.get("type") or "unknown"
+            if tt not in out:
+                out.append(tt)
+    return out
+
+
+def _threat_items(alerts: list[dict]) -> list[dict]:
+    out, seen = [], set()
+    for a in alerts:
+        for t in a.get("threats") or []:
+            if not isinstance(t, dict):
+                continue
+            key = t.get("id") or (t.get("threat_type"), t.get("level"), t.get("started_at"))
+            if key in seen:
+                continue
+            seen.add(key)
+            lv = str(t.get("level") or a.get("alert_level") or "red").lower()
+            out.append({"type": t.get("threat_type") or t.get("type") or "unknown",
+                        "level": "yellow" if lv == "yellow" else "red", "since": _ts(t.get("started_at")),
+                        "text": str(t.get("source_message") or "")[:200]})
+    out.sort(key=lambda x: (x["level"] != "red", x["since"] or 0))
+    return out
+
+
+def _details(st: AirState, mine: list[dict], now: float) -> AirState:
+    """The parts every screen can show: each area (city, hromada, raion, oblast) with its level, threats with
+    their own level and source wording, notes, last update."""
+    st.areas = [{"title": a.get("location_title") or "", "type": a.get("location_type") or "unknown",
+                 "level": "yellow" if is_yellow(a) else "red", "kind": a.get("alert_type") or "air_raid",
+                 "since": _ts(a.get("started_at")), "uid": str(a.get("location_uid") or "")} for a in mine]
+    st.threat_items = _threat_items(mine)
+    notes = []
+    for a in mine:
+        n = str(a.get("notes") or "").strip()
+        if n and n not in notes:
+            notes.append(n)
+    st.notes = " · ".join(notes)[:300]
+    ups = [x for x in (_ts(a.get("updated_at")) for a in mine) if x]
+    st.updated = max(ups) if ups else None
+    return st
+
+
 def summarize(alerts: list[dict], oblast_uid: str, place: str, now: float) -> AirState:
     mine = [a for a in alerts if not a.get("finished_at") and relevant(a, oblast_uid, place)]
     st = AirState(checked=now)
     if not mine:
         return st
-    st.active = True
     order = {"city": 0, "hromada": 1, "raion": 2, "oblast": 3}
-    mine.sort(key=lambda a: order.get(a.get("location_type"), 9))
-    st.place = mine[0].get("location_title") or ""
-    st.since = min((_ts(a.get("started_at")) or now) for a in mine)
-    st.kinds = sorted({a.get("alert_type") or "air_raid" for a in mine})
-    threats = []
+    mine.sort(key=lambda a: (0 if (a.get("alert_type") or "air_raid") == "air_raid" else 1,
+                             order.get(a.get("location_type"), 9)))
+    reds = [a for a in mine if not is_yellow(a)]
+    if not reds:                                   # yellow only: a calm warning, not an alert
+        y = mine[0]
+        st.level = "yellow"
+        st.warn = {"place": y.get("location_title") or "", "since": min((_ts(a.get("started_at")) or now) for a in mine),
+                   "kinds": sorted({a.get("alert_type") or "air_raid" for a in mine}), "threats": _threats(mine, False)}
+        return _details(st, mine, now)
+    st.active, st.level = True, "red"
+    st.place = reds[0].get("location_title") or ""
+    st.since = min((_ts(a.get("started_at")) or now) for a in reds)
+    st.kinds = sorted({a.get("alert_type") or "air_raid" for a in reds})
+    st.threats = _threats(reds, True)
+    return _details(st, mine, now)
+
+
+def warn_text(warn: dict | None, lang: str) -> str | None:
+    """«🟡 Жовтий рівень: можлива загроза · м. Дніпро» (+ what may fly), or None."""
+    if not warn:
+        return None
+    head = "🟡 Жовтий рівень: можлива загроза" if lang == "uk" else "🟡 Yellow level: possible threat"
+    line = head + (f" · {warn.get('place')}" if warn.get("place") else "")
+    if warn.get("threats"):
+        line += "\n" + threat_text(warn["threats"], lang)
+    return line
+
+
+def history_summary(alerts: list[dict], oblast_uid: str, place: str, now: float) -> dict:
+    """Month history (alerts.in.ua /regions/{uid}/alerts/month_ago.json) -> counts and hours for our place.
+    Red and yellow time come from alert_level_history; finished records only, plus the open one."""
+    mine = [a for a in alerts if isinstance(a, dict) and relevant(a, oblast_uid, place)
+            and (a.get("alert_type") or "air_raid") == "air_raid"]
+    # merge overlapping records (city + oblast) into periods
+    spans = sorted((s0, _ts(a.get("finished_at")) or now) for a in mine if (s0 := _ts(a.get("started_at"))))
+    merged: list[list[float]] = []
+    for s0, e0 in spans:
+        if merged and s0 <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], e0)
+        else:
+            merged.append([s0, e0])
+    red = yellow = 0.0
+    rank = {"city": 0, "hromada": 1, "raion": 2, "oblast": 3}
+    best = min((rank.get(a.get("location_type"), 9) for a in mine), default=9)
     for a in mine:
-        for t in a.get("threats") or []:
-            tt = t.get("threat_type") or "unknown"
-            if tt not in threats:
-                threats.append(tt)
-    st.threats = threats
-    levels = {a.get("alert_level") for a in mine}
-    st.level = "red" if "red" in levels else "yellow" if "yellow" in levels else None
-    return st
+        if rank.get(a.get("location_type"), 9) != best:
+            continue                                   # level time from the most local records only
+        for h in a.get("alert_level_history") or []:
+            s0, e0 = _ts(h.get("started_at")), _ts(h.get("finished_at")) or now
+            if s0 and now - s0 < 7 * 86400:
+                d = max(0.0, e0 - s0)
+                if str(h.get("level")).lower() == "yellow":
+                    yellow += d
+                else:
+                    red += d
+    def cnt(sec):
+        return sum(1 for s0, _ in merged if now - s0 < sec)
+    def hrs(sec):
+        return round(sum(max(0.0, e0 - max(s0, now - sec)) for s0, e0 in merged if e0 > now - sec) / 3600, 1)
+    last = [e0 for s0, e0 in merged if e0 < now - 1]
+    return {"checked": now, "count_24h": cnt(86400), "count_7d": cnt(7 * 86400), "count_30d": cnt(30 * 86400),
+            "hours_24h": hrs(86400), "hours_7d": hrs(7 * 86400), "hours_30d": hrs(30 * 86400),
+            "red_hours_7d": round(red / 3600, 1), "yellow_hours_7d": round(yellow / 3600, 1),
+            "last_end": max(last) if last else None}
+
+
+def history_text(h: dict | None, lang: str) -> str | None:
+    if not h or not h.get("count_30d"):
+        return None
+    if lang == "uk":
+        t = f"За добу тривог: {h['count_24h']} ({h['hours_24h']} год) · за тиждень: {h['count_7d']} ({h['hours_7d']} год)"
+        if h.get("yellow_hours_7d"):
+            t += f"\nЗ них червоний рівень {h['red_hours_7d']} год, жовтий {h['yellow_hours_7d']} год"
+    else:
+        t = f"Alerts in 24 h: {h['count_24h']} ({h['hours_24h']} h) · in 7 days: {h['count_7d']} ({h['hours_7d']} h)"
+        if h.get("yellow_hours_7d"):
+            t += f"\nRed level {h['red_hours_7d']} h, yellow {h['yellow_hours_7d']} h"
+    return t
 
 
 def summarize_ukrainealarm(regions: list[dict], region_ids: set[str], now: float) -> AirState:
@@ -263,6 +395,8 @@ class AirAlerts:
         self._cached: list[dict] = []
         self.errors: dict[str, str] = {}
         self.client: httpx.AsyncClient | None = None   # the bot's shared client; a fresh one if not set
+        self.history: dict | None = None
+        self._history_at = 0.0
 
     async def _get(self, url: str, **kw) -> httpx.Response:
         if self.client is not None:
@@ -287,6 +421,8 @@ class AirAlerts:
             try:
                 st = await getattr(self, "_fetch_" + name.replace(".", "_"))(now)
                 st.source = name
+                if st.active and not st.level:
+                    st.level = "red"               # sources without levels only report declared alerts
                 self.errors.pop(name, None)
                 return st
             except Exception as e:
@@ -306,7 +442,26 @@ class AirAlerts:
             alerts = self._cached = r.json().get("alerts") or []
         else:
             raise RuntimeError(f"alerts.in.ua HTTP {r.status_code}")
-        return summarize(alerts, self.oblast_uid, self.place, now)
+        st = summarize(alerts, self.oblast_uid, self.place, now)
+        await self._refresh_history(now)
+        st.history = self.history
+        return st
+
+    async def _refresh_history(self, now: float) -> None:
+        """Once in 3 hours (its own limit is 2 a minute); a failure keeps the old summary and never fails the check."""
+        if now - self._history_at < HISTORY_EVERY:
+            return
+        self._history_at = now
+        uid = self.oblast_uid                          # the oblast's history holds its raions, hromadas and cities
+        try:
+            r = await self._get(HISTORY_API.format(uid=uid),
+                                headers={"Authorization": f"Bearer {self.token}", "Accept": "application/json"})
+            if r.status_code == 200:
+                self.history = history_summary(r.json().get("alerts") or [], self.oblast_uid, self.place, now)
+            else:
+                self.errors["alerts.in.ua history"] = f"HTTP {r.status_code}"
+        except Exception as e:
+            self.errors["alerts.in.ua history"] = str(e)[:200]
 
     async def _fetch_ukrainealarm(self, now: float) -> AirState:
         r = await self._get(UA_ALARM_API, headers={"Authorization": self.ua_alarm_key, "Accept": "application/json"})

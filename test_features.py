@@ -1955,3 +1955,183 @@ def test_home_cameras_in_the_mini_app_for_people_with_access(server, tmp_path, m
         assert json.loads((await m.cams(req)).body)["enabled"] is False
         await b.deye.close()
     asyncio.run(go())
+
+
+# ---- air alerts: yellow level, full alerts.in.ua data, every transition (2026-12-15) -----------------
+def _rec(i, title, typ, level=None, threats=None, started="2026-12-15T10:00:00Z", finished=None, kind="air_raid",
+         notes="", updated="2026-12-15T10:01:00Z", uid=None):
+    a = {"id": i, "location_title": title, "location_type": typ, "location_oblast_uid": "9", "location_uid": uid or str(i),
+         "location_raion": "Дніпровський район", "alert_type": kind, "started_at": started, "finished_at": finished,
+         "updated_at": updated, "notes": notes}
+    if level:
+        a["alert_level"] = level
+    if threats is not None:
+        a["threats"] = threats
+    return a
+
+
+def test_air_yellow_only_is_a_warning_not_an_alert():
+    import airalert
+    now = time.time()
+    st = airalert.summarize([_rec(1, "м. Дніпро", "city", "yellow",
+                                  [{"id": 5, "threat_type": "drones", "level": "yellow",
+                                    "started_at": "2026-12-15T10:00:00Z", "source_message": "Дронова загроза (жовтий рівень)"}])],
+                            "9", "Дніпро", now)
+    assert not st.active and st.level == "yellow" and st.warn["place"] == "м. Дніпро" and st.warn["threats"] == ["drones"]
+    assert st.areas == [{"title": "м. Дніпро", "type": "city", "level": "yellow", "kind": "air_raid",
+                         "since": st.warn["since"], "uid": "1"}]
+    assert st.threat_items[0]["text"] == "Дронова загроза (жовтий рівень)" and st.threat_items[0]["level"] == "yellow"
+    w = airalert.warn_text(st.warn, "uk")
+    assert w.startswith("🟡 Жовтий рівень: можлива загроза · м. Дніпро") and "шахеди" in w
+    assert "тривога" not in w.lower()                      # never reads as a declared alert
+
+
+def test_air_red_with_yellow_threat_areas_notes_and_missing_level():
+    import airalert
+    now = time.time()
+    recs = [_rec(1, "Дніпропетровська область", "oblast", "red", [{"id": 7, "threat_type": "ballistic_missiles", "level": "red"}],
+                 notes="За повідомленням голови ОВА"),
+            _rec(2, "м. Дніпро", "city", None, [{"id": 8, "threat_type": "drones", "level": "yellow"}],
+                 updated="2026-12-15T10:05:00Z"),            # no level: counts as red
+            _rec(3, "Дніпровська громада", "hromada", "yellow"),
+            _rec(4, "м. Дніпро", "city", "red", kind="artillery_shelling", finished="2026-12-15T10:30:00Z"),  # ended
+            dict(_rec(5, "Харківська область", "oblast", "red"), location_oblast_uid="22")]
+    st = airalert.summarize(recs, "9", "Дніпро", now)
+    assert st.active and st.level == "red" and st.place == "м. Дніпро"
+    assert st.threats == ["ballistic_missiles"]            # a yellow threat is never the reason of a red alert
+    assert [(t["type"], t["level"]) for t in st.threat_items] == [("ballistic_missiles", "red"), ("drones", "yellow")]
+    assert {(a["title"], a["level"]) for a in st.areas} == {("м. Дніпро", "red"), ("Дніпровська громада", "yellow"),
+                                                            ("Дніпропетровська область", "red")}
+    assert st.notes == "За повідомленням голови ОВА" and st.updated and st.warn is None
+    d = st.as_dict()
+    for k in ("active", "level", "warn", "areas", "threat_items", "notes", "updated", "history"):
+        assert k in d
+    json.dumps(d)                                          # live.json-safe
+    # other alert types count: an artillery threat for the city is an alert too
+    art = airalert.summarize([_rec(9, "м. Дніпро", "city", "red", kind="artillery_shelling")], "9", "Дніпро", now)
+    assert art.active and airalert.kind_text(art.kinds, "uk") == "Загроза артобстрілу"
+
+
+def test_air_history_summary():
+    import airalert
+    from datetime import datetime, timezone
+    now = datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc).timestamp()
+    iso = lambda h: datetime.fromtimestamp(now - h * 3600, timezone.utc).isoformat().replace("+00:00", "Z")
+    recs = [
+        dict(_rec(1, "м. Дніпро", "city", "red", started=iso(5), finished=iso(4)),
+             alert_level_history=[{"level": "yellow", "started_at": iso(5), "finished_at": iso(4.5)},
+                                  {"level": "red", "started_at": iso(4.5), "finished_at": iso(4)}]),
+        dict(_rec(2, "Дніпропетровська область", "oblast", "red", started=iso(5.2), finished=iso(4.1))),  # overlaps: one period
+        dict(_rec(3, "м. Дніпро", "city", "yellow", started=iso(50), finished=iso(48)),
+             alert_level_history=[{"level": "yellow", "started_at": iso(50), "finished_at": iso(48)}]),
+        dict(_rec(4, "м. Дніпро", "city", "red", started=iso(1), kind="artillery_shelling")),     # not air: skipped
+    ]
+    h = airalert.history_summary(recs, "9", "Дніпро", now)
+    assert h["count_24h"] == 1 and h["count_7d"] == 2 and h["hours_24h"] == 1.2
+    assert h["red_hours_7d"] == 0.5 and h["yellow_hours_7d"] == 2.5 and abs(h["last_end"] - (now - 4 * 3600)) < 1
+    assert "За добу тривог: 1" in airalert.history_text(h, "uk") and "жовтий 2.5 год" in airalert.history_text(h, "uk")
+    assert airalert.history_text({"count_30d": 0}, "uk") is None
+
+
+def test_air_fetch_cache_history_rate_and_fallback():
+    import airalert
+
+    class R:
+        def __init__(self, code, body=None, headers=None):
+            self.status_code, self._b, self.headers = code, body, headers or {}
+
+        def json(self):
+            return self._b
+
+    calls = []
+    plan = {"active": [R(200, {"alerts": [_rec(1, "м. Дніпро", "city", "yellow")]}, {"Last-Modified": "X"}),
+                       R(304), R(429, {"message": "Too many requests"})],
+            "hist": [R(200, {"alerts": []})],
+            "ub": [R(200, {"states": {"Дніпропетровська область": {"alertnow": True, "changed": "2026-12-15 12:00:00"}}})]}
+
+    async def fake_get(url, **kw):
+        calls.append((url, dict(kw.get("headers") or {})))
+        key = "hist" if "/regions/" in url else "ub" if "ubilling" in url else "active"
+        return plan[key].pop(0)
+
+    async def go():
+        from zoneinfo import ZoneInfo
+        a = airalert.AirAlerts("SECRET-TOKEN", tz=ZoneInfo("Europe/Kyiv"))
+        a._get = fake_get
+        now = time.time()
+        s1 = await a.fetch(now)
+        assert s1.source == "alerts.in.ua" and s1.level == "yellow" and not s1.active and s1.history["count_30d"] == 0
+        s2 = await a.fetch(now + 30)                      # 304: the cached list, same answer; no second history call
+        assert s2.level == "yellow" and calls[2][1].get("If-Modified-Since") == "X"
+        assert sum("/regions/" in u for u, _ in calls) == 1 and "/regions/9/alerts/month_ago.json" in calls[1][0]
+        s3 = await a.fetch(now + 60)                      # 429 -> the free backup answers, a declared alert = red
+        assert s3.source == "ubilling" and s3.active and s3.level == "red"
+        assert "429" in a.errors["alerts.in.ua"] and "SECRET" not in json.dumps(a.errors) + json.dumps(s3.as_dict())
+        assert all(h.get("Authorization", "Bearer SECRET-TOKEN") == "Bearer SECRET-TOKEN" for _, h in calls)
+    asyncio.run(go())
+
+
+def test_air_every_transition_red_yellow_off(server, tmp_path):
+    """off -> yellow -> red -> yellow -> off, plus yellow -> off, red -> off: one message each, never a false «Відбій»."""
+    import airalert
+    now = time.time()
+    Y = lambda: airalert.AirState(level="yellow", checked=now, source="alerts.in.ua",
+                                  warn={"place": "м. Дніпро", "since": now, "kinds": ["air_raid"], "threats": ["drones"]})
+    RED = lambda: airalert.AirState(active=True, level="red", place="м. Дніпро", since=now - 1800, kinds=["air_raid"],
+                                    threats=["ballistic_missiles"], checked=now, source="alerts.in.ua", notes="Голова ОВА")
+    OFF = lambda: airalert.AirState(checked=now, source="alerts.in.ua")
+
+    async def run(seq, silent):
+        cfg = make_cfg(server, tmp_path)
+        cfg.air_alerts, cfg.alerts_token, cfg.air_default_on, cfg.air_silent = True, "tok", True, silent
+        b = bot.GridBot(cfg)
+        b.state.chats.update({1, 2})
+        b.set_air_pref(2, False)                          # chat 2 opted out
+        it = iter(seq)
+
+        async def fake_fetch(now):
+            return next(it)
+        b.air.fetch = fake_fetch
+        out = []
+
+        async def send_message(chat, text, **kw):
+            out.append((chat, text, kw.get("disable_notification")))
+        ctx = Ctx()
+        ctx.bot.send_message = send_message
+        lives = []
+        for _ in seq:
+            await b.check_air(ctx)
+            lives.append(b.live_dict()["air_alert"])
+        await b.deye.close()
+        return out, lives
+
+    async def go():
+        out, lives = await run([OFF(), Y(), Y(), RED(), RED(), Y(), OFF()], silent=False)
+        texts = [t for _, t, _ in out]
+        assert {c for c, _, _ in out} == {1}              # the opted-out chat gets nothing
+        assert len(texts) == 4, texts
+        assert texts[0].startswith("🟡 Жовтий рівень") and "ще не тривога" in texts[0] and out[0][2] is True
+        assert "Повітряна тривога" in texts[1] and "балістичні" in texts[1] and "Голова ОВА" in texts[1]
+        assert out[1][2] is not True                       # a red alert makes a sound unless the user chose silent
+        assert "Червоний рівень знято" in texts[2] and "Відбій" not in texts[2] and out[2][2] is True
+        assert "Відбій" in texts[3] and "30 хв" in texts[3]   # the real end, counted from the red start
+        assert [x["level"] for x in lives] == [None, "yellow", "yellow", "red", "red", "yellow", None]
+        assert lives[1]["warn_text"].startswith("🟡") and not lives[1]["active"]
+
+        out, _ = await run([OFF(), Y(), OFF()], silent=True)  # yellow alone ends: a calm note, no «Відбій»
+        assert [t for _, t, _ in out] == [out[0][1], "⚪️ Жовтий рівень знято"] and all(s for _, _, s in out)
+        out, _ = await run([OFF(), RED(), OFF()], silent=True)  # red -> off: the all-clear, silent as chosen
+        assert "Відбій" in out[-1][1] and len(out) == 2 and all(s for _, _, s in out)
+    asyncio.run(go())
+
+
+def test_air_yellow_in_widget_and_status():
+    from cloud import widget
+    now = time.time()
+    live = {"written": now, "air_alert": {"active": False, "level": "yellow",
+                                          "warn": {"place": "м. Дніпро", "since": now, "threats": ["drones"]}}}
+    s = widget.summary(live, None, now)
+    assert s["alert"]["level"] == "yellow" and s["alert"]["text"].startswith("🟡 Жовтий рівень") and "🟡" in s["headline"]
+    live["air_alert"] = {"active": True, "level": "red", "since": now, "threats": []}
+    s = widget.summary(live, None, now)
+    assert s["alert"]["text"].startswith("🚨 Тривога") and "🟡" not in s["headline"]

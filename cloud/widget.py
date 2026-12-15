@@ -133,10 +133,15 @@ def summary(live: dict | None, church: dict | None, now: float | None = None) ->
 
     a = live.get("air_alert") or {}
     alert = {"active": bool(a.get("active")), "since": _num(a.get("since")), "place": a.get("place"),
-             "threats": [THREATS.get(t, t) for t in (a.get("threats") or []) if t]}
+             "threats": [THREATS.get(t, t) for t in (a.get("threats") or []) if t],
+             "level": a.get("level") or ("red" if a.get("active") else None)}
+    w = a.get("warn") if not alert["active"] else None
     if alert["active"]:
         alert["text"] = "🚨 Тривога" + (f" з {hm(alert['since'])}" if alert["since"] else "") + \
             (": " + ", ".join(alert["threats"]) if alert["threats"] else "")
+    elif w:
+        alert["level"] = "yellow"
+        alert["text"] = "🟡 Жовтий рівень: можлива загроза" + (f" з {hm(_num(w.get('since')))}" if _num(w.get("since")) else "")
     else:
         alert["text"] = "✅ Тривоги немає"
     if not a:
@@ -155,7 +160,7 @@ def summary(live: dict | None, church: dict | None, now: float | None = None) ->
     head = " · ".join(x for x in [
         "💡" if on is True else "🕯" if on is False else "❔",
         f"{bat['soc']}%" if bat["soc"] is not None else None,
-        "🚨" if alert["active"] else None] if x)
+        "🚨" if alert["active"] else "🟡" if alert.get("level") == "yellow" else None] if x)
     return {"ok": True, "updated": written or None, "age_s": int(age) if age is not None else None,
             "stale": stale, "headline": head, "light": light, "battery": bat, "next_outage": out,
             "alert": alert, "church": ch, "tz": "Europe/Kyiv"}
