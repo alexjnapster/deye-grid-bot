@@ -30,6 +30,7 @@ body.off   { --a1: #8a4b0c; --a2: #3b1d6e; --a3: #2a1208; }
 body.alert::after { content: ""; position: fixed; inset: 0; z-index: 1; pointer-events: none;   /* a crimson frame around the whole screen (static: no cost) */
   background: none;
   box-shadow: inset 0 0 46px 4px rgba(225,30,58,.42), inset 0 0 10px 0 rgba(240,50,72,.30); }
+#rel { position: fixed; right: 8px; bottom: 3px; font-size: 10px; opacity: .22; pointer-events: none; z-index: 1; letter-spacing: .02em; }
 body.stale { --a1: #3a3f4a; --a2: #24283a; --a3: #14161c; }
 * { box-sizing: border-box; margin: 0; }
 html.fit, html.fit body { width: 100vw; height: 100vh; overflow: hidden; overscroll-behavior: none; }
@@ -454,6 +455,11 @@ body.off .soc .arc { filter: drop-shadow(0 0 8px rgba(255,179,64,.3)); }
   will-change: transform; animation: comet 2s linear infinite; }
 .fx i.on { opacity: 1; }
 body.alert .fx i { animation: none; opacity: 0 !important; }
+body.alert .band.out, body.morning .band.out, body.gotime .band.out { animation: bandOut .72s var(--ease) both !important; pointer-events: none; }
+@keyframes bandOut { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(-14px) scale(.985); } }
+#app.settle > section.glass { animation: settle .7s var(--ease) both !important; }
+@keyframes settle { from { opacity: .45; transform: translateY(var(--sy, 0px)); } to { opacity: 1; transform: none; } }
+.capsule.calm.clear { color: #b9f5d6; animation: clearIn .8s var(--ease) both; } @keyframes clearIn { from { opacity: 0; transform: translateY(-6px); } }
 body.alert .aurora i, body.alert .wi * { animation-play-state: paused; }                 /* the background holds still too */
 .band.slim .siren::after, .tchip .arw { will-change: transform, opacity; }  /* small own layers: no repaint of the strip */   /* during an alert the flow holds still: the strip gets the motion budget */
 @keyframes comet { 0% { transform: translate(0, 0); opacity: 0; } 14% { opacity: 1; } 86% { opacity: 1; } 100% { transform: translate(var(--dx, 0px), var(--dy, 0px)); opacity: 0; } }
@@ -500,7 +506,13 @@ body.viewing .aurora i, body.viewing .fx i, body.viewing .soc .sweep { animation
 .vwx .sub { font-size: 22px; color: var(--ink2); line-height: 1.4; }
 .vhrs { display: flex; justify-content: space-between; margin-top: 18px; } .vhrs div { display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 17px; color: var(--ink2); font-weight: 600; }
 .vhrs div b { font-size: 24px; color: var(--ink); }
-.vdays { display: flex; gap: 12px; margin-top: 16px; } .vdays div { flex: 1; padding: 10px 14px; border-radius: 16px; background: rgba(255,255,255,.06); font-size: 18px; color: var(--ink2); font-weight: 600; }
+.vdays { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); grid-auto-flow: column; gap: 10px; margin-top: 14px; }
+.vdays div { display: flex !important; flex-direction: column; align-items: center; gap: 4px; padding: 10px 6px 8px !important; text-align: center; }
+.vdays div > span { font-size: 16px; font-weight: 650; color: var(--ink2); white-space: nowrap; }
+.vdays div b { font-size: 24px !important; margin-top: 2px; } .vdays div small { font-size: 16px; color: var(--ink3); font-weight: 600; }
+.vdays div em { font-style: normal; font-size: 13px; color: #7fc0ff; height: 15px; font-weight: 650; }
+.vdays div.today { background: rgba(255,255,255,.11) !important; box-shadow: inset 0 0 0 1px rgba(255,255,255,.14); }
+.vdays .wi * { animation: none !important; } .vdays div { flex: 1; padding: 10px 14px; border-radius: 16px; background: rgba(255,255,255,.06); font-size: 18px; color: var(--ink2); font-weight: 600; }
 .vdays div b { color: var(--ink); font-size: 22px; display: block; }
 .vpw svg { width: 100%; height: 300px; } .vpw .row { display: flex; gap: 14px; margin-top: 10px; }
 .vpw .row div { flex: 1; padding: 10px 16px; border-radius: 16px; background: rgba(255,255,255,.06); font-size: 16px; color: var(--ink2); font-weight: 600; }
@@ -868,11 +880,30 @@ function renderSince() {
   const p = D.power, now = Date.now() / 1000;
   if (p.since && p.grid) $('stSub').textContent = `${dur(now - p.since)} · з ${hm(p.since)}`;
 }
+// The strip glides in and out; the cards settle into their new places instead of jumping (transform/opacity only).
+let bandOutT = null, alertSince = null, clearMsg = '', clearUntil = 0;
+function settleCards(dir) {
+  const app = $('app'); if (!app || document.body.classList.contains('night')) return;
+  app.style.setProperty('--sy', (dir * 12) + 'px'); app.classList.remove('settle'); void app.offsetWidth; app.classList.add('settle');
+  setTimeout(() => app.classList.remove('settle'), 800);
+}
 function setState() {
-  const p = D.power, air = D.air.active;
+  const p = D.power, air = D.air.active, B = document.body, was = B.classList.contains('alert');
   document.body.classList.toggle('off', p.grid === 'off');
   document.body.classList.toggle('stale', !!p.stale);
-  document.body.classList.toggle('alert', !!air);
+  if (air) {
+    if (bandOutT) { clearTimeout(bandOutT); bandOutT = null; $('band').classList.remove('out'); }
+    if (!was) { B.classList.add('alert'); settleCards(-1); }
+    if (D.air.since) alertSince = D.air.since;
+  } else if (was && !bandOutT) {
+    const since = alertSince; alertSince = null;
+    $('band').classList.add('out');
+    bandOutT = setTimeout(() => {
+      bandOutT = null; $('band').classList.remove('out'); B.classList.remove('alert');
+      if (since) { clearMsg = `Відбій · тривала ${dur(Date.now() / 1000 - since)}`; clearUntil = Date.now() + 60000; setTimeout(renderAir, 60500); }
+      settleCards(1); renderBand(); renderAir(); fxKey = ''; try { fxLayout(); } catch (e) {}
+    }, 720);
+  }
   document.body.classList.toggle('night', !!D.night);
 }
 function renderPower() {
@@ -1038,12 +1069,14 @@ function briefLines() {
   if (h < 7 || h >= 10) return null;
   if (b && D.now - (b.at || 0) > 3 * 3600) b = null;
   const own = [], s = D.schedule, p = D.power, w = D.weather, now = Date.now() / 1000;
+  if (p && (p.grid === 'on' || p.grid === 'off'))
+    own.push((p.grid === 'on' ? 'Світло є' : 'Світла немає') + (p.soc != null ? ` · батарея ${Math.round(p.soc)}%` : '') + (p.grid === 'off' && leftHours(p) ? ` · ≈ ${hrs(leftHours(p))}` : ''));
   if (s && s.today) {
     const [hh, mm] = fTime.format(new Date()).split(':').map(Number), m = hh * 60 + mm, left = s.today.filter(([, e]) => e > m);
     own.push(left.length ? 'Відключення ' + left.slice(0, 2).map(([a, e]) => `${hhmm(a)}–${hhmm(e)}`).join(', ') + (left.length > 2 ? ' …' : '') : 'Сьогодні без відключень');
   }
-  if (w && w.days && w.days[0]) own.push(`${deg(w.days[0].min)}…${deg(w.days[0].max)} · ${(WMO[w.days[0].code] || '').toLowerCase()}`.replace(/ · $/, ''));
-  if (p && p.soc != null) own.push(`Батарея ${Math.round(p.soc)}%` + (p.grid === 'off' && leftHours(p) ? ` · ≈ ${hrs(leftHours(p))}` : ''));
+  if (w && w.days && w.days[0]) own.push(`${w.temp != null ? deg(w.temp) + ' зараз · ' : ''}${deg(w.days[0].min)}…${deg(w.days[0].max)} · ${(WMO[w.days[0].code] || '').toLowerCase()}`.replace(/ · $/, ''));
+  else if (p && p.soc != null && !(p.grid === 'on' || p.grid === 'off')) own.push(`Батарея ${Math.round(p.soc)}%`);
   try { const e = chItems(now).find(e => dayDiff(e.start) === 0); if (e) own.push(`${e.title} о ${hm(e.start)}`); } catch (e) {}
   const bot = b && b.lines ? b.lines.filter(l => !/^\s*(💡|🔌|⏱|🔋)/u.test(l) && !/^\S+\s*[−-]?\d+…[−-]?\d+°/u.test(l) && !/відключ|графік/iu.test(l))
     .map(l => l.replace(/^[^\p{L}\p{N}(]+/u, '').trim()).filter(Boolean) : [];
@@ -1061,7 +1094,15 @@ function goTime() {
   return !!(h && h.kind === 'go' && p && p.grid === 'on' && !p.stale && (p.soc || 0) >= 90 && !D.air.active && !D.night && !soon);
 }
 function renderBand() {
-  const a = D.air, el = $('band'), go = goTime(), mb = !a.active && !go ? briefLines() : null;
+  const a = D.air, el = $('band'), go = goTime(), mb = !a.active && !go ? briefLines() : null, B = document.body;
+  if (el.classList.contains('out')) return;   // gliding away: leave it as it is
+  if (!a.active && !B.classList.contains('alert') && (B.classList.contains('morning') && !mb && !go || B.classList.contains('gotime') && !go && !mb)) {
+    el.classList.add('out');   // the morning card or the «good time» card leaves the same way
+    bandOutT = setTimeout(() => { bandOutT = null; el.classList.remove('out'); B.classList.remove('morning', 'gotime'); el.classList.remove('go', 'dawn');
+      el.innerHTML = ''; settleCards(1); renderBand(); }, 720);
+    return;
+  }
+  if ((mb || go) && !B.classList.contains('morning') && !B.classList.contains('gotime') && !B.classList.contains('alert')) settleCards(-1);
   document.body.classList.toggle('gotime', go);
   document.body.classList.toggle('morning', !!mb);
   el.classList.toggle('go', go);
@@ -1113,6 +1154,10 @@ function renderAir() {
     const mins = a.since ? ` · ${dur(Date.now() / 1000 - a.since)}` : '';
     el.innerHTML = `<svg class="ic" viewBox="0 0 24 24"><path d="M12 3a7 7 0 0 0-7 7v6h14v-6a7 7 0 0 0-7-7z" fill="#fff"/><rect x="3" y="17" width="18" height="3" rx="1.5" fill="#fff"/></svg>
       <span>${a.kind}${mins}<small> · ${a.threats ? esc(a.threats) : 'причина невідома'}</small></span>`;
+  } else if (clearMsg && Date.now() < clearUntil) {
+    el.className = 'capsule calm clear';
+    el.innerHTML = `<svg class="ic" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6z" fill="none" stroke="#7ef0b5" stroke-width="2"/><path d="m8.5 12 2.4 2.4 4.6-4.8" fill="none" stroke="#7ef0b5" stroke-width="2" stroke-linecap="round"/></svg><span>${esc(clearMsg)}</span>`;
+    return;
   } else {
     el.className = 'capsule calm';
     el.innerHTML = a.known ? `<svg class="ic" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6z" fill="none" stroke="#7ef0b5" stroke-width="2"/><path d="m8.5 12 2.4 2.4 4.6-4.8" fill="none" stroke="#7ef0b5" stroke-width="2" stroke-linecap="round"/></svg><span>Тривоги немає</span>`
@@ -1242,6 +1287,7 @@ function churchTick() {
   }
 }
 const fDM = fmt({ day: 'numeric', month: 'short' });
+const fWdS = fmt({ weekday: 'short' });
 function shortWhen(ts) { const d = dayDiff(ts); return d === 0 ? `Сьогодні ${hm(ts)}` : d === 1 ? `Завтра ${hm(ts)}` : d < 7 ? `${cap(fWd.format(new Date(ts * 1000)))} ${hm(ts)}` : fDM.format(new Date(ts * 1000)); }
 const esc = s => String(s || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 function renderCams() {
@@ -1257,7 +1303,7 @@ function showCam() {
   const cams = D.cams || []; if (!cams.length) return;
   const c = cams[camIdx % cams.length], box = $('cams');
   const ago = c.at ? Math.floor((Date.now() / 1000 - c.at) / 60) : 0;
-  $('camName').textContent = ago >= 2 ? `${c.name} · ${ago} хв тому` : c.name;
+  $('camName').textContent = ago >= 2 ? `${c.name} · ${dur(ago * 60)} тому` : c.name;
   $('camDots').querySelectorAll('i').forEach((d, i) => d.classList.toggle('on', i === camIdx % cams.length));
   if (!c.at) { $('camEmpty').textContent = c.error ? `${c.name}: ${c.error}` : `Підключаю ${c.name}…`; box.querySelectorAll('.frame').forEach(f => f.classList.remove('show')); return; }
   $('camEmpty').textContent = box.querySelector('.frame.show') ? '' : `${c.name} · завантажую кадр…`;
@@ -1331,6 +1377,7 @@ function layBeacon() {
   if (TEST || TV) return;
   const cv = (navigator.userAgent.match(/Chrome\/(\d+)/) || [])[1] || 'x';
   setTimeout(() => beacon(`L-c${cv}-w${innerWidth}x${innerHeight}-d${devicePixelRatio}`), 2500);
+  setTimeout(() => { try { const c = new (window.AudioContext || window.webkitAudioContext)(); const st = c.state; c.close(); beacon('A-' + st); } catch (e) { beacon('A-none'); } }, 5200);
   setTimeout(() => {
     const b = $('band'), c = b && b.querySelector('.chips'), pw = document.querySelector('.pw');
     if (!b || !document.body.classList.contains('alert')) return beacon('B-noalert');
@@ -1413,7 +1460,7 @@ function drawView(kind, refresh) {
     v.innerHTML = `<div class="vh"><b>Погода · ${esc(w.place || '')}</b><span>${WMO[w.code] || ''}</span></div>
       <div class="vwx">${icon(w.code, w.day, 110)}<div class="big">${deg(w.temp)}</div><div class="sub">відчувається ${deg(w.feels)}<br>вітер ${Math.round(w.wind || 0)} м/с · вологість ${Math.round(w.humidity || 0)}%</div></div>
       <div class="vhrs">${(w.hours || []).slice(0, 8).map(h => `<div>${h.t}${icon(h.code, h.day, 46)}<b>${deg(h.temp)}</b></div>`).join('')}</div>
-      <div class="vdays">${(w.days || []).slice(0, 4).map((d, i) => `<div>${i === 0 ? 'Сьогодні' : i === 1 ? 'Завтра' : cap(fWd.format(new Date(d.date + 'T12:00')))}<b>${deg(d.min)} … ${deg(d.max)}</b>${WMO[d.code] || ''}</div>`).join('')}</div>`;
+      ${(w.days || []).length >= 2 ? `<div class="vdays">${(w.days || []).slice(0, 7).map((d, i) => `<div class="${i === 0 ? 'today' : ''}"><span>${i === 0 ? 'Сьогодні' : cap(fWdS.format(new Date(d.date + 'T12:00')))}</span>${icon(d.code, true, 40)}<b>${deg(d.max)}</b><small>${deg(d.min)}</small><em>${d.pop >= 20 ? d.pop + '%' : ''}</em></div>`).join('')}</div>` : ''}`;
     return;
   }
   if (kind === 'power') {
@@ -1450,10 +1497,16 @@ function chime(up) {
     setTimeout(() => beacon('chime-' + (actx.state || 'x')), 400);
   } catch (e) { beacon('chime-error'); }
 }
+let chimeT = null, lastChime = 0;
 function watchGrid() {
   const g = D.power && D.power.grid;
   if (g !== 'on' && g !== 'off') return;
-  if (gridPrev && g !== gridPrev) { gridChangedAt = Date.now(); closeView(); chime(g === 'on'); }
+  if (gridPrev && g !== gridPrev) {
+    gridChangedAt = Date.now(); closeView();
+    if (g === 'on') { clearTimeout(chimeT); chimeT = setTimeout(() => {
+      if (D.power && D.power.grid === 'on' && Date.now() - lastChime > 600000) { lastChime = Date.now(); chime(true); } }, 60000); }
+    else clearTimeout(chimeT);
+  }
   gridPrev = g;
 }
 // place the comet tracks over the flow drawing (viewBox 360×182, scaled to fit, centred)
@@ -1484,6 +1537,7 @@ let pageV = 0;
 function apply(d) {
   if (d.page_v && pageV && d.page_v !== pageV && !TEST) { location.reload(); return; }  // hub.html was updated
   pageV = d.page_v || pageV;
+  if (d.release) { const r = $('rel') || document.body.appendChild(Object.assign(document.createElement('div'), {id: 'rel'})); if (r.textContent !== 'v' + d.release) r.textContent = 'v' + d.release; }  // shared release number, ./release.sh
   D = d; lastOK = Date.now(); fails = 0;
   document.body.classList.remove('offline-on', 'stale');
   try { render(); } catch (e) { console.error(e); }

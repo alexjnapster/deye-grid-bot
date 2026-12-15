@@ -407,6 +407,7 @@ TEXTS = {
         "ch_started": "🧪 Керування зарядкою запущено в <b>тестовому режимі</b>: я лише писатиму, що змінив би, налаштування інвертора не змінюються.\nЗараз напруга {v}. Перший крок буде після {hold} хв стабільної напруги.",
         "ch_mode": {"off": "вимкнено", "test": "🧪 тест (налаштування не змінюються)", "on": "✅ увімкнено"},
         "btn_sched": "🗓 Графік",
+        "btn_evening": "🌆 Що буде ввечері?",
         "sch_title": "🗓 <b>Графік відключень, черга {q}</b>",
         "sch_day": "<b>{d}:</b>",
         "sch_off": "   🔌 Немає світла: {r}",
@@ -596,6 +597,7 @@ TEXTS = {
         "ch_started": "🧪 Charge control started in <b>test mode</b>: I only report what I would change; inverter settings stay as they are.\nVoltage now {v}. The first step comes after {hold} min of steady voltage.",
         "ch_mode": {"off": "off", "test": "🧪 test (no settings change)", "on": "✅ on"},
         "btn_sched": "🗓 Schedule",
+        "btn_evening": "🌆 Tonight?",
         "sch_title": "🗓 <b>Outage schedule, queue {q}</b>",
         "sch_day": "<b>{d}:</b>",
         "sch_off": "   🔌 Off: {r}",
@@ -1534,6 +1536,8 @@ class GridBot:
                 self._acc_at = time.time()
             if getattr(self, "_acc", None):
                 d["schedule_accuracy"] = self._acc
+            if getattr(self, "_bweek", None):
+                d["battery_week"] = self._bweek          # weekly battery report for the Mac widget
             try:
                 if r is not None:
                     lr = self.learned_runtime(r)
@@ -3404,6 +3408,8 @@ class GridBot:
         msg = self.t["low_batt"].format(soc=f"{b.soc:.0f}", d=fmt_duration(now - (self.state.since or now), self.t))
         if b.hours_left is not None:
             msg += "\n" + self.t["left"].format(d=fmt_duration(b.hours_left * 3600, self.t))
+        if self.economy_due(b):
+            msg += "\n" + ("🪫 Як дотягнути до світла: /economy" if self.cfg.lang == "uk" else "🪫 How to last: /economy")
         await self.broadcast(context, msg, kind="battery")
 
     async def check_voltage(self, context, v: float) -> None:
@@ -3835,7 +3841,12 @@ class GridBot:
             return await self.deny(update)
         t, now = self.t, time.time()
         ok = self._last_ok_poll
+        try:
+            rel = (Path(__file__).parent / "VERSION").read_text().strip()
+        except OSError:
+            rel = ""
         lines = ["🩺 <b>Bot health</b>",
+                 f"Version: {rel}",
                  f"Up: {fmt_duration(now - self._started, t)}",
                  f"Last good Deye read: {fmt_duration(now - ok, t) + ' ago' if ok else '—'}",
                  f"Failed reads in a row: {self._fails}" + (f" (pausing until {self.clock(self._skip_until)})" if self._skip_until > now else ""),
@@ -3958,6 +3969,10 @@ class GridBot:
 
     async def check_battery_temp(self, context, r: Reading, now: float) -> None:
         """Charging a LiFePO4 battery near freezing or very hot wears it: tell the owner once every 6 h."""
+        try:
+            self.track_battery_temp(r, now)
+        except Exception as e:
+            log.debug("battery temps: %s", e)
         temp = None
         for k in ("BMSTemperature", "Temperature- Battery"):
             temp = r.number(k)
@@ -4653,6 +4668,367 @@ class GridBot:
                 ("\n<i>ще вчуся: мало історії</i>" if uk else "\n<i>still learning: little history</i>"))
         return head + "\n" + "\n".join(lines) + note
 
+    # ---- evening outlook, economy advice, weekly battery and monthly reports (user 2026-12-15) ----------------
+    ECO_SOC = 40               # economy advice offered at or below this charge while the grid is off
+
+    def _uk(self) -> bool:
+        return self.cfg.lang == "uk"
+
+    @staticmethod
+    def _soc_near(pts: list, ts: float) -> float | None:
+        best = min(pts, key=lambda p: abs(p[0] - ts)) if pts else None
+        return best[1] if best and abs(best[0] - ts) <= 1800 else None
+
+    def evening_window(self, now: float | None = None) -> tuple[float, float, bool]:
+        """(start, end, night_only): 17:00 to 07:00 tomorrow; after midnight and before 07:00, now to 07:00."""
+        now = now or time.time()
+        dt = datetime.fromtimestamp(now, self.cfg.tz)
+        day0 = dt.replace(hour=0, minute=0, second=0, microsecond=0)
+        if dt.hour < 7:
+            return now, (day0 + timedelta(hours=7)).timestamp(), True
+        return max(now, (day0 + timedelta(hours=17)).timestamp()), (day0 + timedelta(days=1, hours=7)).timestamp(), False
+
+    def evening_text(self, now: float | None = None) -> str:
+        """«Що буде ввечері?»: planned cuts tonight with how often the schedule really holds, the expected
+        battery charge through the night, and whether it lasts. Forecast only."""
+        now = now or time.time()
+        uk = self._uk()
+        start, end, night = self.evening_window(now)
+        hm = lambda ts: datetime.fromtimestamp(ts, self.cfg.tz).strftime("%H:%M")
+        head = (("🌙 <b>До ранку</b>" if night else "🌆 <b>Вечір і ніч</b>") if uk else
+                ("🌙 <b>Until morning</b>" if night else "🌆 <b>Tonight</b>")) + f" ({hm(start)}–{hm(end)})"
+        lines = [head]
+        b = battery_info(self._cache[1], self.cfg) if self._cache else None
+        st = self.state
+        now_line = (("💡 Зараз світло є" if uk else "💡 Power is on now") if st.grid == "on" else
+                    ("🔌 Зараз світла немає" if uk else "🔌 Power is off now") if st.grid == "off" else "❔")
+        if b and b.soc is not None:
+            now_line += f" · 🔋 {b.soc:.0f}%"
+        lines.append(now_line)
+        if self.air and getattr(self.air.state, "active", False):
+            lines.append("🚨 Зараз повітряна тривога" if uk else "🚨 Air alert right now")
+        banner = self.emergency_banner()
+        if banner:
+            lines.append(banner)
+        # planned cuts in the window, with the learned odds
+        cuts = []
+        p = self.outage_prediction()
+        if p and p.get("cuts"):
+            cuts = [(c["start"], c["end"], c.get("confidence")) for c in p["cuts"] if c["end"] > start and c["start"] < end]
+        elif self.sched:
+            cuts = [(a, b_, None) for a, b_ in self.planned_off(start, end)]
+        if cuts:
+            for a, b_, conf in cuts[:4]:
+                odds = (f" · справджується ~{conf}%" if uk else f" · holds ~{conf}% of the time") if conf is not None else ""
+                lines.append(f"⚡ {('зараз' if uk else 'now') if a < now else hm(a)}–{hm(b_)} " + ("за графіком" if uk else "planned") + odds)
+        elif self.sched:
+            lines.append("⚡ Відключень за графіком немає" if uk else "⚡ No planned cuts")
+        # battery through the night (assumes the planned cuts happen: the careful view)
+        fc = self.soc_forecast()
+        pts = [x for x in (fc or {}).get("points") or [] if start - 900 <= x[0] <= end + 900]
+        if pts:
+            s0, s1 = self._soc_near(pts, start), self._soc_near(pts, end)
+            low = min(pts, key=lambda x: x[1])
+            parts = []
+            if s0 is not None and start > now + 900:
+                parts.append(f"{hm(start)} ≈ {s0:.0f}%")
+            if s1 is not None:
+                parts.append(f"{hm(end)} ≈ {s1:.0f}%")
+            text = "🔋 " + " → ".join(parts) if parts else "🔋"
+            if s1 is not None and low[1] < min(s0 if s0 is not None else 101, s1) - 2:
+                text += (f", найнижче {low[1]:.0f}% о {hm(low[0])}" if uk else f", lowest {low[1]:.0f}% at {hm(low[0])}")
+            lines.append(text)
+            if st.grid == "on" and cuts and cuts[0][0] > now + 900:
+                at = self._soc_near((fc or {}).get("points") or [], cuts[0][0])
+                if at is not None:
+                    lines.append((f"До відключення о {hm(cuts[0][0])} батарея буде ≈ {at:.0f}%" if uk else
+                                  f"By the {hm(cuts[0][0])} cut the battery will be ≈ {at:.0f}%"))
+            empty = (fc or {}).get("empty_at")
+            if empty and start - 900 <= empty <= end:
+                lines.append((f"⚠️ Якщо графік справдиться, батарея може сісти близько {hm(empty)}. "
+                              f"Поради, як дотягнути: /economy" if uk else
+                              f"⚠️ If the schedule holds, the battery may run out around {hm(empty)}. Tips: /economy"))
+            elif cuts or st.grid == "off":
+                lines.append("✅ Батареї вистачить на всю ніч" if uk else "✅ The battery lasts the whole night")
+        atk = self.attack_line()
+        if atk and not night:
+            lines.append(atk.replace("• ", "🛰 ", 1))
+        if self.weather and self.weather.forecast:
+            low_t = self.weather.forecast.min_temp(start, end)
+            if low_t is not None:
+                lines.append((f"🌡 Уночі до {low_t:.0f} °C" if uk else f"🌡 Down to {low_t:.0f} °C overnight")
+                             + ((": холод, будинок споживає більше" if uk else ": cold, the house uses more") if low_t <= -10 else ""))
+        lines.append("<i>" + ("Прогноз, а не обіцянка: графік часто не справджується." if uk else
+                              "A forecast, not a promise: the schedule often doesn't hold.") + "</i>")
+        return "\n".join(lines)
+
+    async def cmd_evening(self, update, context) -> None:
+        if update.callback_query:
+            await update.callback_query.answer()
+        if not self.allowed(update.effective_chat.id, update.effective_user.id if update.effective_user else None):
+            return await self.deny(update)
+        if not self._cache:
+            try:
+                await self.fetch(max_cache=120)
+            except Exception as e:
+                log.info("Evening: no live data: %s", e)
+        await update.effective_message.reply_html(self.evening_text(), reply_markup=self.keyboard(update.effective_chat.id))
+
+    # «Режим економії»: advice only, nothing on the inverter changes
+    ECO_TIPS_UK = ("бойлер і обігрівачі (1–2 кВт кожен) вимкнути першими",
+                   "чайник, мікрохвильовку, праску вмикати по одному й коротко",
+                   "пральку, посудомийку, духовку відкласти до світла",
+                   "холодильник лишити: він бере мало й нечасто",
+                   "роутер, телефони, лампи: майже не впливають")
+    ECO_TIPS_EN = ("switch off the boiler and heaters first (1-2 kW each)",
+                   "kettle, microwave, iron: one at a time and briefly",
+                   "washer, dishwasher, oven: wait for the grid",
+                   "keep the fridge on: it uses little",
+                   "router, phones, lamps: barely matter")
+
+    def economy_due(self, b) -> bool:
+        if self.state.grid != "off" or b is None or b.soc is None or b.soc > self.ECO_SOC:
+            return False
+        back = self.schedule_power_back()
+        r = self._cache[1] if self._cache else None
+        lasts = self.learned_runtime(r) if r else None
+        if lasts is None and b.hours_left is not None:
+            lasts = b.hours_left * 3600
+        return back is None or lasts is None or time.time() + lasts < back
+
+    def economy_text(self) -> str:
+        uk = self._uk()
+        r = self._cache[1] if self._cache else None
+        if not r:
+            return "Немає свіжих даних." if uk else "No fresh data."
+        b = battery_info(r, self.cfg)
+        now = time.time()
+        lines = ["🪫 <b>Режим економії</b>" if uk else "🪫 <b>Saving mode</b>"]
+        wh = self.usable_wh(r)
+        if self.state.grid == "on":
+            lines.append(("Зараз світло є, економити не треба. Порада стане корисною, коли світла не буде й заряду мало."
+                          if uk else "The grid is on: no need to save now. This helps when the power is out and the battery is low."))
+            return "\n".join(lines)
+        soc = f"{b.soc:.0f}%" if b.soc is not None else "?"
+        load = f"{b.load:.0f} Вт" if uk and b.load else (f"{b.load:.0f} W" if b.load else "?")
+        lines.append((f"🔋 {soc}, дім зараз бере {load}" if uk else f"🔋 {soc}, the house uses {load} now"))
+        back = self.schedule_power_back()
+        if back and wh:
+            need = wh / max(0.25, (back - now) / 3600) * 0.95
+            lines.append((f"Щоб дотягнути до світла за графіком ({self.clock(back)}), тримайте в середньому "
+                          f"<b>до {need:.0f} Вт</b>" if uk else
+                          f"To last until the scheduled return ({self.clock(back)}), keep the average "
+                          f"<b>under {need:.0f} W</b>"))
+            if b.load and b.load > need:
+                lines.append((f"Це на {b.load - need:.0f} Вт менше, ніж зараз." if uk else
+                              f"That is {b.load - need:.0f} W less than now."))
+            elif b.load:
+                lines.append("Зараз ви вкладаєтесь, так тримати." if uk else "You're within that now, keep it up.")
+        elif wh:
+            for w in (300, 500):
+                lines.append((f"При {w} Вт вистачить на ≈ {fmt_duration(wh * 0.95 / w * 3600, self.t)}" if uk else
+                              f"At {w} W it lasts ≈ {fmt_duration(wh * 0.95 / w * 3600, self.t)}"))
+        if b.load and wh:
+            lines.append((f"Як зараз: ≈ {fmt_duration(wh * 0.95 / b.load * 3600, self.t)}" if uk else
+                          f"As now: ≈ {fmt_duration(wh * 0.95 / b.load * 3600, self.t)}"))
+        lines.append("")
+        lines += ["• " + x for x in (self.ECO_TIPS_UK if uk else self.ECO_TIPS_EN)]
+        lines.append("<i>" + ("Це лише поради: налаштування інвертора не змінюються." if uk else
+                              "Advice only: no inverter settings change.") + "</i>")
+        return "\n".join(lines)
+
+    def economy_kb(self):
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+        return InlineKeyboardMarkup([[InlineKeyboardButton("🪫 Режим економії" if self._uk() else "🪫 Saving mode",
+                                                           callback_data="economy")]])
+
+    async def cmd_economy(self, update, context) -> None:
+        if update.callback_query:
+            await update.callback_query.answer()
+        if not self.allowed(update.effective_chat.id, update.effective_user.id if update.effective_user else None):
+            return await self.deny(update)
+        await update.effective_message.reply_html(self.economy_text())
+
+    # weekly battery report: health + how hard it worked; battery_week.json and live.json for the Mac widget
+    def track_battery_temp(self, r: Reading, now: float) -> None:
+        temp = None
+        for k in ("BMSTemperature", "Temperature- Battery"):
+            temp = r.number(k)
+            if temp is not None and -40 < temp < 90:
+                break
+            temp = None
+        if temp is None:
+            return
+        day = datetime.fromtimestamp(now, self.cfg.tz).strftime("%Y-%m-%d")
+        d = getattr(self, "_btemps", None)
+        if d is None:
+            d = self._btemps = safeio.read_json(self.cfg.state_file.with_name("battery_temps.json"), {}) or {}
+        lo, hi = d.get(day, [temp, temp])
+        if temp < lo or temp > hi or day not in d:
+            d[day] = [min(lo, temp), max(hi, temp)]
+            for k in sorted(d)[:-21]:
+                d.pop(k, None)
+            safeio.write_json(self.cfg.state_file.with_name("battery_temps.json"), d)
+
+    def battery_week_data(self, now: float | None = None) -> dict:
+        now = now or time.time()
+        r = self._cache[1] if self._cache else None
+        h = getattr(self, "_health", None) or {}
+        cap = h.get("capacity_kwh") or (battery_kwh(r, self.cfg) if r else None)
+        wk = smart.battery_week(self.history.db, now - 7 * 86400, now, cap)
+        prev = smart.battery_week(self.history.db, now - 14 * 86400, now - 7 * 86400, cap)
+        temps = safeio.read_json(self.cfg.state_file.with_name("battery_temps.json"), {}) or {}
+        days = [datetime.fromtimestamp(now - k * 86400, self.cfg.tz).strftime("%Y-%m-%d") for k in range(7)]
+        tv = [temps[d] for d in days if d in temps]
+        wk["temp_min"] = min(x[0] for x in tv) if tv else None
+        wk["temp_max"] = max(x[1] for x in tv) if tv else None
+        tips, status = [], h.get("status") or "unknown"
+        if wk["deep"] >= 3:
+            tips.append("deep")
+        if wk["temp_min"] is not None and wk["temp_min"] < self.COLD_C:
+            tips.append("cold")
+        if wk["temp_max"] is not None and wk["temp_max"] > self.HOT_C:
+            tips.append("hot")
+        if status in ("watch", "low"):
+            tips.append("capacity")
+        return {"at": now, "week": wk, "prev": {k: prev[k] for k in ("out_kwh", "in_kwh", "cycles", "min_soc", "deep")},
+                "health": {k: h.get(k) for k in ("status", "icon", "capacity_kwh", "pct_of_rated", "fade_pct_year",
+                                                  "efficiency_pct", "text")},
+                "tips": tips, "verdict": "ok" if not tips else "watch"}
+
+    def battery_week_text(self, d: dict) -> str:
+        uk = self._uk()
+        w, p, h = d["week"], d["prev"], d["health"]
+        lines = ["🔋 <b>Батарея за тиждень</b>" if uk else "🔋 <b>Battery this week</b>"]
+        icon = h.get("icon") or "⚪️"
+        if h.get("text"):
+            lines.append(f"{icon} {html.escape(h['text'])}")
+        if w["out_kwh"] is not None:
+            cyc = f" ≈ {w['cycles']:.1f} " + ("повних циклів" if uk else "full cycles") if w.get("cycles") is not None else ""
+            trend = ""
+            if p.get("out_kwh"):
+                trend = f" ({'тиждень тому' if uk else 'a week before'} {p['out_kwh']:.0f})"
+            lines.append((f"⚡ Віддала дому {w['out_kwh']:.0f} кВт·год{cyc}{trend}" if uk else
+                          f"⚡ Gave the house {w['out_kwh']:.0f} kWh{cyc}{trend}"))
+        if w["min_soc"] is not None:
+            when = datetime.fromtimestamp(w["min_soc_at"], self.cfg.tz).strftime("%d.%m %H:%M") if w["min_soc_at"] else ""
+            lines.append((f"📉 Найнижчий заряд {w['min_soc']:.0f}% ({when})" if uk else
+                          f"📉 Lowest charge {w['min_soc']:.0f}% ({when})")
+                         + ((f", нижче 20%: {w['low_hours']:.0f} год" if uk else f", below 20%: {w['low_hours']:.0f} h")
+                            if w["low_hours"] >= 0.5 else ""))
+        if w["full_hours"]:
+            lines.append((f"🔝 Повна (100%) {w['full_hours']:.0f} год" if uk else f"🔝 Full (100%) for {w['full_hours']:.0f} h"))
+        if w.get("temp_min") is not None:
+            lines.append(f"🌡 {w['temp_min']:.0f}…{w['temp_max']:.0f} °C")
+        tip_text = {"deep": ("Часто розряджалась нижче 20%: це нормально під час відключень, але глибокі розряди старять швидше."
+                             if uk else "Often below 20%: normal in outages, but deep discharges age it faster."),
+                    "cold": ("Було холодно: заряд нижче 0 °C шкодить, BMS обмежує струм." if uk
+                             else "It got cold: charging below 0 °C wears it; the BMS limits current."),
+                    "hot": ("Було гаряче: перевірте вентиляцію." if uk else "It got hot: check ventilation."),
+                    "capacity": ("Ємність знизилась помітніше, ніж зазвичай: варто глянути прошивку BMS." if uk
+                                 else "Capacity dropped more than usual: worth checking the BMS firmware.")}
+        if d["tips"]:
+            lines += ["💡 " + tip_text[t] for t in d["tips"] if t in tip_text]
+        else:
+            lines.append("💚 " + ("Усе в нормі." if uk else "All good."))
+        return "\n".join(lines)
+
+    async def refresh_battery_week(self, context=None) -> dict | None:
+        try:
+            d = await asyncio.to_thread(self.battery_week_data)
+        except Exception as e:
+            log.warning("Battery week: %s", e)
+            return None
+        d["text"] = _plain_html(self.battery_week_text(d))
+        self._bweek = d
+        safeio.write_json(self.cfg.state_file.with_name("battery_week.json"), d)
+        return d
+
+    async def battery_week_report(self, context) -> None:
+        d = await self.refresh_battery_week(context)
+        if d:
+            await self.notify_owners(context, self.battery_week_text(d), silent=True, kind="insights")
+
+    async def cmd_battery_week(self, update, context) -> None:
+        if update.callback_query:
+            await update.callback_query.answer()
+        if not self.allowed(update.effective_chat.id, update.effective_user.id if update.effective_user else None):
+            return await self.deny(update)
+        d = await self.refresh_battery_week(context)
+        await update.effective_message.reply_html(self.battery_week_text(d) if d else "—")
+
+    # monthly report: hours without power, kWh, hryvnias
+    def month_bounds(self, year: int, month: int) -> tuple[float, float]:
+        a = datetime(year, month, 1, tzinfo=self.cfg.tz)
+        b = datetime(year + (month == 12), month % 12 + 1, 1, tzinfo=self.cfg.tz)
+        return a.timestamp(), b.timestamp()
+
+    def month_data(self, year: int, month: int) -> dict:
+        a, b = self.month_bounds(year, month)
+        b = min(b, time.time())
+        p = self.history.period(a, b)
+        e = smart.month_energy(self.history.db, a, b)
+        tariff = float(os.getenv("TARIFF_UAH", "4.32") or 4.32)
+        gen = float(os.getenv("GEN_UAH_KWH", "25") or 25)
+        return {"year": year, "month": month, "from": a, "to": b, "covered_h": round(p.covered / 3600, 1),
+                "off_h": round(p.off_seconds / 3600, 1), "outages": p.outages, "longest_h": round(p.longest / 3600, 1),
+                "house_kwh": e["house"], "grid_kwh": e["grid"], "battery_off_kwh": e["battery_off"] or 0.0,
+                "tariff": tariff, "gen_uah_kwh": gen,
+                "grid_uah": round((e["grid"] or 0) * tariff), "battery_value_uah": round((e["battery_off"] or 0) * gen)}
+
+    MONTHS_UK = ("січень", "лютий", "березень", "квітень", "травень", "червень", "липень", "серпень",
+                 "вересень", "жовтень", "листопад", "грудень")
+
+    def month_text(self, d: dict) -> str:
+        uk = self._uk()
+        name = self.MONTHS_UK[d["month"] - 1] if uk else datetime(d["year"], d["month"], 1).strftime("%B")
+        days = (d["to"] - d["from"]) / 86400
+        lines = [f"📅 <b>{'Підсумок місяця' if uk else 'Month in review'}: {name} {d['year']}</b>"]
+        if d["covered_h"] < days * 24 * 0.8:
+            lines.append(("<i>Дані не за весь місяць.</i>" if uk else "<i>Data covers part of the month.</i>"))
+        lines.append((f"🔌 Без світла {d['off_h']:.0f} год за {days:.0f} дн. ({d['off_h'] / max(days, 1):.1f} год на день), "
+                      f"відключень {d['outages']}, найдовше {d['longest_h']:.1f} год" if uk else
+                      f"🔌 Without power {d['off_h']:.0f} h in {days:.0f} days ({d['off_h'] / max(days, 1):.1f} h a day), "
+                      f"{d['outages']} outages, longest {d['longest_h']:.1f} h"))
+        if d["house_kwh"] is not None:
+            lines.append((f"🏠 Дім спожив {d['house_kwh']:.0f} кВт·год" if uk else f"🏠 The house used {d['house_kwh']:.0f} kWh"))
+        if d["grid_kwh"] is not None:
+            lines.append((f"⚡ З мережі {d['grid_kwh']:.0f} кВт·год ≈ {d['grid_uah']:,} грн за тарифом {d['tariff']:g} грн"
+                          if uk else f"⚡ From the grid {d['grid_kwh']:.0f} kWh ≈ {d['grid_uah']:,} UAH at {d['tariff']:g} UAH/kWh").replace(",", " "))
+        if d["battery_off_kwh"]:
+            lines.append((f"🔋 Батарея тримала дім без світла: {d['battery_off_kwh']:.0f} кВт·год. Генератор за це взяв би "
+                          f"≈ {d['battery_value_uah']:,} грн пального (≈{d['gen_uah_kwh']:g} грн/кВт·год)" if uk else
+                          f"🔋 The battery ran the house in outages: {d['battery_off_kwh']:.0f} kWh. A generator would have burned "
+                          f"≈ {d['battery_value_uah']:,} UAH of fuel (≈{d['gen_uah_kwh']:g} UAH/kWh)").replace(",", " "))
+        return "\n".join(lines)
+
+    async def monthly_report(self, context) -> None:
+        """On the 1st: last month's report to everyone (silent)."""
+        now = datetime.now(self.cfg.tz)
+        if now.day != 1:
+            return
+        y, m = (now.year - 1, 12) if now.month == 1 else (now.year, now.month - 1)
+        try:
+            d = await asyncio.to_thread(self.month_data, y, m)
+        except Exception as e:
+            log.warning("Monthly report: %s", e)
+            return
+        safeio.write_json(self.cfg.state_file.with_name("month_report.json"), d)
+        await self.broadcast(context, self.month_text(d), kind="summary", silent=True)
+
+    async def cmd_month(self, update, context) -> None:
+        if update.callback_query:
+            await update.callback_query.answer()
+        if not self.allowed(update.effective_chat.id, update.effective_user.id if update.effective_user else None):
+            return await self.deny(update)
+        now = datetime.now(self.cfg.tz)
+        args = getattr(context, "args", None) or []
+        y, m = now.year, now.month
+        if args and args[0] in ("prev", "минулий", "last"):
+            y, m = (y - 1, 12) if m == 1 else (y, m - 1)
+        d = await asyncio.to_thread(self.month_data, y, m)
+        await update.effective_message.reply_html(self.month_text(d), reply_markup=self.keyboard(update.effective_chat.id))
+
     # ---- appliance hints ----------------------------------------------------------------
     def appliance_hint(self, r) -> dict | None:
         """'go': strong grid, full battery, no outage soon: a good time for the boiler or washer.
@@ -4861,6 +5237,10 @@ class GridBot:
             await self.broadcast(context, self.t["wk_title"], card=png, kind="summary", silent=True)
             png = None
         await self.broadcast(context, text, card=png, kind="summary", silent=True)
+        try:
+            await self.battery_week_report(context)
+        except Exception as e:
+            log.warning("Battery week report: %s", e)
 
     async def cmd_week(self, update, context) -> None:
         if update.callback_query:
@@ -4902,6 +5282,8 @@ class GridBot:
         return d
 
     QUICK = (
+        ("economy", ("економ", "заощад", "saving mode", "save power")),
+        ("evening", ("ввечері", "вечор", "на ніч", "уночі", "вночі", "tonight", "this evening")),
         ("last", ("протрима", "вистач", "на скільки", "скільки ще", "скільки батаре", "how long", "last")),
         ("light", ("коли світло", "коли дадуть", "коли увімкн", "коли включ", "коли буде світло", "коли поверн",
                    "світло є", "є світло", "чи є світло", "свет", "when power", "power back", "is there power")),
@@ -4978,6 +5360,10 @@ class GridBot:
         topic = next((k for k, words in self.QUICK if any(w in low for w in words)), None)
         if not topic:
             return None
+        if topic == "evening":
+            return self.evening_text()
+        if topic == "economy":
+            return self.economy_text()
         r = self._cache[1]
         uk = self.cfg.lang == "uk"
         b = battery_info(r, self.cfg)
@@ -5501,7 +5887,8 @@ class GridBot:
             family = self.state.owners and chat_id not in self.state.owners   # simple view: no charts or tech
             row2 = ([KeyboardButton(t["btn_sched"])] if self.sched else []) + \
                    ([] if family else [KeyboardButton(t["btn_chart"])]) + [KeyboardButton(t["btn_more"])]
-            return ReplyKeyboardMarkup([[KeyboardButton(t["btn"]), KeyboardButton(t["btn_batt"])], row2],
+            return ReplyKeyboardMarkup([[KeyboardButton(t["btn"]), KeyboardButton(t["btn_batt"])], row2,
+                                        [KeyboardButton(t["btn_evening"])]],
                                        resize_keyboard=True, is_persistent=True,
                                        input_field_placeholder=t["placeholder"])
         row = [InlineKeyboardButton(t["btn"], callback_data="voltage"),
@@ -5510,6 +5897,7 @@ class GridBot:
         row2 = [InlineKeyboardButton(t["btn_chart"], callback_data="chart")]
         if self.sched:
             row2.append(InlineKeyboardButton(t["btn_sched"], callback_data="schedule"))
+        row2.append(InlineKeyboardButton(t["btn_evening"], callback_data="evening"))
         return InlineKeyboardMarkup([row, row2])
 
     def allowed(self, chat_id: int, user_id: int | None = None) -> bool:
@@ -5782,6 +6170,9 @@ class GridBot:
             rows.insert(0, [InlineKeyboardButton(t["btn_app"], web_app=WebAppInfo(url=self.miniapp.url))])
         rows.append([InlineKeyboardButton("⚙️ Сповіщення" if self.cfg.lang == "uk" else "⚙️ Notifications",
                                           callback_data="notify")] + ([self.air_btn(chat)] if self.air else []))
+        rows.append([InlineKeyboardButton("📅 Місяць" if self.cfg.lang == "uk" else "📅 Month", callback_data="month")]
+                    + ([InlineKeyboardButton("🔋 Здоров'я батареї" if self.cfg.lang == "uk" else "🔋 Battery health",
+                                             callback_data="bweek")] if uid in self.state.owners else []))
         rows.append([InlineKeyboardButton(t["btn_week"], callback_data="week")]
                     + ([InlineKeyboardButton(t["btn_weather"], callback_data="weather")] if self.weather else [])
                     + ([InlineKeyboardButton(self.stations.t["btn"], callback_data="stations")]
@@ -5898,6 +6289,15 @@ class GridBot:
         app.add_handler(CommandHandler(["panel", "dashboard"], self.cmd_dashboard))
         app.add_handler(CommandHandler("menu", self.cmd_menu))
         app.add_handler(CommandHandler("week", self.cmd_week))
+        app.add_handler(CommandHandler(["evening", "tonight"], self.cmd_evening))
+        app.add_handler(CommandHandler(["economy", "eco"], self.cmd_economy))
+        app.add_handler(CommandHandler(["battery_week", "bweek"], self.cmd_battery_week))
+        app.add_handler(CommandHandler("month", self.cmd_month))
+        app.add_handler(CallbackQueryHandler(self.cmd_evening, pattern="^evening$"))
+        app.add_handler(CallbackQueryHandler(self.cmd_economy, pattern="^economy$"))
+        app.add_handler(CallbackQueryHandler(self.cmd_battery_week, pattern="^bweek$"))
+        app.add_handler(CallbackQueryHandler(self.cmd_month, pattern="^month$"))
+        app.add_handler(MessageHandler(filters.Text([TEXTS["uk"]["btn_evening"], TEXTS["en"]["btn_evening"]]), self.cmd_evening))
         app.add_handler(CommandHandler(["stations", "st"], self.cmd_stations))
         app.add_handler(CallbackQueryHandler(self.cmd_stations, pattern="^stations$"))
         app.add_handler(CommandHandler("tune", self.cmd_tune))
@@ -5984,6 +6384,8 @@ class GridBot:
             app.job_queue.run_repeating(self.check_air, interval=max(15, self.cfg.air_check_seconds), first=8)
         app.job_queue.run_repeating(self.log_proc, interval=600, first=60)
         app.job_queue.run_repeating(self.check_health, interval=6 * 3600, first=120)
+        app.job_queue.run_repeating(self.refresh_battery_week, interval=6 * 3600, first=180)
+        app.job_queue.run_daily(self.monthly_report, time=dtime(10, 0, tzinfo=self.cfg.tz))
         app.job_queue.run_once(lambda c: self.suggest_wartime(c), when=150)
         app.job_queue.run_once(self.ensure_owner_panels, when=90)
         app.job_queue.run_repeating(self.local_tick, interval=10, first=20)

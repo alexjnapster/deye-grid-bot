@@ -1811,3 +1811,82 @@ def test_attack_pattern_and_temperature_slope():
     sl = smart.temp_slope(days)
     assert sl and 0.015 < sl < 0.03
     assert smart.temp_slope(days[:3]) is None
+
+
+def test_evening_outlook_button_and_quick_answer(server, tmp_path):
+    from datetime import datetime as _dt, timedelta as _td
+    b = _bot(server, tmp_path)
+    tz = b.cfg.tz
+    noon = _dt.now(tz).replace(hour=12, minute=0, second=0, microsecond=0).timestamp()
+    s, e, night = b.evening_window(noon)
+    assert not night and _dt.fromtimestamp(s, tz).hour == 17 and e - s == 14 * 3600
+    s, e, night = b.evening_window(_dt.now(tz).replace(hour=2, minute=0).timestamp())
+    assert night and _dt.fromtimestamp(e, tz).hour == 7
+    now = time.time()
+    b._cache = (time.monotonic(), _reading(225, soc=90, batt=-1000, load=800))
+    b.state.grid = "on"
+    s, e, _ = b.evening_window(now)
+    cut = (max(now + 1800, s + 3600), max(now + 1800, s + 3600) + 3 * 3600)
+    b.outage_prediction = lambda: {"cuts": [{"start": cut[0], "end": cut[1], "confidence": 19}], "unplanned": [], "history": 14}
+    b.planned_off = lambda a, z: [cut]
+    b.sched = _Sched({})
+    text = b.evening_text(now)
+    assert "за графіком" in text and "справджується ~19%" in text and "🔋" in text and "Прогноз" in text
+    assert "Батареї вистачить" in text or "може сісти" in text
+    assert b.quick_answer("що буде ввечері?") == b.evening_text()
+    assert b.quick_answer("добрий вечір") is None or "Вечір" not in (b.quick_answer("добрий вечір") or "")
+    rows = [[k.text for k in row] for row in b.keyboard(2).keyboard]           # family sees it too
+    assert [bot.TEXTS["uk"]["btn_evening"]] in rows
+    datas = [k.callback_data for row in b.keyboard(-5).inline_keyboard for k in row]
+    assert "evening" in datas
+    asyncio.run(b.deye.close())
+
+
+def test_economy_advice_only_when_off_and_low(server, tmp_path):
+    b = _bot(server, tmp_path)
+    now = time.time()
+    b._cache = (time.monotonic(), _reading(0, soc=30, batt=900, load=900))
+    b.state.grid = "off"
+    b.schedule_power_back = lambda: now + 6 * 3600
+    bat = bot.battery_info(b._cache[1], b.cfg)
+    assert b.economy_due(bat)                                  # 5.2 kWh * 30% won't last 6 h at 900 W
+    text = b.economy_text()
+    assert "Режим економії" in text and "Вт</b>" in text and "налаштування інвертора не змінюються" in text
+    assert "менше, ніж зараз" in text
+    b.state.grid = "on"
+    assert not b.economy_due(bat) and "економити не треба" in b.economy_text()
+    assert b.quick_answer("режим економії") == b.economy_text()
+    asyncio.run(b.deye.close())
+
+
+def test_weekly_battery_report_and_monthly_report(server, tmp_path):
+    import smart
+    b = _bot(server, tmp_path)
+    now = time.time()
+    t0 = now - 6 * 86400
+    soc = 100.0
+    for k in range(0, 6 * 24 * 60, 10):                         # 10-min samples for 6 days
+        ts = t0 + k * 60
+        off = (k // 60) % 24 in range(18, 22)                   # 4 h outage every evening
+        batt = 1000.0 if off else (-1500.0 if soc < 100 else 0.0)
+        soc = max(15.0, min(100.0, soc + (-1000 if off else (1500 if soc < 100 else 0)) / 6 / 5200 * 100 * (1 if off else 1)))
+        b.history.add_sample(ts, 0 if off else 225, soc, 1000 if off else 600, batt, "off" if off else "on",
+                             0 if off else 900, None)
+    w = smart.battery_week(b.history.db, now - 7 * 86400, now, 5.2)
+    assert w["out_kwh"] and 20 <= w["out_kwh"] <= 28 and w["cycles"] > 3 and w["min_soc"] is not None
+    b._cache = (time.monotonic(), _reading(225, soc=100))
+    b.track_battery_temp(bot.Reading(device_sn="x", collected_at=now, online=True,
+                                     values={"Temperature- Battery": ("1.5", "℃")}), now)
+    d = asyncio.run(b.refresh_battery_week())
+    assert d and d["week"]["temp_min"] == 1.5 and "cold" in d["tips"]
+    assert (tmp_path / "battery_week.json").exists() or b.cfg.state_file.with_name("battery_week.json").exists()
+    text = b.battery_week_text(d)
+    assert "Батарея за тиждень" in text and "кВт·год" in text and "холодно" in text
+    assert b.live_dict().get("battery_week", {}).get("verdict") == "watch"
+    from datetime import datetime as _dt
+    n = _dt.now(b.cfg.tz)
+    m = b.month_data(n.year, n.month)
+    assert m["grid_uah"] == round((m["grid_kwh"] or 0) * 4.32) and m["tariff"] == 4.32
+    mt = b.month_text(m)
+    assert "Підсумок місяця" in mt and "грн" in mt
+    asyncio.run(b.deye.close())

@@ -65,6 +65,23 @@ IDLE_NAMES = {"backdrop", "ambient", "photo frame", "home screen"}
 
 
 # ---------------------------------------------------------------- settings ----
+def hub_file() -> Path:
+    """The page the screens get: the released copy (./release.sh puts it in .release/) when there is one, so
+    edits to hub.html reach the Hub only with a release (one reload per release), else hub.html itself."""
+    r = HERE / ".release" / "hub.html"
+    return r if r.exists() else HERE / "hub.html"
+
+
+def release_version() -> str:
+    """The shared release number (VERSION, written by ./release.sh); on the server the page runs from cloud/hub/."""
+    for p in (HERE / ".release" / "VERSION", HERE / "VERSION", HERE.parent.parent / "VERSION"):
+        try:
+            return p.read_text().strip()[:40]
+        except OSError:
+            pass
+    return ""
+
+
 def read_env(path: Path) -> Dict[str, str]:
     out: Dict[str, str] = {}
     try:
@@ -628,7 +645,7 @@ def fetch_weather(cfg: Cfg) -> Dict[str, Any]:
         "daily": "weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max,"
                  "precipitation_sum,wind_gusts_10m_max,uv_index_max",
         "minutely_15": "precipitation", "forecast_minutely_15": 12,
-        "forecast_days": 6})
+        "forecast_days": 7})
     cur = j.get("current") or {}
     h = j.get("hourly") or {}
     now_iso = (cur.get("time") or "")[:13]
@@ -1277,7 +1294,7 @@ class Hub:
             return raw, gz
 
     def page(self) -> Tuple[bytes, bytes]:
-        f = HERE / "hub.html"
+        f = hub_file()
         mt = f.stat().st_mtime
         if mt != self._page[0]:
             raw = f.read_bytes()
@@ -1324,7 +1341,8 @@ class Hub:
                                                 "outage_forecast", "runner")},
             "charge_text": {k: (live.get("charge") or {}).get(k) for k in ("status_text", "reason_text")},
             # The page's own version: an open screen reloads itself when hub.html changes (new design in ~30 s).
-            "page_v": int((HERE / "hub.html").stat().st_mtime),
+            "page_v": int(hub_file().stat().st_mtime),
+            "release": release_version(),
             "played": self.cast_state.get("played"),
         }
 
@@ -1612,7 +1630,7 @@ class Supervisor:
         idle = app in IDLE_APPS or disp in IDLE_NAMES
         # A new hub.html: reload it on the Hub right away, but only while the Hub is showing our page.
         try:
-            mt = (HERE / "hub.html").stat().st_mtime
+            mt = hub_file().stat().st_mtime
         except OSError:
             mt = None
         if self.page_mt is None:

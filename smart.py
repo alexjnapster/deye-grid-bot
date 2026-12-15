@@ -560,3 +560,61 @@ def temp_slope(days: list[tuple[float, float]]) -> float | None:
         return None
     slope = sum((t - mt) * (k - mk) for t, k in pts) / den        # kWh per °C (negative when cold costs more)
     return round(max(0.0, min(0.06, -slope / mk)), 4)
+
+
+# ---- weekly battery report (user 2026-12-15): how hard the battery worked this week -----------------------
+def battery_week(db, start: float, end: float, capacity_kwh: float | None, low_soc: float = 20) -> dict:
+    """Use of the battery between start and end from the samples: energy out/in (kWh), equivalent full
+    cycles, lowest charge and when, hours below low_soc and at 100 %, deep discharges (dips below
+    low_soc counted once each). Battery W: + = discharging, - = charging."""
+    rows = _rows(db, start, end, "ts, soc, battery")
+    out = {"from": start, "to": end, "samples": len(rows), "out_kwh": None, "in_kwh": None, "cycles": None,
+           "min_soc": None, "min_soc_at": None, "low_hours": 0.0, "full_hours": 0.0, "deep": 0}
+    if len(rows) < 2:
+        return out
+    out["out_kwh"] = _energy(rows, 2, positive_only=True)
+    out["in_kwh"] = _energy(rows, 2, negative_only=True)
+    if out["out_kwh"] is not None and capacity_kwh:
+        out["cycles"] = round(out["out_kwh"] / capacity_kwh, 2)
+    below = False
+    for k, (ts, soc, _) in enumerate(rows):
+        if soc is None:
+            continue
+        if out["min_soc"] is None or soc < out["min_soc"]:
+            out["min_soc"], out["min_soc_at"] = soc, ts
+        if soc < low_soc and not below:
+            out["deep"] += 1
+        below = soc < low_soc
+        if k + 1 < len(rows):
+            dt = rows[k + 1][0] - ts
+            if dt <= 1800:
+                if soc < low_soc:
+                    out["low_hours"] += dt / 3600
+                if soc >= 99.5:
+                    out["full_hours"] += dt / 3600
+    for k in ("out_kwh", "in_kwh"):
+        if out[k] is not None:
+            out[k] = round(out[k], 1)
+    out["low_hours"], out["full_hours"] = round(out["low_hours"], 1), round(out["full_hours"], 1)
+    return out
+
+
+def month_energy(db, start: float, end: float) -> dict:
+    """kWh between start and end: house use, bought from the grid, and what the battery gave the house
+    while the grid was off (energy that otherwise would have meant darkness or a generator)."""
+    rows = _rows(db, start, end, "ts, load, battery, gridw, grid")
+
+    def integ(pick) -> float | None:
+        wh, seen = 0.0, False
+        for k in range(len(rows) - 1):
+            dt = rows[k + 1][0] - rows[k][0]
+            v = pick(rows[k])
+            if v is None or dt > 1800:
+                continue
+            seen = True
+            wh += v * dt / 3600
+        return round(wh / 1000, 1) if seen else None
+
+    return {"house": integ(lambda r: abs(r[1]) if r[1] is not None else None),
+            "grid": integ(lambda r: r[3] if r[3] is not None and r[3] > 0 else (0.0 if r[3] is not None else None)),
+            "battery_off": integ(lambda r: (r[2] if r[2] and r[2] > 0 else 0.0) if r[4] == "off" and r[2] is not None else None)}
