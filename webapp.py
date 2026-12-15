@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import json
 import logging
+import os
 import re
 import shutil
 import time
@@ -19,6 +20,9 @@ from urllib.parse import parse_qsl
 
 log = logging.getLogger("deye-grid-bot.webapp")
 HERE = Path(__file__).parent
+# home camera frames: the Mac mirror sends the latest one per camera up here while someone asks (cloud/hubweb.py)
+CAMS = Path(os.getenv("HUB_CAMS_DIR") or str(HERE / "cloud" / "hub" / "cams"))
+CAM_FRESH = 90            # s: an older frame is not shown
 TUNNEL_RE = re.compile(r"https://(?!api\.)[a-z0-9-]+\.trycloudflare\.com")   # not the API host in error lines
 
 
@@ -171,6 +175,77 @@ class MiniApp:
         resp.enable_compression()
         return resp
 
+    # ---- home cameras (user 2026-12-15: in the Mini App for him and the people he gave access) ----------
+    def _cam_user(self, request) -> dict | None:
+        """Telegram-signed users the bot allows (owners and approved people). Read-only family links: no."""
+        user = self._user(request)
+        if not user or user.get("family"):
+            return None
+        return user
+
+    def _ask_home_for_frames(self) -> None:
+        """wanted.json tells the Mac (through the mirror) to keep sending frames for the next ~45 s."""
+        w = CAMS / "wanted.json"
+        try:
+            if w.exists() and time.time() - w.stat().st_mtime < 10:
+                return
+            tmp = CAMS / ".wanted.app.tmp"
+            tmp.write_text(json.dumps({"at": time.time(), "by": "miniapp"}))
+            os.replace(tmp, w)
+        except OSError as e:
+            log.debug("cams wanted: %s", e)
+
+    async def cams(self, request):
+        from aiohttp import web
+        user = self._cam_user(request)
+        if not user:
+            return web.json_response({"error": "forbidden"}, status=403)
+        if self._limited(int(user.get("id", 0))):
+            return web.json_response({"error": "slow down"}, status=429, headers={"Retry-After": "5"})
+        if not CAMS.is_dir():                       # e.g. the Mac standby: no camera feed here
+            return web.json_response({"enabled": False, "cams": []}, headers={"Cache-Control": "no-store"})
+        self._ask_home_for_frames()
+        try:
+            listed = json.loads((CAMS / "cams.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            listed = []
+        now, out = time.time(), []
+        for c in listed if isinstance(listed, list) else []:
+            try:
+                i = int(c["i"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            try:
+                at = (CAMS / f"{i}.jpg").stat().st_mtime
+            except OSError:
+                at = None
+            out.append({"i": i, "name": str(c.get("name") or f"Камера {i + 1}")[:40],
+                        "at": at if at and now - at < CAM_FRESH else None})
+        return web.json_response({"enabled": True, "cams": out, "owner": int(user.get("id", 0)) in self.bot.state.owners},
+                                 dumps=lambda o: json.dumps(o, ensure_ascii=False), headers={"Cache-Control": "no-store"})
+
+    async def cam(self, request):
+        from aiohttp import web
+        user = self._cam_user(request)
+        if not user:
+            return web.Response(status=403, text="forbidden")
+        if self._limited(int(user.get("id", 0)), per_10s=60):
+            return web.Response(status=429, text="slow down", headers={"Retry-After": "5"})
+        try:
+            i = int(request.match_info["i"])
+        except ValueError:
+            return web.Response(status=404)
+        p = CAMS / f"{i}.jpg"
+        try:
+            st = p.stat()
+            if time.time() - st.st_mtime > CAM_FRESH or not 0 <= i < 32:
+                return web.Response(status=404, text="no fresh frame")
+            body = p.read_bytes()
+        except OSError:
+            return web.Response(status=404, text="no frame")
+        return web.Response(body=body, content_type="image/jpeg",
+                            headers={"Cache-Control": "private, no-store", "X-Frame-At": str(int(st.st_mtime))})
+
     async def action(self, request):
         from aiohttp import web
         user = self._user(request)
@@ -244,6 +319,8 @@ class MiniApp:
         web_app.router.add_get("/healthz", self.healthz)
         web_app.router.add_get("/api/state", self.state)
         web_app.router.add_post("/api/action", self.action)
+        web_app.router.add_get("/api/cams", self.cams)
+        web_app.router.add_get(r"/api/cam/{i:\d+}", self.cam)
         self._runner = web.AppRunner(web_app, access_log=None, keepalive_timeout=30)
         await self._runner.setup()
         await web.TCPSite(self._runner, "127.0.0.1", self.port).start()

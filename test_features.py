@@ -1920,3 +1920,38 @@ def test_widget_shows_outage_odds():
     assert "ймовірність ~16%" in widget.summary(live, None, now)["next_outage"]["text"]
     live["outage_forecast"]["history"] = 2
     assert "ймовірність" not in widget.summary(live, None, now)["next_outage"]["text"]
+
+
+def test_home_cameras_in_the_mini_app_for_people_with_access(server, tmp_path, monkeypatch):
+    import webapp
+    cams = tmp_path / "cams"
+    cams.mkdir()
+    monkeypatch.setattr(webapp, "CAMS", cams)
+    (cams / "cams.json").write_text(json.dumps([{"i": 0, "name": "Кухня"}, {"i": 1, "name": "Сходи"}]))
+    (cams / "0.jpg").write_bytes(b"\xff\xd8jpeg")
+
+    async def go():
+        b = _bot(server, tmp_path)
+        m = webapp.MiniApp(b)
+        users = {"own": {"id": 1}, "guest": {"id": 77}}
+        b.state.approved["77"] = "Гість"
+        who = {"u": "own"}
+        m._user = lambda req: users.get(who["u"])
+        req = Obj(headers={}, match_info={"i": "0"})
+        d = json.loads((await m.cams(req)).body)
+        assert d["enabled"] and d["owner"] and [c["name"] for c in d["cams"]] == ["Кухня", "Сходи"]
+        assert d["cams"][0]["at"] and d["cams"][1]["at"] is None
+        assert json.loads((cams / "wanted.json").read_text())["by"] == "miniapp"     # home is asked for frames
+        r = await m.cam(req)
+        assert r.status == 200 and r.body == b"\xff\xd8jpeg" and "no-store" in r.headers["Cache-Control"]
+        who["u"] = "guest"                                                          # people he gave access
+        assert (await m.cam(req)).status == 200 and not json.loads((await m.cams(req)).body)["owner"]
+        users["fam"] = {"id": -5, "family": True}                                   # read-only family links: no
+        who["u"] = "fam"
+        assert (await m.cams(req)).status == 403 and (await m.cam(req)).status == 403
+        who["u"] = "own"
+        assert (await m.cam(Obj(headers={}, match_info={"i": "1"}))).status == 404  # no fresh frame
+        monkeypatch.setattr(webapp, "CAMS", tmp_path / "none")
+        assert json.loads((await m.cams(req)).body)["enabled"] is False
+        await b.deye.close()
+    asyncio.run(go())

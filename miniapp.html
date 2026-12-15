@@ -102,6 +102,15 @@
   .fc { width: 100%; height: 130px; display: block; margin-top: 8px; }
   #fcNote b { color: var(--ink); }
   body.family .fam-hide { display: none !important; }
+  .cams { display: grid; grid-template-columns: 1fr; gap: 10px; margin-top: 10px; }
+  .cam { position: relative; border-radius: 16px; overflow: hidden; background: var(--card2); aspect-ratio: 16 / 9; cursor: zoom-in; }
+  .cam img { width: 100%; height: 100%; object-fit: cover; display: block; opacity: 0; transition: opacity .35s; }
+  .cam img.ok { opacity: 1; }
+  .cam .tag { position: absolute; left: 10px; bottom: 8px; right: 10px; display: flex; justify-content: space-between;
+    font-size: 13px; font-weight: 600; color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,.8); }
+  .cam .wait { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 14px; }
+  .cam.full { position: fixed; inset: 0; z-index: 50; border-radius: 0; aspect-ratio: auto; background: #000; cursor: zoom-out; }
+  .cam.full img { object-fit: contain; }
   #err { display: none; text-align: center; color: var(--muted); padding: 40px 10px; }
 </style>
 </head>
@@ -146,6 +155,11 @@
       <div id="charge" class="kv"></div>
     </section>
   </div>
+
+  <section class="card fam-hide" id="camCard" style="display:none">
+    <div class="row between"><div class="label" data-t="cams">Камери</div><div id="camNote" class="sub"></div></div>
+    <div id="camGrid" class="cams"></div>
+  </section>
 
   <section class="card" id="fcCard" style="display:none">
     <div class="row between"><div class="label" data-t="fcTitle">Прогноз · 24 год</div><div id="fcMin" class="sub"></div></div>
@@ -224,7 +238,7 @@ const T = {
         confirmRestore: 'Вимкнути автокерування зарядкою і повернути налаштування інвертора, які були до нього?',
         sched: 'Графік · черга', noOut: 'Відключень не заплановано', unknown: 'Графіка ще немає', ago: 'тому', data: 'Дані інвертора', refresh: 'оновлюється кожні 30 с',
         forbidden: 'Немає доступу. Відкрийте застосунок з бота.', notifyTitle: 'Сповіщення в Telegram', toFull: 'До 100%', ifClimbs: 'якщо струм виросте до {a} А:', airAlerts: 'Повітряні тривоги', airSub: 'Тихі сповіщення з причиною загрози в Дніпрі', weather: 'Погода', days: ['Сьогодні', 'Завтра', 'Післязавтра'], risk: 'Мережа може зникнути: краще тримати батарею зарядженою', frost: 'мороз', wind: 'вітер', storm: 'негода', recent: 'Останні відключення', people: 'Доступ', invite: 'Запросити людину',
-        nobody: 'Поки що лише ви', groupsN: 'груп', now: 'триває', removeQ: 'Забрати доступ у', inviteText: 'Запрошення до бота про світло й батарею', fcTitle: 'Прогноз · 24 год', fcMin: 'мінімум', fcEmpty: 'За цим прогнозом батарея сяде о', fcFull: 'Повна о', fcOk: 'Вистачить до кінця всіх відключень за графіком', fcAssumed: 'якщо світла не буде весь час', fcLegend: 'червоне: без світла за графіком', kw: 'кВт', A: 'А', months: ['січня','лютого','березня','квітня','травня','червня','липня','серпня','вересня','жовтня','листопада','грудня'] },
+        nobody: 'Поки що лише ви', groupsN: 'груп', now: 'триває', removeQ: 'Забрати доступ у', inviteText: 'Запрошення до бота про світло й батарею', fcTitle: 'Прогноз · 24 год', cams: 'Камери', camWait: 'вмикаю…', camOff: 'немає кадру', camSec: 'с тому', camShared: 'бачать усі, кому ви дали доступ', fcMin: 'мінімум', fcEmpty: 'За цим прогнозом батарея сяде о', fcFull: 'Повна о', fcOk: 'Вистачить до кінця всіх відключень за графіком', fcAssumed: 'якщо світла не буде весь час', fcLegend: 'червоне: без світла за графіком', kw: 'кВт', A: 'А', months: ['січня','лютого','березня','квітня','травня','червня','липня','серпня','вересня','жовтня','листопада','грудня'] },
   en: { on: 'Power on', off: 'Power off', unk: 'No data', since: 'since', volts: 'volts', battery: 'Battery', house: 'House',
         day: 'Last 24 hours', lv: 'voltage', ls: 'battery', lo: 'outage', charging: 'Grid charging',
         restore: '↩️ Restore my settings', resume: 'Resume automatic control', today: 'Today', tomorrow: 'Tomorrow',
@@ -233,7 +247,7 @@ const T = {
         confirmRestore: 'Turn off automatic charge control and put back the inverter settings you had before?',
         sched: 'Schedule · queue', noOut: 'No outages planned', unknown: 'No schedule yet', ago: 'ago', data: 'Inverter data', refresh: 'refreshes every 30 s',
         forbidden: 'No access. Open the app from the bot.', notifyTitle: 'Telegram notifications', toFull: 'To 100%', ifClimbs: 'if the current climbs to {a} A:', airAlerts: 'Air-raid alerts', airSub: 'Silent alerts with the threat type for Dnipro', weather: 'Weather', days: ['Today', 'Tomorrow', 'Day after'], risk: 'The grid may go down: keep the battery charged', frost: 'frost', wind: 'wind', storm: 'storm', recent: 'Recent outages', people: 'Access', invite: 'Invite someone',
-        nobody: 'Only you so far', groupsN: 'groups', now: 'ongoing', removeQ: 'Remove access for', inviteText: 'Invite to the power and battery bot', fcTitle: 'Forecast · 24 h', fcMin: 'lowest', fcEmpty: 'By this forecast the battery runs out at', fcFull: 'Full at', fcOk: 'Lasts through every planned outage', fcAssumed: 'if the power stays off', fcLegend: 'red: planned outage', kw: 'kW', A: 'A', months: ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'] } };
+        nobody: 'Only you so far', groupsN: 'groups', now: 'ongoing', removeQ: 'Remove access for', inviteText: 'Invite to the power and battery bot', fcTitle: 'Forecast · 24 h', cams: 'Cameras', camWait: 'starting…', camOff: 'no frame', camSec: 's ago', camShared: 'visible to everyone you gave access', fcMin: 'lowest', fcEmpty: 'By this forecast the battery runs out at', fcFull: 'Full at', fcOk: 'Lasts through every planned outage', fcAssumed: 'if the power stays off', fcLegend: 'red: planned outage', kw: 'kW', A: 'A', months: ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'] } };
 let t = T[LANG];
 const $ = id => document.getElementById(id);
 const pad = n => String(n).padStart(2, '0');
@@ -510,10 +524,47 @@ $('airPref').onchange = async e => {
   tg && tg.HapticFeedback && tg.HapticFeedback.selectionChanged && tg.HapticFeedback.selectionChanged();
   await api('/api/action', { action: 'air_pref', on: e.target.checked });
 };
-document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });
+// home cameras: the server asks home for frames while this is open (owners and people with access)
+const camSeen = {};
+async function loadCams() {
+  if (FAMILY || document.hidden) return;
+  let r;
+  try { r = await api('/api/cams'); } catch (e) { return; }
+  const card = $('camCard');
+  if (!r || !r.enabled || !(r.cams || []).length) { card.style.display = 'none'; return; }
+  card.style.display = '';
+  $('camNote').textContent = r.owner ? t.camShared : '';
+  const grid = $('camGrid');
+  for (const c of r.cams) {
+    let tile = document.getElementById('cam' + c.i);
+    if (!tile) {
+      tile = document.createElement('div');
+      tile.className = 'cam'; tile.id = 'cam' + c.i;
+      tile.innerHTML = `<img alt=""><div class="wait">${t.camWait}</div><div class="tag"><span></span><span></span></div>`;
+      tile.onclick = () => { tile.classList.toggle('full'); tg && tg.HapticFeedback && tg.HapticFeedback.impactOccurred('light'); };
+      grid.appendChild(tile);
+    }
+    tile.querySelector('.tag span').textContent = c.name;
+    const age = tile.querySelectorAll('.tag span')[1];
+    const wait = tile.querySelector('.wait');
+    if (!c.at) { if (!camSeen[c.i]) wait.textContent = t.camWait; age.textContent = ''; continue; }
+    age.textContent = Math.max(0, Math.round(Date.now() / 1000 - c.at)) + ' ' + t.camSec;
+    if (camSeen[c.i] && camSeen[c.i].at === c.at) continue;
+    try {
+      const res = await fetch('/api/cam/' + c.i, { headers: { 'X-Init-Data': tg ? tg.initData : '' }, cache: 'no-store' });
+      if (!res.ok) continue;
+      const url = URL.createObjectURL(await res.blob());
+      const img = tile.querySelector('img');
+      img.onload = () => { img.classList.add('ok'); wait.style.display = 'none'; if (camSeen[c.i] && camSeen[c.i].url) URL.revokeObjectURL(camSeen[c.i].url); camSeen[c.i] = { at: c.at, url }; };
+      img.src = url;
+    } catch (e) {}
+  }
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { load(); loadCams(); } });
 applyLang();
 load();
 setInterval(load, 30000);
+if (!FAMILY) { loadCams(); setInterval(loadCams, 4000); }
 </script>
 </body>
 </html>
