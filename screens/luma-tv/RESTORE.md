@@ -68,3 +68,9 @@
 - File: ~/Developer/deye-grid-bot/hub.html (pushed by cloud/mirror.py to the server copy cloud/hub/hub.html); hubcast.py gained /api/tap (touch/FPS probe log).
 - Backups in ~/Developer/deye-grid-bot/backup-hub-20261212/: hub.html.before-six-fixes (original), .before-pages, .before-photo2, .before-fxcomets; hubcast.py.before-tapprobe.
 - Undo: cp backup-hub-20261212/hub.html.before-six-fixes hub.html; cp backup-hub-20261212/hubcast.py.before-tapprobe hubcast.py; launchctl kickstart -k gui/$(id -u)/com.deye-hubcast; python3 cloud/mirror.py push --force
+
+## 2026-12-15 15:06 Kyiv — Luma 2.5.0-local11 (vc36) installed
+- Includes learned-runtime commit ab33757 («у запасі» with the light on) + «Церква» opens the Church UA kiosk app
+  (ua.church.kiosk): OK on the Церква tab, the «Church UA» button (was «Реєстрація гостей») and the Церква card on Home.
+  Falls back to the built-in web kiosk if the app is missing. «Екран залу» and «♪ Пісні» unchanged.
+- Roll back: adb install -r -d rollback/luma-local10-installed-before-20261215.apk, then cmd package compile -m speed -f dev.luma.tv.local

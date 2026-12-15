@@ -259,7 +259,10 @@ public final class MainActivity extends Activity {
             TextView tab = text(titles[i], 14, 0xB3FFFFFF, "sans-serif-medium");
             tab.setPadding(px(17), px(9), px(17), px(9)); tab.setGravity(Gravity.CENTER);
             tab.setFocusable(true); tab.setFocusableInTouchMode(true); tab.setSoundEffectsEnabled(false);
-            tab.setOnClickListener(v -> { sound(); showPage(pages[index], true); });
+            tab.setOnClickListener(v -> { sound(); showPage(pages[index], true);
+                // «Церква»: OK on the tab opens the Church UA kiosk app; Back there returns here, on the Church page
+                // (schedule and «♪ Пісні», reached with ↓ from the tab without opening the app).
+                if (index==1) ChurchPage.openKioskApp(this); });
             // One pill slides between tabs; leaving the bar it settles, translucent, on the current page.
             tab.setOnFocusChangeListener((v, focus) -> { if(focus) moveTabIndicator(true); else tab.post(()->{ if(focusedTab()<0) moveTabIndicator(true); }); });
             tab.setOnKeyListener((v,key,e) -> {

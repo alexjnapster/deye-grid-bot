@@ -1699,17 +1699,21 @@ def test_outage_forecast_confidence_delay_and_unplanned_risk():
 
 def test_learned_profile_prefers_outage_load_and_capacity_fade(tmp_path):
     from zoneinfo import ZoneInfo
+    from datetime import datetime as _dt
+    tz = ZoneInfo("Europe/Kyiv")
     h = History(tmp_path / "h.db")
-    now = time.time()
+    now = _dt(2026, 12, 10, 12, 0, tzinfo=tz).timestamp()        # fixed clock: same result at any time of day
     for k in range(14 * 24 * 4):
         ts = now - k * 900
-        off = (k // 4) % 6 == 0
+        d = _dt.fromtimestamp(ts, tz)
+        off = (d.hour + d.toordinal()) % 6 == 0                     # 4 h off a day, shifting an hour each day
         h.db.execute("INSERT INTO samples (ts, voltage, soc, load, battery, grid) VALUES (?,?,?,?,?,?)",
                      (ts, 0 if off else 220, 80, 400 if off else 1000, 0, "off" if off else "on"))
     h.db.commit()
-    p = smart.LoadProfile(h.db, ZoneInfo("Europe/Kyiv"), now=now)
+    p = smart.LoadProfile(h.db, tz, now=now)
     assert p.off_ratio and p.off_ratio < 0.6
-    assert p.watts(now + 3600, outage=True) < p.watts(now + 3600) * 0.7
+    assert p.watts(now + 3600, outage=True) < p.watts(now + 3600) * 0.7          # 13:00
+    assert p.watts(now + 6 * 3600, outage=True) < 0.7 * 1000                     # 18:00
     pts = [{"at": now - (200 - i * 10) * 86400, "kwh": 16 - i * 0.05} for i in range(20)]
     fade = smart.capacity_fade(pts)
     assert fade is not None and -15 < fade < -5

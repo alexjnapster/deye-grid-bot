@@ -75,7 +75,7 @@ final class ChurchPage extends FrameLayout implements Hub.Listener {
         bar.setVisibility(GONE);next.addView(bar,pos(NEXT_W-56,3,28,162));
         barFill=new View(context);GradientDrawable fd=new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,new int[]{0xFFFF8A8A,0xFFFFD1D1});fd.setCornerRadius(px(2));
         barFill.setBackground(fd);barFill.setPivotX(0);barFill.setVisibility(GONE);next.addView(barFill,pos(NEXT_W-56,3,28,162));
-        checkin=button("Реєстрація гостей","Форма для гостей на весь екран");next.addView(checkin,pos(156,48,28,H-76));
+        checkin=button("Church UA","Застосунок Church UA на весь екран");next.addView(checkin,pos(156,48,28,H-76));
         hall=button("Екран залу","Пісні та слайди служіння на весь екран");next.addView(hall,pos(156,48,28+156+12,H-76));
         songs=button("♪  Пісні","Пісні на весь екран: номер пісні, пісенник, обкладинки");addView(songs,pos(132,40,912-132,86));
         songs.setOnClickListener(v->getContext().startActivity(new Intent(getContext(),PresenterActivity.class)));
@@ -116,7 +116,18 @@ final class ChurchPage extends FrameLayout implements Hub.Listener {
             if(host.motion())v.animate().scaleX(f?1.05f:1).scaleY(f?1.05f:1).setDuration(f?380:240).start();else{v.setScaleX(f?1.05f:1);v.setScaleY(f?1.05f:1);}});
         return b;
     }
-    private void open(boolean hallScreen){getContext().startActivity(new Intent(getContext(),KioskActivity.class).putExtra(KioskActivity.EXTRA_HALL,hallScreen));}
+    /** The Church UA kiosk app (ua.church.kiosk), when installed, is what «Церква» opens; Back in it returns to Luma.
+     *  Without it the built-in web kiosk opens as before. */
+    static final String KIOSK_APP="ua.church.kiosk";
+    static boolean openKioskApp(Context c){
+        try{Intent i=c.getPackageManager().getLeanbackLaunchIntentForPackage(KIOSK_APP);
+            if(i==null)i=c.getPackageManager().getLaunchIntentForPackage(KIOSK_APP);
+            if(i==null)return false;
+            c.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));return true;}catch(RuntimeException e){return false;}
+    }
+    private void open(boolean hallScreen){
+        if(!hallScreen&&openKioskApp(getContext()))return;
+        getContext().startActivity(new Intent(getContext(),KioskActivity.class).putExtra(KioskActivity.EXTRA_HALL,hallScreen));}
     /** During the service the hall screen (songs and slides) is what is useful, so it gets the focus first. */
     View focusTarget(){return live||last5?hall:checkin;}
     private void setGlow(boolean on){

@@ -342,7 +342,7 @@ final class GlanceRow extends FrameLayout implements Hub.Listener {
             dot.color(accent);
         }
         void open(){
-            if("church".equals(tab)){host.start(new Intent(getContext(),KioskActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));return;}
+            if("church".equals(tab)){if(ChurchPage.openKioskApp(getContext()))return;host.start(new Intent(getContext(),KioskActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));return;}
             Intent i=new Intent().setComponent(new ComponentName(DASH_PKG,DASH_PKG+".MainActivity")).putExtra("tab",tab).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             host.start(i);
         }

@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.luma.tv.local" android:versionCode="35" android:versionName="2.5.0-local10">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.luma.tv.local" android:versionCode="36" android:versionName="2.5.0-local11">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -12,7 +12,7 @@
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
     <uses-feature android:name="android.software.leanback" android:required="true" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
-    <queries><package android:name="dev.housecontrol.tv" /><package android:name="com.android.providers.tv" /><package android:name="com.google.android.tvlauncher" /><package android:name="com.google.android.apps.tv.launcherx" /><package android:name="com.google.android.leanbacklauncher" />
+    <queries><package android:name="dev.housecontrol.tv" /><package android:name="ua.church.kiosk" /><package android:name="com.android.providers.tv" /><package android:name="com.google.android.tvlauncher" /><package android:name="com.google.android.apps.tv.launcherx" /><package android:name="com.google.android.leanbacklauncher" />
         <intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.HOME" /></intent>
         <!-- Inputs: the TV's own input services and the Live TV app that switches to them. -->
         <intent><action android:name="android.media.tv.TvInputService" /></intent>
