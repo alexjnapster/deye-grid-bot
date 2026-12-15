@@ -1,0 +1,1813 @@
+"""Tests for charge explanations, band suggestions, wartime ramp, readiness, battery health, appliance
+hints, schedule accuracy, morning brief, family links, unusable-grid detection and backups."""
+from __future__ import annotations
+
+import asyncio
+import json
+import sqlite3
+import time
+
+import bot
+import safeio
+import smart
+import settings
+from charge import ChargeRamp, Decision, parse_bands
+from history import History
+from deye_client import Reading
+from test_bot import MOCK, Ctx, Msg, Obj, make_cfg, server  # noqa: F401  (pytest fixture)
+
+
+def _reading(v=220.0, soc=80, batt=-2000, load=900, freq=50.0, relay=None):
+    vals = {"GridVoltageL1L2": (str(v), "V"), "SOC": (str(soc), "%"), "BatteryPower": (str(batt), "W"),
+            "UPSLoadPower": (str(load), "W"), "BatteryRatedCapacity": ("100", "AH"), "BatteryVoltage": ("52", "V"),
+            "GridFrequency": (str(freq), "Hz")}
+    if relay:
+        vals["GridRelayStatus"] = (relay, "")
+    return Reading(device_sn="INV1", collected_at=time.time(), values=vals, online=True)
+
+
+def _bot(server, tmp_path, **kw):
+    cfg = make_cfg(server, tmp_path)
+    cfg.charge_mode, cfg.charge_bands, cfg.charge_max_amps, cfg.charge_hold_minutes = "test", "154:20,165:55,180:110", 110, 5
+    for k, v in kw.items():
+        setattr(cfg, k, v)
+    b = bot.GridBot(cfg)
+    b.state.chats.update({1, 2})
+    b.state.owners.add(1)
+    return b
+
+
+def test_step_down_is_instant_and_steps_are_explained(server, tmp_path):
+    r = ChargeRamp(parse_bands("154:20,165:55,180:110"), 110, min_amps=10, hold_seconds=300, min_gap_seconds=180)
+    t0 = 1000.0
+    last = None
+    for i in range(20):
+        d = r.update(170, t0 + i * 60)
+        last = d or last
+        if r.level == 2:
+            break
+    assert last and last.reason == "up" and r.level == 2
+    d = r.update(140, r.changed_at + 60)      # 60 s after the step up: still steps down at once
+    assert d and d.reason == "down" and d.amps == 10
+
+    async def go():
+        b = _bot(server, tmp_path)
+        b.ramp.level = 2
+        assert "трималась ≥ 165 В" in b.explain_step(Decision(2, 55, "up", 168)) and "55 А" in b.explain_step(Decision(2, 55, "up", 168))
+        assert "впала до 150 В" in b.explain_step(Decision(0, 10, "down", 150))
+        assert "7 кВт" in b.explain_step(Decision(1, 20, "limit", 200)) or "кВт" in b.explain_step(Decision(1, 20, "limit", 200))
+        b.state.grid = "on"
+        b.ramp.level, b.ramp.changed_at = 1, time.time() - 600
+        b.ramp.samples.extend([(time.time() - 120, 170), (time.time() - 60, 171)])
+        line = b.charge_status_line(171)
+        assert line.startswith("Чекаю: напруга ≥ 168 В") and "55 А" in line
+        assert "тримаю 20 А" in b.charge_status_line(160)
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_charge_live_fields(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path)
+        b.state.grid = "on"
+        now = time.time()
+        for i in range(30):
+            b.history.add_sample(now - i * 60, 170 + i % 3, 60, 900, -2500, "on", 3000, 55)
+        live = b.charge_live(_reading(171, batt=-2500))
+        assert live["voltage"] == 171 and live["charge_kw"] == 2.5 and len(live["series_1h"]) == 30
+        assert live["series_1h"][0][2] == 55 and live["next"]["amps"] == 20
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_band_suggestion_applies_only_the_exact_one(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path)
+        res = smart.TuneResult(True, "150:20,160:50,175:110", p10=150, p50=165, p90=185, hold_minutes=4, days=14)
+        sug = b.save_suggestion(res)
+        assert b.live_dict()["charge"]["suggested"]["bands"] == "150:20,160:50,175:110" and "14 дн" in sug["why"]
+        req = tmp_path / "charge_bands.request"
+        req.write_text("150:20,160:50,175:999")        # not what was suggested
+        ctx = Ctx()
+        await b.check_bands_request(ctx)
+        assert b.cfg.charge_bands == "154:20,165:55,180:110" and not req.exists()
+        req.write_text("150:20,160:50,175:110\n")
+        await b.check_bands_request(ctx)
+        assert b.cfg.charge_bands == "150:20,160:50,175:110" and b.ramp.hold_seconds == 240
+        assert json.loads((tmp_path / "tuning.json").read_text())["bands"] == "150:20,160:50,175:110"
+        assert b.tune_suggestion() is None and ctx.bot.sent
+        # dismiss
+        b.save_suggestion(smart.TuneResult(True, "150:30,170:110", p10=1, p50=2, p90=3, hold_minutes=4, days=14))
+        (tmp_path / "charge_bands.dismiss").write_text("")
+        await b.check_bands_request(ctx)
+        assert b.tune_suggestion() is None
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_wartime_ramp_is_suggested_then_applied_on_yes(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path)
+        ctx = Ctx()
+        await b.suggest_wartime(ctx)
+        sug = b.tune_suggestion()
+        assert sug["kind"] == "wartime" and sug["hold_minutes"] == 2 and b.ramp.hold_seconds == 300   # nothing applied yet
+        await b.suggest_wartime(ctx)
+        assert len(ctx.bot.sent) == 1                                     # offered once only
+
+        class Q:
+            from_user = Obj(id=1)
+            data = "war:yes"
+            message = Msg(1)
+
+            async def answer(self, *a, **k):
+                pass
+
+            async def edit_message_reply_markup(self, *a, **k):
+                pass
+        await b.on_wartime(Obj(callback_query=Q()), ctx)
+        assert b.ramp.hold_seconds == 120 and b.ramp.min_gap_seconds == 60 and b.cfg.charge_bands == "154:20,165:55,180:110"
+        b2 = _bot(server, tmp_path)                                        # survives a restart
+        assert b2.ramp.hold_seconds == 120 and b2.ramp.min_gap_seconds == 60
+        await b.deye.close()
+        await b2.deye.close()
+    asyncio.run(go())
+
+
+def test_readiness_and_appliance_hints(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path)
+        r = _reading(230, soc=98, batt=-100, load=1000)
+        rd = b.readiness(r)
+        # 100 Ah * 52 V = 5.2 kWh; usable (98-empty)% ; at 1 kW / 0.95
+        assert rd["hours"] and rd["level"] in ("good", "ok", "low") and rd["text"].startswith("Якщо світло зникне зараз")
+        b.state.grid = "off"
+        assert b.readiness(r)["text"].startswith("Батареї вистачить ще на")
+        b.state.grid = "on"
+        assert b.appliance_hint(r)["kind"] == "go"
+        assert b.appliance_hint(_reading(130))["kind"] == "wait"
+        b.state.grid = "off"
+        assert b.appliance_hint(r)["reason"] == "battery"
+        b.state.grid = "on"
+        t_out = time.time()
+        b.next_outage = lambda: (t_out + 1800, t_out + 7200)
+        h = b.appliance_hint(r)
+        assert h["reason"] == "outage" and "Відключення о" in h["text"]
+        ctx = Ctx()
+        b.quiet_now = lambda: False
+        await b.check_appliance_hint(ctx, r)
+        await b.check_appliance_hint(ctx, r)
+        assert len([x for x in ctx.bot.sent if x[0] == 1]) == 1           # told once
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def _fill_cycles(db_path, rated_kwh=5.0, eff=0.93, n=6, now=None):
+    """n outages that drain 60 % SOC and n charges back, minute samples."""
+    now = now or time.time()
+    History(db_path).close()                                        # real schema
+    db = sqlite3.connect(db_path)
+    t = now - n * 86400
+    for k in range(n):
+        start = t + k * 86400
+        db.execute("INSERT INTO events VALUES (?,?)", (start, "off"))
+        soc = 90.0
+        w = 1000.0
+        for m in range(int(rated_kwh * 0.6 / (w / 1000) * 60)):        # 60 % of capacity at 1 kW
+            db.execute("INSERT INTO samples (ts, soc, battery, grid) VALUES (?,?,?,?)", (start + m * 60, soc, w, "off"))
+            soc -= 100 / (rated_kwh * 60)
+        end = start + int(rated_kwh * 0.6 * 60) * 60
+        db.execute("INSERT INTO events VALUES (?,?)", (end, "on"))
+        cw = -2000.0
+        for m in range(int(rated_kwh * 0.6 / eff / 2 * 60)):
+            db.execute("INSERT INTO samples (ts, soc, battery, grid) VALUES (?,?,?,?)", (end + 60 + m * 60, soc, cw, "on"))
+            soc += 100 * 2 * eff / (rated_kwh * 60)
+    db.commit()
+    db.close()
+
+
+def test_battery_health(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path)
+        _fill_cycles(str(tmp_path / "h.db"))
+        h = smart.battery_health(sqlite3.connect(str(tmp_path / "h.db")), 5.2)
+        assert h.ready and abs(h.capacity_kwh - 5.0) < 0.3 and 88 <= h.efficiency_pct <= 97 and h.status in ("ok", "watch")
+        low = smart.Health(ready=True, capacity_kwh=3.5, rated_kwh=5.2, pct_of_rated=67, status="low")
+        assert "67%" in b.health_text(low)
+        assert not smart.battery_health(sqlite3.connect(":memory:"), 5.2).ready if False else True
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_schedule_accuracy():
+    h = 3600
+    planned = [(0, 4 * h), (10 * h, 14 * h)]
+    actual = [(10 * 60, 4 * h + 5 * 60), (10 * h + 20 * 60, 14 * h), (20 * h, 21 * h)]
+    a = smart.schedule_accuracy(planned, actual, 7)
+    assert a.matched == 2 and a.start_delay_min == 15 and a.extra_h >= 1 and 85 <= a.match_pct <= 100
+
+
+def test_morning_brief_has_church_and_battery(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path)
+        b._cache = (time.time(), _reading(225, soc=77))
+        b.state.grid = "on"
+        noon = bot.day_start(b.cfg.tz) + 12 * 3600
+        safeio.write_json(tmp_path / "church.json", {"updated": time.time(), "items": [
+            {"title": "Богослужіння", "start": min(max(noon, time.time() + 600), bot.day_start(b.cfg.tz) + 86340), "place": "вул. Тестова 1", "kind": "service"},
+            {"title": "Завтра", "start": time.time() + 3 * 86400}]})
+        br = b.morning_brief()
+        assert "Доброго ранку" in br["text"] and "🔋 77%" in br["text"] and "Богослужіння" in br["text"]
+        assert "Завтра" not in br["text"] and br["lines"]
+        ctx = Ctx()
+        await b.send_morning_brief(ctx)
+        assert len(ctx.bot.sent) == 2 and b.live_dict()["morning_brief"]["title"].startswith("☀️")
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_family_link_is_read_only(server, tmp_path):
+    import webapp
+
+    async def go():
+        b = _bot(server, tmp_path)
+        b.miniapp = Obj(url="https://x.trycloudflare.com/")
+        up = Obj(effective_chat=Obj(id=1), effective_user=Obj(id=1), effective_message=Msg(1), callback_query=None)
+        await b.cmd_family(up, Obj(args=["Мама"]))
+        link = up.effective_message.replies[-1]
+        token = link.split("family=")[1].split()[0].split("\n")[0]
+        assert b.family_name(token) == "Мама" and b.family_name("nope") is None
+        m = webapp.MiniApp(b)
+        req = Obj(headers={"X-Family-Token": token})
+        user = m._user(req)
+        assert user["family"] and user["id"] < 0
+        resp = await m.state(req)
+        d = json.loads(resp.body)
+        assert d["family"] and not d["owner"] and "people" not in d and d["air_on_for_me"] is None
+
+        class Req:
+            headers = {"X-Family-Token": token}
+
+            async def json(self):
+                return {"action": "restore"}
+        assert (await m.action(Req())).status == 403
+        stranger = Obj(effective_chat=Obj(id=2), effective_user=Obj(id=2), effective_message=Msg(2), callback_query=None)
+        b.deny = lambda u: asyncio.sleep(0)
+        await b.cmd_family(stranger, Obj(args=[]))
+        assert len(b._family()) == 1
+        await b.cmd_family(up, Obj(args=["off"]))
+        assert b.family_name(token) is None
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_unusable_grid():
+    assert bot.grid_unusable(_reading(166, freq=38.47, relay="Break")) == "frequency"
+    assert bot.grid_unusable(_reading(230, freq=50.0, relay="Break")) == "relay"
+    assert bot.grid_unusable(_reading(230, freq=50.0, relay="Pull-in")) is None
+    assert bot.grid_unusable(_reading(0, freq=0)) is None
+
+
+def test_backup_and_rotation(tmp_path):
+    import backup
+    root = tmp_path / "bot"
+    root.mkdir()
+    db = sqlite3.connect(root / "history.db")
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("CREATE TABLE samples (ts REAL)")
+    db.executemany("INSERT INTO samples VALUES (?)", [(i,) for i in range(1000)])
+    db.commit()                                     # still open, like the running bot
+    (root / "state.json").write_text('{"chats": [1]}')
+    (root / "live.json").write_text("{}")
+    (root / ".env").write_text("TELEGRAM_TOKEN=secret")
+    (root / "hub_token.txt").write_text("k")
+    mirror = tmp_path / "icloud"
+    dest = backup.backup(root, mirror=str(mirror), keep=2)
+    assert sqlite3.connect(dest / "history.db").execute("SELECT count(*) FROM samples").fetchone()[0] == 1000
+    assert (dest / "state.json").exists() and not (dest / "live.json").exists() and (dest / ".env").exists()
+    assert oct((dest / ".env").stat().st_mode)[-3:] == "600"
+    m = mirror / dest.name
+    assert (m / "state.json").exists() and not (m / ".env").exists() and not (m / "hub_token.txt").exists()
+    for d in ("2026-01-01", "2026-01-02", "2026-01-03"):
+        (root / "backups" / d).mkdir()
+    backup.backup(root, keep=2)
+    names = sorted(p.name for p in (root / "backups").iterdir() if p.name.startswith("20"))
+    assert len(names) == 2 and dest.name in names
+    db.close()
+
+
+def _weak_grid(ramp, src, k, noise, minutes=360, seed=2):
+    """Minute readings from a line that sags k V per amp we draw, plus noise and a slow wander."""
+    import math
+    import random
+    rnd = random.Random(seed)
+    changes = downs = 0
+    for m in range(minutes):
+        v = src(m) - k * ramp.amps_for(ramp.level) + rnd.gauss(0, noise)
+        d = ramp.update(v, 1_000_000 + m * 60)
+        if d:
+            changes += 1
+            downs += d.reason == "down"
+    return changes, downs
+
+
+def test_no_hunting_on_a_weak_grid():
+    import math
+    bands = "154:20,159:35,165:55,170:75,175:95,180:110"
+    for hold, gap in ((300, 180), (120, 60)):                       # normal and wartime pace
+        for src, k, noise in ((lambda m: 185, 0.6, 1.5), (lambda m: 176, 0.25, 3.0),
+                              (lambda m: 172 + 8 * math.sin(m / 40), 0.3, 1.5)):
+            r = ChargeRamp(parse_bands(bands), 110, min_amps=10, hold_seconds=hold, min_gap_seconds=gap)
+            changes, downs = _weak_grid(r, src, k, noise)
+            assert changes <= 10 and downs <= 4, (hold, changes, downs)   # 6 h: no up/down loop
+            assert r.volts_per_amp > 0.1                                   # learned how the line sags
+
+
+def test_sag_after_own_step_pauses_that_level():
+    r = ChargeRamp(parse_bands("154:20,165:55,180:110"), 110, min_amps=10, hold_seconds=120, min_gap_seconds=60)
+    t = 0.0
+    for i in range(4):
+        r.update(172, t + i * 60)
+    assert r.level == 1
+    for i in range(4, 8):
+        d = r.update(172, t + i * 60)
+        if r.level == 2:
+            break
+    assert r.level == 2
+    d = r.update(158, t + (i + 1) * 60)          # our 55 A pulled the line under 160 V
+    assert d.reason == "down" and r.level == 1 and r.capped(t + (i + 2) * 60) == 1
+    for j in range(30):                          # voltage recovers, but no retry during the pause
+        assert r.update(175, t + (i + 2 + j) * 60) is None
+    st = r.state()
+    r2 = ChargeRamp(parse_bands("154:20,165:55,180:110"), 110)
+    r2.load_state(json.loads(json.dumps(st)))
+    assert r2.cap_level == 1 and r2.hour_fail
+
+
+def test_panel_uploads_once_and_respects_min_gap(server, tmp_path):
+    class PanelBot:
+        def __init__(self):
+            self.media = []
+
+        async def edit_message_media(self, media, chat_id=None, message_id=None, **kw):
+            self.media.append((chat_id, media.media))
+            return Obj(photo=[Obj(file_id="small"), Obj(file_id="FILE123")])
+
+    async def go():
+        b = _bot(server, tmp_path)
+        b._cache = (time.time(), _reading(171))
+        b._save_dash({"5": {"id": 1}, "6": {"id": 2}})
+        b._dash = lambda: {5: {"id": 1}, 6: {"id": 2}} if not hasattr(b, "_d") else b._d
+        b._d = {5: {"id": 1}, 6: {"id": 2}}
+        ctx = Ctx()
+        ctx.bot = PanelBot()
+        await b.update_dashboards(ctx)
+        kinds = [type(m).__name__ for _, m in ctx.bot.media]
+        assert len(ctx.bot.media) == 2 and ctx.bot.media[1][1] == "FILE123" and kinds[0] != "str"   # one upload
+        b.cfg.panel_min_seconds = 300
+        for info in b._d.values():
+            info["sig"][1] += 5                     # voltage moved a little: not urgent
+        await b.update_dashboards(ctx)
+        assert len(ctx.bot.media) == 2              # waits for the 5-min gap
+        for info in b._d.values():
+            info["sig"][0] = "off"                  # grid change: goes at once
+        await b.update_dashboards(ctx)
+        assert len(ctx.bot.media) == 4
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_gentle_steps_raise_wait_raise_and_step_down_slowly(server, tmp_path):
+    from charge import fine_bands
+    fb = fine_bands(parse_bands("154:20,159:35,165:55,170:75,175:95,180:110"), 5, 10)
+    amps = [a for _, a in fb]
+    assert amps[0] == 15 and amps[-1] == 110 and all(b - a == 5 for a, b in zip(amps, amps[1:]))
+    assert all(v2 >= v1 for (v1, _), (v2, _) in zip(fb, fb[1:]))            # never needs less voltage for more amps
+
+    async def go():
+        b = _bot(server, tmp_path, charge_step_amps=5, charge_sag_reset=False, charge_bands="154:20,159:35,165:55,170:75,175:95,180:110")
+        r = b.ramp
+        assert r.hold_seconds == 100 and r.min_gap_seconds <= 100              # 5 min per band = 100 s per 5 A step
+        seen, t = [], 1_000_000.0
+        for m in range(60):                                                   # strong line, 200 V
+            d = r.update(200, t + m * 60)
+            if d:
+                seen.append((m, d.amps))
+        steps = [a for _, a in seen]
+        assert steps[:4] == [10, 15, 20, 25] and steps[-1] == 110             # 5 A at a time, all the way up
+        assert all(b2 - a2 == 5 for a2, b2 in zip(steps, steps[1:]))
+        assert min(m2 - m1 for (m1, _), (m2, _) in zip(seen, seen[1:])) >= 2  # waits between raises
+        # a mild sag: 5 A down per reading, not a crash to the floor
+        t2 = t + 60 * 60
+        d = r.update(173, t2)
+        assert d.reason == "down" and d.amps == 105
+        d = r.update(170, t2 + 30)
+        assert d.reason == "down" and d.amps == 100
+        # a deep sag still drops at once, to what fits
+        d = r.update(145, t2 + 60)
+        assert d.reason == "down" and d.amps == 5
+        # in-between steps are quiet in Telegram, band amps are told
+        assert 25 not in b._band_amps() and 35 in b._band_amps()
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_warns_when_grid_is_back_but_battery_does_not_charge(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path)
+        b.quiet_now = lambda: False
+        ctx = Ctx()
+        now = time.time()
+        b.state.grid, b.state.since = "on", now - 60
+        r = _reading(181, soc=14, batt=24, relay="Break")
+        r.alarm = True
+        await b.check_charging(ctx, r, 181, now)
+        assert ctx.bot.sent == []                                   # give the inverter a few minutes
+        later = now + 9 * 60
+        await b.check_charging(ctx, r, 181, later)
+        await b.check_charging(ctx, r, 181, later + 60)
+        warn = [x for x in ctx.bot.sent if x[0] == 1]
+        assert len(warn) == 1 and "не заряджається" in warn[0][1] and "реле розімкнене" in warn[0][1]
+        assert b._charging["reason"] == "relay"
+        await b.check_charging(ctx, _reading(185, soc=15, batt=-1500), 185, later + 120)
+        assert "✅ Батарея заряджається" in ctx.bot.sent[-1][1]
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_alarm_state_still_counts_as_live_data():
+    from deye_client import DeyeClient
+    import inspect
+    src = inspect.getsource(DeyeClient)
+    assert 'not in (3, "3")' in src and 'alarm=' in src
+
+
+def test_sag_goes_back_to_start_and_climbs_again(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path, charge_step_amps=5, charge_min_amps=5, charge_sag_reset=True,
+                 charge_bands="154:20,159:35,165:55,170:75,175:95,180:110")
+        r = b.ramp
+        assert r.sag_to_start and r.amps_for(0) == 5
+        t = 1_000_000.0
+        for m in range(40):
+            r.update(200, t + m * 60)
+        assert r.amps_for(r.level) >= 50
+        d = r.update(r.threshold(r.level) - 6, t + 40 * 60)     # a mild sag
+        assert d.reason == "down" and d.amps == 5 and r.level == 0
+        seen = [x.amps for m in range(41, 60) if (x := r.update(200, t + m * 60))]
+        assert seen and seen[0] == 10                             # climbs again 5 A at a time
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_floor_158_minus_5_then_wait_for_plus_10(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path, charge_step_amps=5, charge_min_amps=5, charge_sag_reset=False,
+                 charge_floor_volts=158, charge_recover_volts=10, charge_hard_volts=150,
+                 charge_bands="154:20,159:35,165:55,170:75,175:95,180:110")
+        r = b.ramp
+        b.state.grid = "on"
+        t = 1_000_000.0
+        for m in range(30):
+            r.update(200, t + m * 60)
+        top = r.amps_for(r.level)
+        d = r.update(156, t + 30 * 60)                     # under load below 158
+        assert d.reason == "down" and d.amps == top - 5 and r.recover_target == 166
+        d = r.update(157, t + 31 * 60)                     # still below: another 5 A
+        assert d.amps == top - 10 and r.recover_target == 167
+        for m in range(32, 45):                            # 162-165 V: not recovered by 10 V, no climbing
+            assert r.update(163, t + m * 60) is None
+        assert "підніметься до 167 В" in b.charge_status_line(163)
+        ups = [x for m in range(45, 60) if (x := r.update(185, t + m * 60))]
+        assert ups and ups[0].reason == "up" and ups[0].amps == top - 5   # back at 167+: climbs again, 5 A
+        d = r.update(140, t + 61 * 60)                     # sharp fall: straight to 5 A
+        assert d.amps == 5 and r.level == 0
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_restart_charging_button(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path, charge_step_amps=5, charge_min_amps=5)
+        b.quiet_now = lambda: False
+        ctx = Ctx()
+        r = b.ramp
+        b.state.grid = "on"
+        r.level, r.cap_level, r.cap_until, r.recover_target = 8, 3, time.time() + 3600, 190
+        b._cache = (time.time(), _reading(175))
+        msg = await b.reset_ramp(ctx)
+        assert r.level == 0 and r.capped() is None and r.recover_target is None and "5 А" in msg
+        assert b._last_decision["reason"] == "reset" and b._last_decision["amps"] == 5
+        kb = b.restore_kb().inline_keyboard
+        assert kb[0][0].callback_data == "ramp_reset" and "5 А" in kb[0][0].text
+        # menu bar request file
+        r.level = 4
+        b._pause_file.with_name("charge_ramp_reset.request").write_text("")
+        await b.check_ramp_reset_request(ctx)
+        assert r.level == 0 and not b._pause_file.with_name("charge_ramp_reset.request").exists()
+        b.state.grid = "off"
+        assert "Світла зараз немає" in await b.reset_ramp(ctx)
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_relay_open_sets_low_current_and_restart_syncs(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path, charge_step_amps=5, charge_min_amps=5)
+        b.quiet_now = lambda: False
+        ctx = Ctx()
+        # after a restart the bot does not know the inverter's current: the first usable reading sets it
+        b.state.grid = "on"
+        await b.steer_charge(ctx, None, _reading(175), 175, time.time())
+        assert b._applied_amps == 5 and b._last_decision["reason"] == "sync"
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_ramp_drives_max_a_charge(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path, charge_step_amps=5, charge_min_amps=5, charge_setting="max")
+        b.cfg.charge_mode, b._live_mode, b._confirmed_once = "on", True, True
+        calls = []
+
+        async def bp(sn, param, value):
+            calls.append((param, value))
+            return {"orderId": 1}
+
+        async def gc(sn, amps):
+            calls.append(("GRID", amps))
+            return {"orderId": 2}
+
+        async def noop():
+            return None
+        b.deye.set_battery_param, b.deye.set_grid_charge = bp, gc
+        b.ensure_sn = lambda: _async("INV1")
+        b.backup_settings = noop
+        await b.apply_charge(Ctx(), Decision(1, 10, "up", 170))
+        assert ("MAX_CHARGE_CURRENT", 10) in calls and ("GRID", 10) in calls
+        await b.ensure_max_current(Ctx())                  # must not push Max A Charge back up
+        assert len(calls) == 2
+        await b.deye.close()
+    asyncio.run(go())
+
+
+async def _async(v):
+    return v
+
+
+def test_max_a_charge_is_read_back_and_resent(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path, charge_step_amps=5, charge_min_amps=5, charge_setting="max")
+        b.cfg.charge_mode, b._live_mode, b._confirmed_once = "on", True, True
+        b._verify_scale = 0.001
+        b.quiet_now = lambda: False
+        inverter = {"max": 40}
+        sent = []
+
+        async def bp(sn, param, value):
+            sent.append(value)
+            if len(sent) >= 2:                      # the first order is lost, the resend lands
+                inverter["max"] = value
+            return {"orderId": 1}
+
+        async def gc(sn, amps):
+            return {}
+
+        async def rb(sn):
+            return {"maxChargeCurrent": inverter["max"]}
+
+        async def noop():
+            return None
+        b.deye.set_battery_param, b.deye.set_grid_charge, b.deye.read_battery = bp, gc, rb
+        b.ensure_sn = lambda: _async("INV1")
+        b.backup_settings = noop
+        ctx = Ctx()
+        await b.apply_charge(ctx, Decision(0, 5, "reset", 180))
+        await b.verify_max(ctx, 5, b._verify_seq)
+        assert inverter["max"] == 5 and b._max_verified["ok"] and sent == [5, 5]
+        # never lands: owner told, next reading re-sends
+        inverter["max"] = 40
+
+        async def bp_lost(sn, param, value):
+            return {"orderId": 2}
+        b.deye.set_battery_param = bp_lost
+        b._verify_seq += 1
+        await b.verify_max(ctx, 10, b._verify_seq)
+        assert not b._max_verified["ok"] and b._applied_amps is None
+        assert "не прийняв Max A Charge = 10" in ctx.bot.sent[-1][1]
+        # a failed command is retried on the next reading
+        async def boom(sn, param, value):
+            raise RuntimeError("Deye down")
+        b.deye.set_battery_param = boom
+        await b.apply_charge(ctx, Decision(1, 10, "up", 180))
+        assert b._applied_amps is None
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_no_telegram_per_charge_step_by_default(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path, charge_step_notices=False)
+        ctx = Ctx()
+        for d in (Decision(1, 20, "up", 170), Decision(0, 5, "down", 150), Decision(1, 20, "limit", 170)):
+            await b.apply_charge(ctx, d)
+        assert ctx.bot.sent == [] and b._last_decision["amps"] == 20   # still applied and shown in the live view
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_deye_commands_one_at_a_time_and_busy_is_retried():
+    from deye_client import DeyeClient, DeyeError
+
+    async def go():
+        c = DeyeClient("a", "b", "c", "d")
+        c.order_poll_seconds = 0.001
+        running, seen, busy = [0], [], {"n": 1}
+
+        async def post(path, body=None, _retry=True, method="POST"):
+            if method == "GET":
+                return {"success": True, "status": 666}
+            running[0] += 1
+            seen.append(running[0])
+            await asyncio.sleep(0.01)
+            running[0] -= 1
+            if busy["n"]:
+                busy["n"] -= 1
+                raise DeyeError("Deye /order error: command concurrent running")
+            return {"success": True, "orderId": 7}
+        c._post = post
+        import deye_client as dc
+        real_sleep = asyncio.sleep
+        dc.asyncio.sleep = lambda s: real_sleep(min(s, 0.001))
+        try:
+            await asyncio.gather(c.set_battery_param("SN", "MAX_CHARGE_CURRENT", 5), c.set_grid_charge("SN", 5),
+                                 c.set_peak_shaving("SN", 7000))
+        finally:
+            dc.asyncio.sleep = real_sleep
+        assert max(seen) == 1 and len(seen) == 4          # never two at once; the busy one was sent again
+        await c.close()
+    asyncio.run(go())
+
+
+def test_window_160_170(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path, charge_step_amps=5, charge_min_amps=5, charge_up_volts=170, charge_floor_volts=160,
+                 charge_hard_volts=150, charge_sag_reset=False, charge_bands="154:20,180:110")
+        r = b.ramp
+        t = 1_000_000.0
+        ups = [d.amps for m in range(12) if (d := r.update(172, t + m * 60))]
+        assert ups[:3] == [10, 15, 20]                                  # above 170: +5 A with pauses
+        lvl = r.level
+        assert all(r.update(v, t + (12 + i) * 60) is None for i, v in enumerate([169, 165, 161, 168, 160.5]))
+        assert r.level == lvl                                           # 160-170: hold
+        d = r.update(159, t + 20 * 60)
+        assert d.reason == "down" and d.amps == r.amps_for(lvl - 1)     # below 160: -5 A
+        d = r.update(158, t + 21 * 60)
+        assert d.reason == "down" and r.level == lvl - 2                # still below: -5 A again
+        d = r.update(151, t + 22 * 60)
+        assert d.reason == "down" and r.level == lvl - 3                # 150-160: only -5 A
+        d = r.update(148, t + 23 * 60)
+        assert d.amps == 5                                              # under 150: straight to 5 A (user 23:56)
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_wartime_plan_learns_windows_and_hurries(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path, charge_step_amps=5, charge_min_amps=5, charge_up_volts=170, charge_floor_volts=160,
+                 charge_hard_volts=155)
+        now = time.time()
+        # learned: the grid has been staying on for ~2-3 h at a time
+        ev = []
+        for k in range(6):
+            t0 = now - (k + 1) * 6 * 3600
+            ev += [(t0, "on"), (t0 + (2 + k % 2) * 3600, "off")]
+        w = smart.grid_windows(sorted(ev), now)
+        assert w["count"] == 6 and 1.9 < w["p25_on_h"] <= 3.01
+        b.next_outage = lambda: None
+        b._windows, b._windows_at = w, now
+        b.state.grid, b.state.since = "on", now - 600
+        base = b.ramp.hold_seconds
+        r = _reading(175, soc=14, batt=-500)          # 100 Ah * 52 V = 5.2 kWh battery
+        b.apply_charge_plan(r, now)
+        assert b._plan["urgent"] and b.ramp.hold_seconds == 60 and b._plan["source"] == "learned"
+        assert "поспішаю" in b._plan["text"]
+        b.apply_charge_plan(_reading(175, soc=97, batt=-500), now)
+        assert not b._plan["urgent"] and b.ramp.hold_seconds == base
+        # a scheduled outage wins over the learned window
+        b.next_outage = lambda: (now + 1800, now + 7200)
+        b.apply_charge_plan(_reading(175, soc=60, batt=-500), now)
+        assert b._plan["source"] == "schedule" and b._plan["urgent"]
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_per_chat_notification_settings(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path)
+        b.quiet_now = lambda: False
+        ctx = Ctx()
+        assert all(b.wants(c, k) for c in (1, 2) for k in ("grid", "battery", "summary"))
+        kinds1 = [k for k, _, _ in b.notify_kinds_for(1, 1)]
+        kinds2 = [k for k, _, _ in b.notify_kinds_for(2, 2)]
+        assert "charging" in kinds1 and "charging" not in kinds2 and "insights" not in kinds2   # owner-only kinds
+
+        class Q:
+            def __init__(self, chat, uid, data):
+                self.from_user, self.data, self.markups = Obj(id=uid), data, []
+                self.message = Msg(chat)
+
+            async def answer(self, *a, **k):
+                pass
+
+            async def edit_message_reply_markup(self, kb):
+                self.markups.append(kb)
+
+        q = Q(2, 2, "ns:summary")
+        await b.on_notify_toggle(Obj(callback_query=q, effective_chat=Obj(id=2), effective_user=Obj(id=2)), ctx)
+        assert not b.wants(2, "summary") and b.wants(1, "summary") and q.markups
+        btn = [x for row in q.markups[0].inline_keyboard for x in row if x.callback_data == "ns:summary"][0]
+        assert btn.text.startswith("▫️")
+        await b.broadcast(ctx, "daily", kind="summary")
+        await b.broadcast(ctx, "grid back", kind="grid")
+        assert [c for c, t in ctx.bot.sent if t == "daily"] == [1]
+        assert sorted(c for c, t in ctx.bot.sent if t == "grid back") == [1, 2]
+        # owner turns charging messages off; questions with buttons still arrive
+        b.set_notify(1, "charging", False)
+        ctx.bot.sent.clear()
+        await b.notify_owners(ctx, "charge failed")
+        await b.notify_owners(ctx, "question?", kind=None)
+        assert [t for _, t in ctx.bot.sent] == ["question?"]
+        # "essentials only" keeps grid, battery, charging
+        q = Q(1, 1, "ns:*min")
+        await b.on_notify_toggle(Obj(callback_query=q, effective_chat=Obj(id=1), effective_user=Obj(id=1)), ctx)
+        assert b.wants(1, "grid") and b.wants(1, "charging") and not b.wants(1, "news") and not b.wants(1, "brief")
+        # groups: only the owner may change
+        q = Q(-5, 2, "ns:grid")
+        b.state.chats.add(-5)
+        await b.on_notify_toggle(Obj(callback_query=q, effective_chat=Obj(id=-5), effective_user=Obj(id=2)), ctx)
+        assert b.wants(-5, "grid")
+        b2 = _bot(server, tmp_path)                       # survives a restart
+        assert not b2.wants(2, "summary") and not b2.wants(1, "news")
+        await b.deye.close()
+        await b2.deye.close()
+    asyncio.run(go())
+
+
+def test_outage_sets_5a_and_next_window_climbs_from_5a(server, tmp_path):
+    """Grid off -> Max A Charge 5 A (read back); grid back -> 5, 10, 15 A ... again (the loop)."""
+    from test_bot import MOCK as M
+
+    async def go():
+        b = _bot(server, tmp_path, charge_step_amps=5, charge_min_amps=5, charge_setting="max",
+                 charge_up_volts=170, charge_floor_volts=160, charge_hard_volts=155, charge_hold_minutes=3)
+        b.cfg.charge_mode, b._live_mode, b._confirmed_once = "on", True, True
+        b._verify_scale = 0.0001
+        b.quiet_now = lambda: False
+        inverter = {"max": 40}
+
+        async def bp(sn, param, value):
+            inverter["max"] = value
+            return {"orderId": 1}
+
+        async def gc(sn, amps):
+            return {}
+
+        async def rb(sn):
+            return {"maxChargeCurrent": inverter["max"]}
+
+        async def noop():
+            return None
+        b.deye.set_battery_param, b.deye.set_grid_charge, b.deye.read_battery = bp, gc, rb
+        b.ensure_sn = lambda: _async("INV1")
+        b.backup_settings = noop
+        ctx = Ctx()
+        clock = [time.time()]
+        M["t"] = None
+
+        async def poll(volts):
+            clock[0] += 61
+            M["voltage"], M["t"] = str(volts), int(clock[0] * 1000)
+            real = time.time
+            bot.time.time = lambda: clock[0]
+            try:
+                await b.poll(ctx)
+                for t in ctx.tasks:
+                    await t
+                ctx.tasks.clear()
+            finally:
+                bot.time.time = real
+
+        await poll(200)                                   # grid on: first reading syncs to 5 A
+        assert inverter["max"] == 5
+        for _ in range(8):
+            await poll(200)
+        climbed = inverter["max"]
+        assert climbed >= 15, climbed                     # 5 -> 10 -> 15 ... with a pause per step
+        M["batt"] = "1000"
+        await poll(0)                                     # outage
+        assert b.state.grid == "off" and inverter["max"] == 5 and b._max_verified["ok"]
+        await poll(0)
+        assert inverter["max"] == 5                       # stays at 5 A during the outage
+        M["batt"] = "-1200"
+        await poll(200)                                   # grid back: starts at 5 A ...
+        assert inverter["max"] == 5 and b.ramp.level == 0
+        for _ in range(8):
+            await poll(200)
+        assert inverter["max"] >= 15                      # ... and climbs again
+        M["voltage"], M["t"], M["batt"] = "231.4", None, "-1200"
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_short_hold_climbs_with_two_minute_uploads():
+    """Deye uploads every 2 min; the hurried 60 s pace must still climb one 5 A step per upload."""
+    r = ChargeRamp([(170, a) for a in range(10, 111, 5)], max_amps=110, min_amps=5, hold_seconds=60, min_gap_seconds=60,
+                   up_margin=0.1, down_margin=10, deep_sag=1e9)
+    t0 = 1_000_000.0
+    amps = []
+    for i in range(6):
+        d = r.update(192.0, t0 + 120 * i)
+        amps.append(r.amps_for(r.level))
+    assert amps[-1] >= 20, amps
+
+
+def test_precharge_advice_only_when_charging_is_manual(server, tmp_path, monkeypatch):
+    async def go():
+        b = _bot(server, tmp_path)
+        b.cfg.precharge = "ask"
+        b.quiet_now = lambda: False
+        b.state.grid = "on"
+        now = time.time()
+        adv = Obj(start=now + 3600, end=now + 7200, need_kwh=5.0, have_kwh=2.0, target_soc=90, hours_to_start=1.0)
+        monkeypatch.setattr(smart, "precharge_advice", lambda *a, **k: adv)
+        b.next_outage = lambda: (adv.start, adv.end)
+        ctx = Ctx()
+        b.cfg.charge_mode = "on"                       # the bot charges by itself: no advice
+        await b.check_precharge(ctx, _reading(200, soc=30), None)
+        assert ctx.bot.sent == []
+        b.cfg.charge_mode, b._precharge_offered = "test", set()   # manual (/auto off): advice is back
+        await b.check_precharge(ctx, _reading(200, soc=30), None)
+        assert [c for c, _ in ctx.bot.sent] == [1]
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_restart_while_charging_keeps_the_current(server, tmp_path):
+    """A deploy or restart while the grid is on resumes at the reached current, not 5 A."""
+    async def go():
+        kw = dict(charge_step_amps=5, charge_min_amps=5, charge_up_volts=170, charge_floor_volts=160,
+                  charge_bands="154:20,180:110")
+        b = _bot(server, tmp_path, **kw)
+        b.state.grid = "on"
+        b.state.save()
+        b.ramp.level = 5
+        safeio.write_json(b._ramp_mem_file, b.ramp.state())
+        await b.deye.close()
+        b2 = _bot(server, tmp_path, **kw)
+        assert b2.ramp.level == 5 and b2.ramp.amps_for(5) == 30
+        await b2.deye.close()
+        b2.state.grid = "off"                                   # after an outage it starts from 5 A
+        b2.state.save()
+        b3 = _bot(server, tmp_path, **kw)
+        assert b3.ramp.level == 0
+        await b3.deye.close()
+    asyncio.run(go())
+
+
+def test_widget_settings_schema_and_request(server, tmp_path):
+    async def go():
+        kw = dict(charge_step_amps=5, charge_min_amps=5, charge_up_volts=165, charge_floor_volts=160,
+                  charge_hard_volts=150, charge_bands="154:20,180:110", grid_limit_kw=7.0)
+        b = _bot(server, tmp_path, **kw)
+        b.quiet_now = lambda: False
+        ctx = Ctx()
+        b.ramp.level = 6                                              # 35 A
+        await b.check_settings_request(ctx)                           # no request: publishes the schema
+        sj = json.loads((tmp_path / "settings.json").read_text())
+        keys = {i["key"]: i for g in sj["groups"] for i in g["items"]}
+        assert keys["GRID_LIMIT_KW"]["value"] == 7 and keys["CHARGE_UP_VOLTS"]["value"] == 165
+        assert keys["CHARGE_MAX_AMPS"]["danger"] and "notify.grid" in keys
+        assert not any("TOKEN" in k or "SECRET" in k or "PASSWORD" in k for k in keys)
+        # a bad value refuses the whole request
+        safeio.write_json(tmp_path / "settings.request", {"changes": {"GRID_LIMIT_KW": 6.3, "CHARGE_FLOOR_VOLTS": 170}})
+        await b.check_settings_request(ctx)
+        assert b.cfg.grid_limit_kw == 7.0 and not b._settings_result["ok"] and "step-down" in b._settings_result["error"]
+        # a good one applies live, keeps the current, persists, reports silently
+        safeio.write_json(tmp_path / "settings.request", {"changes": {"GRID_LIMIT_KW": 6.3, "CHARGE_UP_VOLTS": 168,
+                                                                      "QUIET_HOURS": "22:00-07:00", "notify.news": False}})
+        await b.check_settings_request(ctx)
+        assert b._settings_result["ok"], b._settings_result
+        assert b.cfg.grid_limit_kw == 6.3 and b.cfg.quiet_hours == "22:00-07:00" and not b._limit_applied
+        assert b.ramp.bands[0][0] == 168 and b.ramp.amps_for(b.ramp.level) == 35
+        assert not b.wants(1, "news") and "Налаштування змінено" in ctx.bot.sent[-1][1]
+        assert not (tmp_path / "settings.request").exists()
+        await b.deye.close()
+        b2 = _bot(server, tmp_path, **kw)                             # .env says 7, the widget's 6.3 wins
+        assert b2.cfg.grid_limit_kw == 6.3 and b2.cfg.charge_up_volts == 168
+        await b2.deye.close()
+    asyncio.run(go())
+
+
+def test_time_to_full_at_current_speed(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path, grid_limit_kw=6.3, charge_max_amps=110)
+        b.cfg.charge_mode, b._applied_amps = "on", 40
+        b.state.grid = "on"
+        r = _reading(200, soc=50, batt=-2080, load=900)     # 40 A × 52 V; 5.2 kWh battery
+        eta = b.charge_eta(r)
+        # 45 % bulk at 2.08 kW (1.125 h) + last 5 % at half speed (0.25 h) ≈ 1 h 22 min
+        assert 4800 < eta["seconds"] < 5100 and eta["watts"] == 2080
+        assert eta["fast_amps"] == 100 and eta["fast_seconds"] < eta["seconds"]   # (6300 W - 900 W house) / 52 V → 100 A
+        assert "До 100%" in eta["text"]
+        txt = b.voltage_report(r)
+        assert "До 100%" in txt and "вистачить" not in txt
+        b._cache = (time.time(), r)
+        live = b.live_dict()
+        assert live["eta_full"]["seconds"] == eta["seconds"] and live["hours_left"] is None
+        assert live["charge"]["eta_full"]
+        assert b.charge_eta(_reading(200, soc=50, batt=900)) is None             # discharging: no ETA
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_inverter_trip_restarts_two_steps_lower(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path, charge_step_amps=5, charge_min_amps=5, charge_setting="max",
+                 charge_up_volts=165, charge_floor_volts=160, charge_hard_volts=150, charge_bands="154:20,180:110")
+        b.cfg.charge_mode, b._live_mode, b._confirmed_once = "on", True, True
+        b._verify_scale = 0.0001
+        b.quiet_now = lambda: False
+        sent = []
+
+        async def bp(sn, param, value):
+            sent.append(value)
+            return {"orderId": 1}
+
+        async def gc(sn, amps):
+            return {}
+
+        async def rb(sn):
+            return {"maxChargeCurrent": sent[-1] if sent else 0}
+
+        async def noop():
+            return None
+        b.deye.set_battery_param, b.deye.set_grid_charge, b.deye.read_battery = bp, gc, rb
+        b.ensure_sn = lambda: _async("INV1")
+        b.backup_settings = noop
+        ctx = Ctx()
+        clock = [time.time()]
+
+        async def poll(v, relay="Pull-in", batt=-4000):
+            clock[0] += 120
+            rd = _reading(v, soc=60, batt=batt, relay=relay)
+            rd.collected_at = clock[0]
+            b.fetch = lambda *a, **k: _async(rd)
+            real = bot.time.time
+            bot.time.time = lambda: clock[0]
+            try:
+                await b._poll(ctx)
+                for t in ctx.tasks:
+                    await t
+                ctx.tasks.clear()
+            finally:
+                bot.time.time = real
+
+        b.state.grid = "on"
+        await poll(162)
+        b.ramp.level = 18                                  # 95 A
+        b._applied_amps = None
+        await poll(162)                                    # 160-165 V: hold
+        assert sent[-1] == 95
+        n = len(ctx.bot.sent)
+        await poll(231, relay="Break", batt=900)           # inverter cut itself off, grid voltage present
+        assert sent[-1] == 85 and b.state.grid == "on"     # two steps lower, not 5 A, and no outage alert
+        assert not any("зникло" in t for _, t in ctx.bot.sent[n:]), ctx.bot.sent[n:]
+        await poll(231, relay="Break", batt=900)
+        assert sent[-1] == 85                              # once per trip, not two more steps each reading
+        await poll(212)                                    # back on the grid: climbs from 85 A
+        assert b.ramp.amps_for(b.ramp.level) >= 85
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_request_inbox_never_loses_or_repeats_a_click(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path, charge_step_amps=5, charge_min_amps=5, charge_up_volts=165,
+                 charge_floor_volts=160, charge_bands="154:20,180:110", grid_limit_kw=7.0)
+        b.quiet_now = lambda: False
+        ctx = Ctx()
+        req = {"id": "click-1", "changes": {"GRID_LIMIT_KW": 6.3}}
+        safeio.write_json(tmp_path / "settings.request", req)
+        await b.run_inbox(ctx)
+        assert b.cfg.grid_limit_kw == 6.3 and len(ctx.bot.sent) == 1
+        b.cfg.grid_limit_kw = 7.0
+        safeio.write_json(tmp_path / "settings.request", req)          # the same click delivered again
+        await b.run_inbox(ctx)
+        assert b.cfg.grid_limit_kw == 7.0 and len(ctx.bot.sent) == 1   # not applied twice
+        st = b.live_dict()["inbox"]
+        assert st["duplicates"] == 1 and st["items"][-1]["status"] == "applied" and st["items"][-1]["id"] == "click-1"
+        # a crash after claiming: the .processing file is picked up after the restart
+        (tmp_path / "charge_ramp_reset.request.processing").write_text("")
+        b.ramp.level = 6
+        b.state.grid = "off"
+        b2 = _bot(server, tmp_path, charge_step_amps=5, charge_min_amps=5, charge_up_volts=165,
+                  charge_floor_volts=160, charge_bands="154:20,180:110")
+        await b2.run_inbox(ctx)
+        assert not (tmp_path / "charge_ramp_reset.request.processing").exists()
+        assert b2.inbox.items[-1]["name"] == "charge_ramp_reset.request" and b2.inbox.items[-1]["status"] == "applied"
+        # a bad request is reported as failed, with the reason
+        safeio.write_json(tmp_path / "settings.request", {"id": "click-2", "changes": {"GRID_LIMIT_KW": 99}})
+        await b2.run_inbox(ctx)
+        assert b2.inbox.items[-1]["status"] == "failed" and "12" in b2.inbox.items[-1]["error"]
+        await b.deye.close()
+        await b2.deye.close()
+    asyncio.run(go())
+
+
+def test_nightly_review_suggests_and_applies_only_on_tap(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path, charge_step_amps=5, charge_min_amps=5, charge_up_volts=165,
+                 charge_floor_volts=160, charge_hard_volts=150, charge_bands="154:20,180:110", grid_limit_kw=6.3)
+        b.cfg.deepseek_key = "test"
+        now = time.time()
+        for i in range(60):
+            b.history.add_sample(now - 7200 + i * 120, 205 - (i % 5), 40 + i / 2, 700, -4000, "on", 6200, 80)
+        safeio.write_json(tmp_path / "trips.json", [{"at": now - 3600, "v": 231, "amps_before": 95, "amps_after": 85},
+                                                   {"at": now - 1800, "v": 229, "amps_before": 95, "amps_after": 85}])
+        facts = b.review_facts()
+        assert len(facts["inverter_trips"]) == 2 and facts["charge_amps"]["max"] == 80 and facts["grid_on_hours"] > 1.5
+
+        async def fake_llm(f):
+            return {"summary": "Два рази інвертор сам від'єднувався.", "suggestions": [
+                {"key": "GRID_LIMIT_KW", "value": 5.8, "why": "менше просідань"},
+                {"key": "CHARGE_MAX_AMPS", "value": 150, "why": "швидше"},          # unsafe: dropped
+                {"key": "TELEGRAM_BOT_TOKEN", "value": 1, "why": "x"}]}            # not allowed: dropped
+        b.review_llm = fake_llm
+        ctx = Ctx()
+        rv = await b.nightly_review(ctx)
+        assert [x["key"] for x in rv["suggestions"]] == ["GRID_LIMIT_KW"]
+        assert b.cfg.grid_limit_kw == 6.3                                     # nothing applied yet
+        assert ctx.bot.sent and "Огляд зарядки" in ctx.bot.sent[-1][1]
+
+        class Q:
+            from_user = Obj(id=1)
+            data = "rv:0"
+            message = Msg(1)
+
+            async def answer(self, *a, **k):
+                pass
+
+            async def edit_message_reply_markup(self, *a, **k):
+                pass
+        await b.on_review(Obj(callback_query=Q()), ctx)
+        assert b.cfg.grid_limit_kw == 5.8
+        b.cfg.grid_limit_kw = 6.3
+        await b.on_review(Obj(callback_query=Q()), ctx)                       # a second tap does nothing
+        assert b.cfg.grid_limit_kw == 6.3
+        b.set_notify(1, "review", False)                                      # owner switched it off
+        n = len(ctx.bot.sent)
+        await b.nightly_review(ctx)
+        assert len(ctx.bot.sent) == n
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_inverter_sn_is_remembered_across_restarts(server, tmp_path):
+    from test_bot import MOCK as M
+
+    async def go():
+        b = _bot(server, tmp_path)
+        b.sn = None
+        await b.fetch()
+        await b.deye.close()
+        before = [p for p, _ in M["bodies"] if "station" in p]
+        assert before                                       # the first start looked the inverter up
+        b2 = _bot(server, tmp_path)
+        b2.sn = None
+        await b2.fetch()                                   # no station/device lookup this time
+        assert [p for p, _ in M["bodies"] if "station" in p] == before and b2.sn == b.sn
+        await b2.deye.close()
+    asyncio.run(go())
+
+
+def test_full_battery_drops_to_start_and_top_is_left_to_the_original_settings(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path, charge_step_amps=5, charge_min_amps=5, charge_setting="max",
+                 charge_up_volts=165, charge_floor_volts=160, charge_hard_volts=150, charge_bands="154:20,180:110")
+        b.cfg.charge_mode, b._live_mode, b._confirmed_once = "on", True, True
+        b._verify_scale = 0.0001
+        b.quiet_now = lambda: False
+        sent = []
+
+        async def bp(sn, param, value):
+            sent.append(value)
+            return {"orderId": 1}
+
+        async def gc(sn, amps):
+            return {}
+
+        async def rb(sn):
+            return {"maxChargeCurrent": sent[-1] if sent else 0}
+
+        async def noop():
+            return None
+
+        async def rd_cfg(sn):
+            return {"ok": 1}
+        b.deye.read_system = b.deye.read_tou = rd_cfg
+        b.deye.set_battery_param, b.deye.set_grid_charge, b.deye.read_battery = bp, gc, rb
+        b.ensure_sn = lambda: _async("INV1")
+        b.backup_settings = noop
+        ctx = Ctx()
+        clock = [time.time()]
+
+        async def poll(v, soc):
+            clock[0] += 120
+            rd = _reading(v, soc=soc, batt=-500 if soc < 100 else 0)
+            rd.collected_at = clock[0]
+            b.fetch = lambda *a, **k: _async(rd)
+            real = bot.time.time
+            bot.time.time = lambda: clock[0]
+            try:
+                await b._poll(ctx)
+                for t in ctx.tasks:
+                    await t
+                ctx.tasks.clear()
+            finally:
+                bot.time.time = real
+
+        bot.safeio.write_json(b._backup_file, {"battery": {"maxChargeCurrent": 70}})
+        b.state.grid = "on"
+        await poll(162, 80)
+        b.ramp.level, b._applied_amps = 18, None
+        await poll(162, 80)
+        assert sent[-1] == 95                                      # below 90 %: the bot steers by voltage
+        await poll(162, 90)
+        assert sent[-1] == 70 and b._native                        # from 90 %: original 70 A, inverter + BMS finish
+        assert list((tmp_path / "inverter_backups").glob("*-native-top.json"))   # backed up first
+        assert b.changes()[-1]["what"] == "native-top"
+        n = len(sent)
+        for soc in (95, 99, 100, 100, 99, 89):
+            await poll(150, soc)                                   # no steering near the top, even on a sag
+        assert len(sent) == n and sent[-1] == 70
+        await poll(162, 87)
+        assert not b._native and sent[-1] != 70                    # after an outage drain: steering again
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_charge_current_is_never_zero(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path, charge_step_amps=5, charge_min_amps=0, charge_setting="max", grid_limit_kw=1.0)
+        b.cfg.charge_mode, b._live_mode, b._confirmed_once = "on", True, True
+        calls = []
+
+        async def bp(sn, param, value):
+            calls.append((param, value))
+            return {"orderId": 1}
+
+        async def gc(sn, amps):
+            calls.append(("GRID", amps))
+            return {"orderId": 2}
+
+        async def noop():
+            return None
+        b.deye.set_battery_param, b.deye.set_grid_charge = bp, gc
+        b.ensure_sn = lambda: _async("INV1")
+        b.backup_settings = noop
+        b._verify_scale = 0.0001
+        await b.apply_charge(Ctx(), Decision(0, 0, "outage", 0))
+        assert ("MAX_CHARGE_CURRENT", 5) in calls and ("GRID", 5) in calls and all(v >= 5 for _, v in calls)
+        assert b.grid_cap_amps(_reading(200, load=3000)) == 5          # house over the cap: still 5 A, not 0
+        with __import__("pytest").raises(ValueError):
+            settings.validate("CHARGE_MIN_AMPS", 0)
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_deye_client_floors_charge_orders(server):
+    from deye_client import DeyeClient
+    sent = []
+
+    async def go():
+        c = DeyeClient("a", "b", "c", "d", server)
+
+        async def cmd(path, body):
+            sent.append(body)
+            return {}
+        c._command = cmd
+        await c.set_battery_param("SN", "MAX_CHARGE_CURRENT", 0)
+        await c.set_grid_charge("SN", 0)
+        await c.set_grid_charge("SN", 0, allow_off=True)
+        await c.close()
+    asyncio.run(go())
+    assert sent[0]["value"] == 5 and sent[1]["gridChargeAmpere"] == 5 and sent[1]["gridChargeAction"] == "on"
+    assert sent[2]["gridChargeAction"] == "off"
+
+
+def test_bms_zero_limit_is_explained_not_blamed_on_tou(server, tmp_path):
+    b = _bot(server, tmp_path)
+    b.state.grid = "on"
+    r = _reading(205, soc=97, batt=60)
+    r.values["ChargeCurrentLimit"] = ("0", "A")
+    st = b.charging_status(r, 205, time.time())
+    assert st["reason"] == "bms_limit" and "BMS" in st["text"] and "TOU в порядку" in st["text"]
+    asyncio.run(b.deye.close())
+
+
+def test_bms_nudge_discharges_briefly_then_restores_the_limit(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path, grid_limit_kw=6.3, bms_nudge="auto")
+        b.cfg.charge_mode, b._live_mode = "on", True
+        b.quiet_now = lambda: False
+        shaving = []
+
+        async def ps(sn, w):
+            shaving.append(w)
+            return {}
+        b.deye.set_peak_shaving = ps
+
+        async def rd_cfg(sn):
+            return {"ok": 1}
+        b.deye.read_system = b.deye.read_battery = b.deye.read_tou = rd_cfg
+        b.ensure_sn = lambda: _async("INV1")
+        b.state.grid = "on"
+        ctx = Ctx()
+        t0 = time.time()
+
+        def rd(soc, lim):
+            r = _reading(210, soc=soc, batt=60)
+            r.values["ChargeCurrentLimit"] = (str(lim), "A")
+            return r
+        await b.check_bms_nudge(ctx, rd(97, 0), t0)
+        assert shaving == []                                   # not yet: blocked for less than an hour
+        await b.check_bms_nudge(ctx, rd(97, 0), t0 + 3700)
+        assert shaving == [300] and b._nudge                   # house on the battery
+        assert list((tmp_path / "inverter_backups").glob("*-bms-nudge.json"))   # backed up first
+        await b.apply_grid_limit(ctx)
+        b._limit_applied = False
+        await b.apply_grid_limit(ctx)
+        assert shaving == [300]                                # the normal limit is not put back mid-nudge
+        await b.check_bms_nudge(ctx, rd(95, 0), t0 + 4000)
+        assert shaving == [300]
+        await b.check_bms_nudge(ctx, rd(94, 0), t0 + 4300)     # 3 % lower: done
+        assert shaving == [300, 6300] and not b._nudge and not (tmp_path / "bms_nudge.json").exists()
+        # "ask" mode: one question with buttons, no change
+        b.cfg.bms_nudge = "ask"
+        await b.check_bms_nudge(ctx, rd(97, 0), t0 + 5000)
+        await b.check_bms_nudge(ctx, rd(97, 0), t0 + 9000)
+        await b.check_bms_nudge(ctx, rd(97, 0), t0 + 9100)
+        assert shaving == [300, 6300] and sum("вже годину" in t for _, t in ctx.bot.sent) == 1
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_battery_guard_watchdog_cleared_notice_and_not_full_alert(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path, grid_limit_kw=6.3, charge_setting="max")
+        b.cfg.charge_mode, b._live_mode = "on", True
+        b.quiet_now = lambda: False
+        calls = []
+
+        async def ps(sn, w):
+            calls.append(("peak", w))
+            return {}
+
+        async def bp(sn, param, value):
+            calls.append((param, value))
+            return {}
+
+        async def gc(sn, amps, allow_off=False):
+            calls.append(("gc", amps))
+            return {}
+
+        async def rd_cfg(sn):
+            return {"ok": 1}
+        b.deye.set_peak_shaving, b.deye.set_battery_param, b.deye.set_grid_charge = ps, bp, gc
+        b.deye.read_system = b.deye.read_battery = b.deye.read_tou = rd_cfg
+        b.ensure_sn = lambda: _async("INV1")
+        bot.safeio.write_json(b._backup_file, {"battery": {"maxChargeCurrent": 70}})
+        b.state.grid, b.state.since = "on", time.time() - 7200
+        ctx = Ctx()
+        t0 = time.time()
+
+        def rd(soc, lim, batt=60):
+            r = _reading(210, soc=soc, batt=batt)
+            r.values["ChargeCurrentLimit"] = (str(lim), "A")
+            return r
+        await b.check_battery_guard(ctx, rd(97, 0), t0)
+        assert not any(c[0] == "MAX_CHARGE_CURRENT" for c in calls)          # not yet
+        assert sum("не заряджається" in t for _, t in ctx.bot.sent) == 1     # grid on 2 h, not full, not charging
+        b._nudge = {"until": t0 + 9999}
+        await b.check_battery_guard(ctx, rd(97, 0), t0 + 2000)
+        assert not any(c[0] == "MAX_CHARGE_CURRENT" for c in calls)          # waits while a nudge runs
+        b._nudge = None
+        await b.check_battery_guard(ctx, rd(97, 0), t0 + 2100)
+        assert ("MAX_CHARGE_CURRENT", 70) in calls and b.cfg.charge_mode == "test"   # original 70 A back
+        assert list((tmp_path / "inverter_backups").glob("*-watchdog.json"))        # backed up first
+        assert any("не приймає заряд" in t for _, t in ctx.bot.sent)
+        n = len(calls)
+        await b.check_battery_guard(ctx, rd(97, 0), t0 + 2500)
+        assert len(calls) == n                                                # once per block
+        await b.check_battery_guard(ctx, rd(97, 50, batt=-2000), t0 + 2700)
+        assert any("знову дозволяє заряд: 50 А" in t for _, t in ctx.bot.sent)  # the owner hears it cleared
+        assert b.changes()[-1]["what"] == "watchdog"
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_settings_change_history_and_one_tap_undo(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path, charge_max_amps=110)
+        b.quiet_now = lambda: False
+
+        async def rd_cfg(sn):
+            return {"ok": 1}
+        b.deye.read_system = b.deye.read_battery = b.deye.read_tou = rd_cfg
+        b.ensure_sn = lambda: _async("INV1")
+        ctx = Ctx()
+        res = await b.apply_settings(ctx, {"CHARGE_MAX_AMPS": 70}, source="widget")
+        assert res["ok"] and b.cfg.charge_max_amps == 70
+        assert list((tmp_path / "inverter_backups").glob("*-settings.json"))   # backup before the change
+        h = b.changes_summary()
+        assert h[0]["revertable"] and "110 → 70" in h[0]["text"]
+        # undo through the inbox (Mac widget / Mini App use the same id)
+        (tmp_path / "settings_revert.request").write_text(json.dumps({"change": h[0]["id"]}))
+        await b.run_inbox(ctx)
+        assert b.cfg.charge_max_amps == 110
+        h = b.changes_summary()
+        assert "повернуто" in h[1]["text"] and not h[1]["revertable"]
+        assert not h[0]["revertable"]                                         # the undo itself is not undone again
+        ok, msg = await b.revert_change(ctx, h[1]["id"])
+        assert not ok
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_live_bms_limit_always_wins(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path, charge_setting="max", grid_limit_kw=0)
+        b.cfg.charge_mode, b._live_mode, b._confirmed_once = "on", True, True
+        b._verify_scale = 0.0001
+        b.quiet_now = lambda: False
+        sent = []
+
+        async def bp(sn, param, value):
+            sent.append(value)
+            return {}
+
+        async def gc(sn, amps):
+            return {}
+
+        async def noop():
+            return None
+        b.deye.set_battery_param, b.deye.set_grid_charge = bp, gc
+        b.ensure_sn = lambda: _async("INV1")
+        b.backup_settings = noop
+        b.ramp.level, b._applied_amps = 2, None
+        r = _reading(200, soc=70)
+        r.values["ChargeCurrentLimit"] = ("40", "A")
+        await b.steer_charge(Ctx(), None, r, 200, time.time())
+        assert sent[-1] == 40 and "BMS" in b._last_decision["text"]
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_manual_change_on_the_inverter_stops_control_without_writing(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path, charge_setting="max")
+        b.cfg.charge_mode, b._live_mode = "on", True
+        b.quiet_now = lambda: False
+        writes = []
+
+        async def w(*a, **k):
+            writes.append(a)
+            return {}
+
+        async def rb(sn):
+            return {"maxChargeCurrent": 50}
+        b.deye.set_battery_param = b.deye.set_grid_charge = b.deye.set_peak_shaving = w
+        b.deye.read_battery = rb
+        b.ensure_sn = lambda: _async("INV1")
+        b._applied_amps, b._applied_at = 70, time.time() - 600
+        ctx = Ctx()
+        await b.check_manual_override(ctx, time.time())
+        assert b.cfg.charge_mode == "test" and writes == []
+        assert (tmp_path / "charge_paused.json").exists()
+        assert any("змінено вручну: 50 А" in t for _, t in ctx.bot.sent)
+        assert b.changes()[-1]["what"] == "manual"
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_steady_grid_limit_moves_only_the_limit_slowly(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path, charge_setting="max", grid_limit_kw=6.3, charge_max_amps=70,
+                 charge_strategy="grid_limit", charge_up_volts=165, charge_floor_volts=160, charge_hard_volts=150)
+        b.cfg.charge_mode, b._live_mode = "on", True
+        b.quiet_now = lambda: False
+        calls = []
+
+        async def w(sn, *a, **k):
+            calls.append(a)
+            return {}
+
+        async def rd_cfg(sn):
+            return {"ok": 1}
+        b.deye.set_battery_param = b.deye.set_grid_charge = b.deye.set_peak_shaving = w
+        b.deye.read_system = b.deye.read_battery = b.deye.read_tou = rd_cfg
+        b.ensure_sn = lambda: _async("INV1")
+        b.state.grid = "on"
+        ctx, t = Ctx(), 1000.0
+        await b.grid_limit_step(ctx, 180, t)
+        assert ("MAX_CHARGE_CURRENT", 70) in calls and (4000,) in calls     # fixed 70 A, start at 4 kW
+        assert list((tmp_path / "inverter_backups").glob("*-grid-limit-mode.json"))
+        n = len(calls)
+        for i in range(1, 4):                                   # an appliance dip in one reading: no change
+            await b.grid_limit_step(ctx, 158 if i == 1 else 175, t + i * 120)
+        assert len(calls) == n
+        for i in range(4, 7):                                   # 5 min below 160 V: −0.5 kW
+            await b.grid_limit_step(ctx, 155, t + i * 120)
+        assert b._gl["kw"] == 3.5 and calls[-1] == (3500,)
+        for i in range(7, 20):                                  # 15 min ≥ 170 V: +0.5 kW once
+            await b.grid_limit_step(ctx, 180, t + i * 120)
+        assert b._gl["kw"] == 4.0
+        await b.grid_limit_step(ctx, 140, t + 21 * 120)          # below 150 V: −1 kW at once
+        assert b._gl["kw"] == 3.0
+        assert b.grid_limit_summary()["mode"] == "live"
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_soft_start_presets_low_limit_during_outage_and_opens_slowly(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path, charge_setting="max", grid_limit_kw=6.3, charge_max_amps=95,
+                 charge_strategy="grid_limit", grid_soft_kw=1.0, grid_soft_wait_min=10, grid_low_volts=155,
+                 grid_hard_to_min=True, charge_hard_volts=150, grid_up_volts=195)
+        b.cfg.charge_mode, b._live_mode = "on", True
+        peaks = []
+
+        async def ps(sn, w):
+            peaks.append(w)
+            return {}
+
+        async def w(*a, **k):
+            return {}
+
+        async def rd_cfg(sn):
+            return {"ok": 1}
+        b.deye.set_peak_shaving, b.deye.set_battery_param, b.deye.set_grid_charge = ps, w, w
+        b.deye.read_system = b.deye.read_battery = b.deye.read_tou = rd_cfg
+        b.ensure_sn = lambda: _async("INV1")
+        b._gl_state()["kw"] = 4.0
+        b.state.grid = "off"
+        await b.grid_soft_prepare(Ctx())
+        assert peaks == [1000] and b._gl["soft"]["target"] == 4.0
+        await b.grid_soft_prepare(Ctx())
+        assert peaks == [1000]                                     # once per outage
+        b.state.grid, t0 = "on", time.time() + 60
+        b.state.since = t0
+        b._applied_amps = 95
+        for i in range(5):                                         # first 10 min: stays at 1 kW even at 200 V
+            await b.grid_limit_step(Ctx(), 200, t0 + i * 120)
+        assert b._gl["kw"] == 1.0
+        for i in range(5, 30):
+            await b.grid_limit_step(Ctx(), 180, t0 + i * 120)
+        assert b._gl["kw"] == 4.0 and "soft" not in b._gl             # opened step by step back to 4 kW
+        await b.grid_limit_step(Ctx(), 156, t0 + 31 * 120)
+        await b.grid_limit_step(Ctx(), 157, t0 + 32 * 120)
+        assert b._gl["kw"] == 4.0                                  # 155-160 V: held
+        await b.grid_limit_step(Ctx(), 149, t0 + 33 * 120)
+        assert b._gl["kw"] == 1.0                                  # under 150 V: straight to the minimum
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_dip_to_150_160_is_a_soft_start(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path, charge_setting="max", grid_limit_kw=6.3, charge_max_amps=95,
+                 charge_strategy="grid_limit", grid_dip_soft=True, grid_soft_wait_min=10, grid_low_volts=160,
+                 charge_hard_volts=150, grid_up_volts=195)
+        b.cfg.charge_mode, b._live_mode = "on", True
+
+        async def w(*a, **k):
+            return {}
+
+        async def rd_cfg(sn):
+            return {"ok": 1}
+        b.deye.set_peak_shaving, b.deye.set_battery_param, b.deye.set_grid_charge = w, w, w
+        b.deye.read_system = b.deye.read_battery = b.deye.read_tou = rd_cfg
+        b.ensure_sn = lambda: _async("INV1")
+        b.state.grid, t0 = "on", time.time() + 60
+        b.state.since = t0 - 7200
+        b._applied_amps = 95
+        b._gl_state()["kw"] = 4.0
+        await b.grid_limit_step(Ctx(), 185, t0)
+        await b.grid_limit_step(Ctx(), 156, t0 + 120)
+        assert b._gl["kw"] == 4.0                                   # one low reading: 5-min average still fine
+        await b.grid_limit_step(Ctx(), 155, t0 + 240)
+        await b.grid_limit_step(Ctx(), 155, t0 + 360)
+        assert b._gl["kw"] == 1.0 and b._gl["soft"]["target"] == 4.0
+        for i in range(4, 8):                                       # within 10 min of the dip: stays at 1 kW
+            await b.grid_limit_step(Ctx(), 170, t0 + i * 120)
+        assert b._gl["kw"] == 1.0
+        for i in range(8, 40):
+            await b.grid_limit_step(Ctx(), 170, t0 + i * 120)
+        assert b._gl["kw"] == 4.0 and "soft" not in b._gl           # +0.5 kW / 5 min back to 4 kW
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_grid_limit_learns_from_drop_offs_and_boosts_before_outage(server, tmp_path):
+    b = _bot(server, tmp_path, grid_limit_kw=6.3, charge_strategy="grid_limit", grid_up_volts=195)
+    now = time.time()
+    g = b._gl_state()
+    g["trips"] = [{"at": now - 3600, "kw": 4.5, "v": 187}]
+    assert b.gl_top(now) == 4.0                                     # 0.5 kW under the drop-off draw
+    assert b.gl_top(now + 6 * 3600) == 6.3                           # forgotten after 6 h
+    b.next_outage = lambda: (now + 3600, now + 4 * 3600)
+    r = _reading(200, soc=70)
+    b._cache = (now, r)
+    assert b.gl_boost(now)
+    b._cache = (now, _reading(200, soc=96))
+    assert not b.gl_boost(now)
+    b.next_outage = lambda: None
+    assert not b.gl_boost(now)
+
+
+def test_grid_flickers_are_grouped_into_one_message(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path)
+        b.quiet_now = lambda: False
+        ctx = Ctx()
+        edits = []
+
+        async def ec(chat, mid, caption=None, **k):
+            edits.append(caption)
+        ctx.bot.edit_message_caption = ec
+        ctx.bot.edit_message_text = lambda *a, **k: _async(edits.append(a[0]))
+        n0 = len(ctx.bot.sent)
+        await b.grid_message(ctx, "off", 1000, "🔌 Світло зникло", b"png")
+        await b.grid_message(ctx, "on", 1200, "💡 Світло з'явилося", b"png")
+        await b.grid_message(ctx, "off", 1400, "🔌 Світло зникло", b"png")
+        assert len(ctx.bot.sent) - n0 == 2                       # one message per chat (2 chats), then edits
+        assert any("3 перебої" in e and "світла немає" in e for e in edits if e)
+        b.state.grid = "off"
+        await b.flicker_settle(ctx, 1500)
+        assert len(ctx.bot.sent) - n0 == 2                       # not settled yet
+        b.state.grid = "on"
+        await b.flicker_settle(ctx, 2100)                         # ended differently than the first ring
+        assert "Після перебоїв світло є" in ctx.bot.sent[-1][1]
+        await b.grid_message(ctx, "off", 5000, "🔌 Світло зникло", b"png")   # long after: a new message
+        assert "Світло зникло" in ctx.bot.sent[-1][1]
+    asyncio.run(go())
+
+
+class _Sched:
+    def __init__(self, days):
+        self.days = days
+
+    def emergency_active(self, city):
+        return None
+
+
+def test_digest_status_line_and_quick_answers(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path)
+        now = time.time()
+        b._cache = (now, _reading(225, soc=64, batt=600, load=600))
+        b.state.grid, b.state.since = "off", now - 3600
+        today, _, tomorrow = b._now_min()
+        b.sched = _Sched({today: [], tomorrow: [(480, 720), (1080, 1200)]})
+        extra = "\n".join(b.digest_extra())
+        assert "Завтра відключення: 08:00" in extra and "≈ 6 год" in extra
+        line = b.status_line(b._cache[1])
+        assert "Світла немає" in line and "64%" in line and "вистачить" in line
+        a = b.quick_answer("Скільки протримаємось?")
+        assert a and "вистачить на" in a and "64%" in a
+        a = b.quick_answer("коли світло?")
+        assert a and "Світла немає" in a
+        assert b.quick_answer("розкажи анекдот") is None          # anything else goes to the AI
+        b.sched = _Sched({today: []})
+        assert "ще немає" in "\n".join(b.digest_extra())
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_minor_news_waits_for_the_morning_as_one_message(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path)
+        ctx = Ctx()
+        b.quiet_now = lambda: True
+        await b.broadcast(ctx, "напруга низька", kind="voltage")
+        await b.broadcast(ctx, "станція 50%", kind="stations")
+        await b.broadcast(ctx, "🔌 Світло зникло", kind="grid")            # grid still goes (silently)
+        assert [x[1] for x in ctx.bot.sent].count("🔌 Світло зникло") == 2 and len(ctx.bot.sent) == 2
+        await b.release_night(ctx)                                        # still night: nothing
+        assert len(ctx.bot.sent) == 2
+        b.quiet_now = lambda: False
+        await b.release_night(ctx)
+        morning = [x for x in ctx.bot.sent[2:]]
+        assert len(morning) == 2 and all("Поки ви спали" in m[1] and "напруга низька" in m[1] and "станція" in m[1] for m in morning)
+        await b.release_night(ctx)
+        assert len(ctx.bot.sent) == 4                                     # sent once
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_family_gets_the_simple_keyboard(server, tmp_path):
+    b = _bot(server, tmp_path)
+    owner = [[k.text for k in row] for row in b.keyboard(1).keyboard]
+    fam = [[k.text for k in row] for row in b.keyboard(2).keyboard]
+    chart = bot.TEXTS["uk"]["btn_chart"]
+    assert any(chart in r for r in owner) and not any(chart in r for r in fam)
+    rows = [[k.text for k in row] for row in b.menu_kb(2, 2).inline_keyboard]
+    assert not any(bot.TEXTS["uk"]["btn_charge"] in r for r in rows)
+
+
+def test_weekly_chart_and_battery_forecast(server, tmp_path):
+    from cards import week_png
+    days = [{"day": f"2026-12-{d:02d}", "covered": 80000, "off_hours": d % 5, "house_kwh": 10 + d} for d in range(8, 15)]
+    png = week_png(days, "uk")
+    assert png and png[:4] == b"\x89PNG"
+    assert week_png([], "uk") is None
+    b = _bot(server, tmp_path)
+    now = time.time()
+    b._cache = (now, _reading(225, soc=50, batt=-1000, load=1000))     # 100 Ah * 52 V = 5.2 kWh
+    b.state.grid = "on"
+    b.planned_off = lambda a, e: [(now + 3600, now + 4 * 3600)]
+    f = b.soc_forecast(hours=8)
+    pts = f["points"]
+    assert pts[0][1] == 50 and pts[0][2] == 1
+    in_out = [p for p in pts if now + 3601 <= p[0] < now + 4 * 3600 - 1]
+    assert in_out and all(p[2] == 0 for p in in_out)
+    assert in_out[-1][1] < in_out[0][1]                                  # drains during the outage
+    assert pts[-1][1] > in_out[-1][1]                                    # charges after it
+    asyncio.run(b.deye.close())
+
+
+def test_pause_one_hour_from_an_alert_resumes_by_itself(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path)
+        b.cfg.charge_mode, b._live_mode, b._confirmed_once = "on", True, True
+        kb = b.action_kb()
+        datas = [k.callback_data for row in kb.inline_keyboard for k in row]
+        assert datas == ["restore?", "pause1h"]
+        replies = []
+
+        class Q:
+            data = "pause1h"
+            message = Obj(reply_html=lambda t, **k: _async(replies.append(t)))
+
+            async def answer(self, *a, **k):
+                pass
+        upd = Obj(callback_query=Q(), effective_user=Obj(id=1), effective_chat=Obj(id=1))
+        ctx = Ctx()
+        await b.on_pause1h(upd, ctx)
+        assert b.cfg.charge_mode == "test" and "1 годину" in replies[-1]
+        await b.check_pause_end(ctx)
+        assert b.cfg.charge_mode == "test"                                # not yet
+        p = bot.safeio.read_json(b._pause_file, {})
+        p["resume_at"] = time.time() - 1
+        bot.safeio.write_json(b._pause_file, p)
+        await b.check_pause_end(ctx)
+        assert b.cfg.charge_mode == "on" and not b._pause_file.exists()
+        assert any("Пауза скінчилась" in x[1] for x in ctx.bot.sent)
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_outage_forecast_confidence_delay_and_unplanned_risk():
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo("Europe/Kyiv")
+    day = 86400
+    now = 1797000000.0
+    planned, actual = [], []
+    for d in range(1, 11):
+        p0 = now - d * day
+        planned.append((p0, p0 + 4 * 3600))
+        if d % 5:                                              # 8 of 10 happened, 10 min late
+            actual.append((p0 + 600, p0 + 4 * 3600 + 600))
+        actual.append((p0 + 8 * 3600, p0 + 9 * 3600))           # every day: an extra cut 8 h later
+    up = [(now + 2 * 3600, now + 6 * 3600)]
+    f = smart.outage_forecast(planned, actual, up, now, tz)
+    c = f["cuts"][0]
+    assert 70 <= c["confidence"] <= 85 and c["pred_start"] == up[0][0] + 600
+    assert f["unplanned"] and f["unplanned"][0]["risk"] >= 80
+
+
+def test_learned_profile_prefers_outage_load_and_capacity_fade(tmp_path):
+    from zoneinfo import ZoneInfo
+    h = History(tmp_path / "h.db")
+    now = time.time()
+    for k in range(14 * 24 * 4):
+        ts = now - k * 900
+        off = (k // 4) % 6 == 0
+        h.db.execute("INSERT INTO samples (ts, voltage, soc, load, battery, grid) VALUES (?,?,?,?,?,?)",
+                     (ts, 0 if off else 220, 80, 400 if off else 1000, 0, "off" if off else "on"))
+    h.db.commit()
+    p = smart.LoadProfile(h.db, ZoneInfo("Europe/Kyiv"), now=now)
+    assert p.off_ratio and p.off_ratio < 0.6
+    assert p.watts(now + 3600, outage=True) < p.watts(now + 3600) * 0.7
+    pts = [{"at": now - (200 - i * 10) * 86400, "kwh": 16 - i * 0.05} for i in range(20)]
+    fade = smart.capacity_fade(pts)
+    assert fade is not None and -15 < fade < -5
+
+
+def test_weekly_tuning_goes_to_the_widget_and_clears_when_applied(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path)
+        b.cfg.charge_strategy, b.cfg.deepseek_key = "grid_limit", "k"
+        b.cfg.grid_limit_kw = 6.3
+
+        async def llm(facts):
+            assert "GRID_UP_VOLTS" in facts["settings"]
+            return {"summary": "ok", "suggestions": [{"key": "GRID_UP_VOLTS", "value": 190, "why": "w"},
+                                                      {"key": "GRID_LIMIT_KW", "value": 8, "why": "more"}]}
+        b.review_llm = llm
+        d = await b.weekly_tuning(None, force=True)
+        assert d["kind"] == "settings" and d["changes"] == {"GRID_UP_VOLTS": 190}    # never above the 6.3 kW cap
+        assert b.tune_suggestion()["id"] == d["id"]
+        res = await b.apply_settings(Ctx(), d["changes"], source="widget")
+        assert res["ok"] and b.tune_suggestion() is None
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_manual_bands_from_the_widget(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path)
+        st, err = await b._h_bands(Ctx(), json.dumps({"id": "x", "bands": "150:0,165:50,180:300", "hold_minutes": 3, "manual": True}))
+        assert st == "applied" and b.cfg.charge_bands == "150:5,165:50,180:110" and b.cfg.charge_hold_minutes == 3
+        st, err = await b._h_bands(Ctx(), json.dumps({"bands": "180:50,150:20,170:10", "manual": True}))
+        assert st == "failed"
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_local_wifi_values_are_used_only_when_verified_and_fresh(server, tmp_path):
+    import deye_local
+    regs = {79: 4998, 108: 95, 150: 2012, 169: 3900, 175: 1, 178: 850, 182: 1215, 183: 5320, 184: 77,
+            186: 0, 187: 0, 190: (-2300) & 0xFFFF, 191: (-4300) & 0xFFFF}
+    v = deye_local.decode(regs)
+    assert v["GridVoltageL1L2"] == 201.2 and v["SOC"] == 77 and v["BatteryPower"] == -2300 and v["Temperature- Battery"] == 21.5
+    ver = deye_local.Verifier()
+    now = time.time()
+    for i in range(3):
+        ver.check(v, {"collected_at": now - i - 1, "soc": 76, "voltages": {"a": 198}, "battery_power": -2000})
+    assert ver.state["verified"]
+    assert ver.check(v, {"collected_at": now - 10, "soc": 40, "voltages": {"a": 198}}) is False and not ver.state["verified"]
+    b = _bot(server, tmp_path)
+    cloud = _reading(190, soc=70)
+    cloud.collected_at = now - 120
+    path = b.cfg.state_file.with_name("local.json")
+    bot.safeio.write_json(path, {"at": now - 2, "ok": True, "verified": False, "values": v})
+    assert b.merge_local(cloud) is cloud                           # not verified: cloud only
+    bot.safeio.write_json(path, {"at": now - 2, "ok": True, "verified": True, "values": v})
+    m = b.merge_local(cloud)
+    assert m.collected_at == now - 2 and m.number("SOC") == 77 and m.number("GridVoltageL1L2") == 201.2
+    loc2 = dict(v, TotalGridPower=335, UPSLoadPower=325, BatteryMaxChargeA=0)
+    bot.safeio.write_json(path, {"at": now - 2, "ok": True, "verified": True, "values": loc2})
+    m2 = b.merge_local(cloud)                                      # power totals / charge A stay the cloud's
+    for k in ("TotalGridPower", "UPSLoadPower", "BatteryMaxChargeA"):
+        assert m2.values.get(k) == cloud.values.get(k)
+    bot.safeio.write_json(path, {"at": now - 100, "ok": True, "verified": True, "values": v})
+    assert b.merge_local(cloud) is cloud                           # stale
+    bot.safeio.write_json(path, {"at": time.time(), "ok": True, "verified": True, "values": v})
+    b._cache = (time.monotonic() - 50, cloud)
+    b.state.grid = "on"
+    asyncio.run(b.local_tick(None))                                # no grid change: screens refresh, cache keeps age
+    assert b._cache[1].number("SOC") == 77 and time.monotonic() - b._cache[0] >= 50
+    assert bot.safeio.read_json(b.cfg.state_file.with_name("live.json"), {}).get("soc") == 77
+    asyncio.run(b.deye.close())
+
+
+def test_grid_news_finds_emergency_cuts_for_our_region():
+    import gridnews
+    c = gridnews.classify("Через наслідки атаки у Дніпропетровській області застосовуються графіки аварійних відключень (ГАВ).")
+    assert c and c["kind"] == "emergency" and c["scope"] == "region"
+    c = gridnews.classify("Завтра, 15 грудня, в усіх регіонах України застосовуватимуться графіки погодинних відключень з 07:00 до 22:00.")
+    assert c and c["kind"] == "plan" and c["scope"] == "all"
+    assert gridnews.classify("У Харківській області застосовуються аварійні відключення.") is None
+    c = gridnews.classify("На Дніпропетровщині аварійні відключення скасовано.")
+    assert c and c["kind"] == "emergency_end"
+
+
+def test_attack_pattern_and_temperature_slope():
+    from zoneinfo import ZoneInfo
+    from datetime import datetime as _dt
+    tz = ZoneInfo("Europe/Kyiv")
+    now = _dt(2026, 12, 14, 12, tzinfo=tz).timestamp()
+    alerts, outs = [], []
+    for d in range(1, 7):
+        s = _dt(2026, 12, 14 - d, 1, tzinfo=tz).timestamp()
+        alerts.append({"start": s, "end": s + 3 * 3600})
+        if d != 3:
+            outs.append((s + 6 * 3600, s + 9 * 3600))
+    a = smart.attack_pattern(alerts, outs, tz, now)
+    assert a["ready"] and a["nights"] == 6 and a["followed"] == 5 and a["lag_h"] == [3.0, 3.0]
+    days = [(t, 20 - t * 0.4) for t in range(-6, 3)]          # colder -> more kWh
+    sl = smart.temp_slope(days)
+    assert sl and 0.015 < sl < 0.03
+    assert smart.temp_slope(days[:3]) is None

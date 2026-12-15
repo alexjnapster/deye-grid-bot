@@ -1,0 +1,6068 @@
+"""Telegram bot that watches a Deye inverter through Deye Cloud and tells you
+when grid power (electricity from the mains) appears or disappears.
+
+Commands:
+  /start    subscribe this chat to grid on/off alerts
+  /voltage  grid voltage, battery and load right now (also the ⚡ button)
+  /stats    outage hours today, yesterday and this week
+  /chart    24-hour chart of voltage, battery and outages
+  /charge   grid-charging ramp status (CHARGE_CONTROL=test|on)
+  /schedule planned outage times for your queue (from the power company's channel)
+  /users    (owner) people who have access; /revoke <id> removes one
+  /stop     stop alerts for this chat
+  /keys     list the grid values the inverter reports (for setup)
+
+Run `python bot.py --check` to test the Deye login and see your inverter
+without starting Telegram.
+"""
+from __future__ import annotations
+
+import asyncio
+import hmac
+import html
+import httpx
+import json
+import re
+import logging
+import os
+import sys
+import statistics
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from datetime import time as dtime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from dotenv import load_dotenv
+
+from deye_client import ORDER_DONE, ORDER_FAILED, REGIONS, DeyeAuthError, DeyeClient, DeyeError, Reading
+from charge import ChargeRamp, Decision, fine_bands, parse_bands
+from history import History, chart_png, day_start, schedule_png
+from cards import CardData, status_png, week_png
+import smart
+import airalert
+import safeio
+import settings
+from inbox import Inbox
+import weather
+from stations import Stations
+from schedule import ScheduleStore, day_label, fetch_posts, fmt_range, invert, parse_posts
+
+def _plain_html(text: str) -> str:
+    return html.unescape(re.sub(r"<[^>]+>", "", text or ""))
+
+
+# Mac standby (cloud/failover.py starts it only while the server is unreachable): alerts only, no inverter
+# writes, no Mini App, steps aside as soon as Telegram reports another bot polling the same token.
+FAILOVER = os.getenv("DEYE_FAILOVER", "") == "1"
+
+log = logging.getLogger("deye-grid-bot")
+
+
+# ----------------------------------------------------------------------------
+# Config
+# ----------------------------------------------------------------------------
+@dataclass
+class Config:
+    telegram_token: str
+    app_id: str
+    app_secret: str
+    login: str
+    password: str
+    base_url: str
+    device_sn: str
+    voltage_keys: list[str]
+    allowed_chats: set[int]
+    on_voltage: float
+    off_voltage: float
+    confirm: int
+    poll_seconds: int
+    max_data_age: int
+    stale_alert_seconds: int
+    tz: ZoneInfo
+    lang: str
+    state_file: Path
+    history_file: str = ":memory:"
+    soc_key: str = "SOC"
+    battery_power_key: str = "BatteryPower"
+    load_key: str = "UPSLoadPower"
+    battery_capacity_key: str = "BatteryRatedCapacity"
+    battery_voltage_key: str = "BatteryVoltage"
+    battery_kwh: float = 0.0
+    battery_empty: float = 10.0
+    low_battery_alerts: tuple = (50, 30, 15)
+    low_voltage_alert: float = 160.0
+    high_voltage_alert: float = 250.0
+    daily_summary: str = "21:00"
+    quiet_hours: str = "23:00-07:00"
+    miniapp: bool = True
+    announce: bool = True
+    precharge: str = "suggest"       # off | suggest | auto
+    tune: str = "suggest"            # off | suggest
+    weekly_report: str = "Sun 20:00"
+    deepseek_key: str = ""
+    deepseek_model: str = "deepseek-flash"
+    air_alerts: bool = False
+    alerts_token: str = ""
+    air_oblast_uid: str = "9"
+    air_place: str = "Дніпро"
+    air_check_seconds: int = 30
+    ua_alarm_key: str = ""
+    ua_alarm_regions: str = ""
+    air_free_source: bool = True
+    air_silent: bool = True
+    appliance_hints: bool = True
+    backup_time: str = "03:30"
+    morning_brief: str = "07:00"
+    review_time: str = "06:50"
+    grid_low_volts: float = 160         # steady limit: lower it when the 5-min average is under this
+    grid_low_step_kw: float = 0.5       # ... by this much per 4 min
+    grid_hard_to_min: bool = False      # under CHARGE_HARD_VOLTS: straight to the 1 kW minimum (else -1 kW)
+    grid_dip_soft: bool = False         # 150-160 V dip: limit to 1 kW, hold GRID_SOFT_WAIT_MIN, then +0.5 kW / 5 min
+    grid_soft_kw: float = 0.0           # soft start: limit preset during an outage (0 = off)
+    grid_soft_wait_min: float = 10      # ... held this long after the grid returns, then +0.5 kW / 5 min at >= 175 V
+    grid_up_volts: float = 170          # steady grid limit: +0.5 kW only after 15 min at or above this
+    charge_strategy: str = "voltage"    # voltage = 5 A steps by grid voltage; grid_dry = steady grid limit, log only; grid_limit = live
+    bms_nudge: str = "auto"             # BMS blocks charge near full: auto = short battery discharge by itself, ask, off          # nightly charging review for the owner (silent; "" = off)
+    neptun: bool = True              # threat reasons from NEPTUN (neptun.in.ua)
+    neptun_seconds: float = 15
+    air_default_on: bool = False     # Telegram alert messages: off until a chat turns them on
+    healthcheck_url: str = ""
+    weather: bool = True
+    downtime_notices: bool = False   # tell the owner when the bot itself (the Mac) was offline
+    panel_min_seconds: float = 0       # live panel edited at most this often (urgent changes go at once)
+    weather_lat: float = 48.4647
+    weather_lon: float = 35.0462
+    miniapp_port: int = 8787
+    miniapp_url: str = ""
+    charge_mode: str = "off"
+    charge_bands: str = "145:20,160:40,170:60,180:100"
+    charge_max_amps: int = 100
+    charge_hold_minutes: float = 10
+    charge_min_amps: int = 5
+    charge_step_notices: bool = False  # Telegram message on every charge step (user: no, 22:52)
+    charge_setting: str = "max"        # what the ramp drives: "max" = battery Max A Charge (+ grid charge A), "grid" = grid charge A only
+    charge_sag_reset: bool = False     # on any band sag back to CHARGE_MIN_AMPS (replaced by the floor rule)
+    charge_up_volts: float = 165       # user 23:49: climb only above this; 160-165 hold; below the floor -5 A (0 = bands)
+    charge_floor_volts: float = 160    # under load below this: -5 A, then wait for +CHARGE_RECOVER_VOLTS
+    charge_recover_volts: float = 10
+    charge_hard_volts: float = 150     # user 23:56: below 150 V straight to CHARGE_MIN_AMPS; 150-160 only -5 A
+    charge_down_amps: int = 10         # on a mild sag lower by this much (with gentle steps)
+    charge_step_amps: int = 5          # raise/lower in steps this small (0 = jump band to band)
+    grid_power_key: str = "TotalGridPower"
+    grid_limit_kw: float = 0.0
+    schedule_channel: str = ""
+    schedule_queue: str = "1.1"
+    schedule_city: str = ""
+    schedule_check_minutes: int = 60
+    schedule_reminder: int = 30
+    schedule_file: Path = Path("schedule.json")
+
+    @classmethod
+    def from_env(cls, need_telegram: bool = True) -> "Config":
+        load_dotenv()
+
+        def req(name: str) -> str:
+            v = os.getenv(name, "").strip()
+            if not v:
+                sys.exit(f"Missing {name} in .env (see .env.example)")
+            return v
+
+        region = os.getenv("DEYE_REGION", "eu").strip().lower()
+        base_url = os.getenv("DEYE_BASE_URL", "").strip() or REGIONS.get(region)
+        if not base_url:
+            sys.exit("DEYE_REGION must be eu or us (or set DEYE_BASE_URL)")
+        return cls(
+            telegram_token=req("TELEGRAM_BOT_TOKEN") if need_telegram else os.getenv("TELEGRAM_BOT_TOKEN", ""),
+            app_id=req("DEYE_APP_ID"),
+            app_secret=req("DEYE_APP_SECRET"),
+            login=req("DEYE_EMAIL"),
+            password=req("DEYE_PASSWORD"),
+            base_url=base_url,
+            device_sn=os.getenv("DEYE_DEVICE_SN", "").strip(),
+            voltage_keys=[k.strip() for k in os.getenv("GRID_VOLTAGE_KEYS", "").split(",") if k.strip()],
+            allowed_chats={int(x) for x in os.getenv("ALLOWED_CHAT_IDS", "").replace(" ", "").split(",") if x},
+            on_voltage=float(os.getenv("ON_VOLTAGE", "150")),
+            off_voltage=float(os.getenv("OFF_VOLTAGE", "100")),
+            confirm=max(1, int(os.getenv("CONFIRM_READINGS", "1"))),
+            poll_seconds=max(30, int(os.getenv("POLL_SECONDS", "60"))),
+            max_data_age=int(os.getenv("MAX_DATA_AGE_SECONDS", "900")),
+            stale_alert_seconds=int(os.getenv("STALE_ALERT_MINUTES", "20")) * 60,
+            tz=ZoneInfo(os.getenv("TIMEZONE", "Europe/Kyiv")),
+            lang="en" if os.getenv("LANGUAGE", "uk").lower().startswith("en") else "uk",
+            state_file=Path(os.getenv("STATE_FILE", "state.json")),
+            history_file=os.getenv("HISTORY_FILE", "history.db"),
+            soc_key=os.getenv("SOC_KEY", "SOC"),
+            battery_power_key=os.getenv("BATTERY_POWER_KEY", "BatteryPower"),
+            load_key=os.getenv("LOAD_KEY", "UPSLoadPower"),
+            battery_capacity_key=os.getenv("BATTERY_CAPACITY_KEY", "BatteryRatedCapacity"),
+            battery_voltage_key=os.getenv("BATTERY_VOLTAGE_KEY", "BatteryVoltage"),
+            battery_kwh=float(os.getenv("BATTERY_KWH", "0") or 0),
+            battery_empty=float(os.getenv("BATTERY_EMPTY_PERCENT", "10")),
+            low_battery_alerts=tuple(sorted({int(x) for x in os.getenv("LOW_BATTERY_ALERTS", "50,30,15").replace(" ", "").split(",") if x}, reverse=True)),
+            low_voltage_alert=float(os.getenv("LOW_VOLTAGE_ALERT", "160") or 0),
+            high_voltage_alert=float(os.getenv("HIGH_VOLTAGE_ALERT", "250") or 0),
+            daily_summary=os.getenv("DAILY_SUMMARY_TIME", "21:00").strip(),
+            quiet_hours=os.getenv("QUIET_HOURS", "23:00-07:00").strip(),
+            miniapp=os.getenv("MINIAPP", "on").strip().lower() not in ("off", "0", "no", "false"),
+            miniapp_port=int(os.getenv("MINIAPP_PORT", "8787") or 8787),
+            miniapp_url=os.getenv("MINIAPP_URL", "").strip(),
+            precharge=os.getenv("PRECHARGE", "suggest").strip().lower(),
+            tune=os.getenv("AUTO_TUNE", "suggest").strip().lower(),
+            weekly_report=os.getenv("WEEKLY_REPORT", "Sun 20:00").strip(),
+            deepseek_key=os.getenv("DEEPSEEK_API_KEY", "").strip(),
+            deepseek_model=os.getenv("DEEPSEEK_MODEL", "deepseek-flash").strip(),
+            air_alerts=os.getenv("AIR_ALERTS", "on").strip().lower() in ("on", "1", "yes", "true"),
+            alerts_token=os.getenv("ALERTS_IN_UA_TOKEN", "").strip(),
+            air_oblast_uid=os.getenv("AIR_ALERT_OBLAST_UID", "9").strip(),
+            air_place=os.getenv("AIR_ALERT_PLACE", "Дніпро").strip(),
+            air_check_seconds=int(os.getenv("AIR_ALERT_CHECK_SECONDS", "30") or 30),
+            ua_alarm_key=os.getenv("UKRAINEALARM_API_KEY", "").strip(),
+            ua_alarm_regions=os.getenv("UKRAINEALARM_REGION_IDS", "").strip(),
+            air_free_source=os.getenv("AIR_ALERT_FREE_SOURCE", "on").strip().lower() in ("on", "1", "yes", "true"),
+            air_default_on=os.getenv("AIR_ALERT_DEFAULT", "off").strip().lower() in ("on", "1", "yes", "true"),
+            neptun=os.getenv("NEPTUN", "on").strip().lower() in ("on", "1", "yes", "true"),
+            neptun_seconds=float(os.getenv("NEPTUN_SECONDS", "15") or 15),
+            backup_time=os.getenv("BACKUP_TIME", "03:30").strip(),
+            appliance_hints=os.getenv("APPLIANCE_HINTS", "on").strip().lower() in ("on", "1", "yes", "true"),
+            morning_brief=os.getenv("MORNING_BRIEF", "07:00").strip(),
+            review_time=os.getenv("REVIEW_TIME", "06:50").strip(),
+            bms_nudge=os.getenv("BMS_NUDGE", "auto").strip().lower(),
+            charge_strategy=os.getenv("CHARGE_STRATEGY", "voltage").strip().lower(),
+            grid_up_volts=float(os.getenv("GRID_UP_VOLTS", "170") or 170),
+            grid_low_volts=float(os.getenv("GRID_LOW_VOLTS", "160") or 160),
+            grid_low_step_kw=float(os.getenv("GRID_LOW_STEP_KW", "0.5") or 0.5),
+            grid_hard_to_min=os.getenv("GRID_HARD_TO_MIN", "0").strip().lower() in ("1", "true", "on", "yes"),
+            grid_soft_kw=float(os.getenv("GRID_SOFT_KW", "0") or 0),
+            grid_dip_soft=os.getenv("GRID_DIP_SOFT", "0").strip().lower() in ("1", "true", "on", "yes"),
+            grid_soft_wait_min=float(os.getenv("GRID_SOFT_WAIT_MIN", "10") or 10),
+            air_silent=os.getenv("AIR_ALERT_SILENT", "on").strip().lower() in ("on", "1", "yes", "true"),
+            healthcheck_url=os.getenv("HEALTHCHECK_URL", "").strip(),
+            downtime_notices=os.getenv("DOWNTIME_NOTICES", "off").strip().lower() in ("on", "1", "yes", "true"),
+            panel_min_seconds=float(os.getenv("PANEL_MIN_SECONDS", "0") or 0),
+            weather=os.getenv("WEATHER", "on").strip().lower() in ("on", "1", "yes", "true"),
+            weather_lat=float(os.getenv("WEATHER_LAT", "48.4647") or 48.4647),
+            weather_lon=float(os.getenv("WEATHER_LON", "35.0462") or 35.0462),
+            charge_mode=os.getenv("CHARGE_CONTROL", "off").strip().lower(),
+            charge_bands=os.getenv("CHARGE_BANDS", "145:20,160:40,170:60,180:100"),
+            charge_max_amps=int(os.getenv("CHARGE_MAX_AMPS", "100")),
+            charge_hold_minutes=float(os.getenv("CHARGE_HOLD_MINUTES", "10")),
+            charge_min_amps=int(os.getenv("CHARGE_MIN_AMPS", "5")),
+            charge_step_amps=int(os.getenv("CHARGE_STEP_AMPS", "5") or 0),
+            charge_down_amps=int(os.getenv("CHARGE_DOWN_AMPS", "10") or 0),
+            charge_sag_reset=os.getenv("CHARGE_SAG_RESET", "off").strip().lower() in ("on", "1", "yes", "true"),
+            charge_step_notices=os.getenv("CHARGE_STEP_NOTICES", "off").strip().lower() in ("on", "1", "yes", "true"),
+            charge_setting=(os.getenv("CHARGE_SETTING", "max").strip().lower() or "max"),
+            charge_floor_volts=float(os.getenv("CHARGE_FLOOR_VOLTS", "160") or 0),
+            charge_up_volts=float(os.getenv("CHARGE_UP_VOLTS", "165") or 0),
+            charge_recover_volts=float(os.getenv("CHARGE_RECOVER_VOLTS", "10") or 0),
+            charge_hard_volts=float(os.getenv("CHARGE_HARD_VOLTS", "150") or 0),
+            grid_power_key=os.getenv("GRID_POWER_KEY", "TotalGridPower"),
+            grid_limit_kw=float(os.getenv("GRID_LIMIT_KW", "0") or 0),
+            schedule_channel=os.getenv("SCHEDULE_CHANNEL", "").strip().lstrip("@"),
+            schedule_queue=os.getenv("SCHEDULE_QUEUE", "1.1").strip(),
+            schedule_city=os.getenv("SCHEDULE_CITY", "").strip(),
+            schedule_check_minutes=max(10, int(os.getenv("SCHEDULE_CHECK_MINUTES", "60"))),
+            schedule_reminder=int(os.getenv("SCHEDULE_REMINDER_MINUTES", "30") or 0),
+            schedule_file=Path(os.getenv("SCHEDULE_FILE", "schedule.json")),
+        )
+
+
+# ----------------------------------------------------------------------------
+# Texts
+# ----------------------------------------------------------------------------
+TEXTS = {
+    "uk": {
+        "btn": "⚡ Напруга",
+        "btn_batt": "🔋 Батарея",
+        "btn_more": "⋯ Ще",
+        "btn_app": "✨ Застосунок",
+        "air_on": "🚨 <b>{k}</b> · {p}\nПрямуйте в укриття.",
+        "btn_air_on": "🚨 Тривоги: увімкнено ✓", "btn_air_off": "🔕 Тривоги: вимкнено",
+        "air_pref_on": "🚨 Сповіщення про повітряні тривоги в Дніпрі увімкнено для цього чату.",
+        "air_pref_off": "🔕 Сповіщення про тривоги вимкнено для цього чату. Увімкнути знову: ⋯ Ще або /alerts on.",
+        "air_group_owner": "У групі тривоги вмикає чи вимикає власник бота.",
+        "air_not_set": "(Тривоги почнуть приходити, щойно власник підключить джерело.)",
+        "air_threat": "Загроза: {x}",
+        "air_more": "⚠️ <b>Нова загроза</b>: {x}",
+        "air_off": "✅ <b>Відбій тривоги</b> · {p}\nТривала {d}.",
+        "air_now": "🚨 <b>{k}</b> · {p} з {s}",
+        "btn_week": "🗓 Підсумок тижня",
+        "btn_weather": "🌤 Погода",
+        "wx_title": "<b>🌤 Погода, {p}</b>",
+        "wx_now": "Зараз {i} {t}°, {d}",
+        "wx_day": "{n}: {i} {lo}…{hi}°, {d}{g}",
+        "wx_gust": ", пориви до {g} км/год",
+        "wx_today": "Сьогодні", "wx_tomorrow": "Завтра", "wx_after": "Післязавтра",
+        "wx_risk": "⚠️ {n}: {r}. Мережа може зникнути, краще тримати батарею зарядженою.",
+        "wx_risk_frost": "мороз до {t}°", "wx_risk_wind": "вітер до {g} км/год", "wx_risk_storm": "{d}",
+        "wx_none": "Прогноз поки недоступний.",
+        "wx_cold": "Мороз до {t}° під час відключення: запас +{m}% на обігрів.",
+        "btn_tune": "🎛 Підлаштувати кроки",
+        "gap": "⚠️ Бот не працював з {a} до {b} ({d}). Мабуть, Mac спав або не було інтернету. Сповіщення за цей час могли не прийти.",
+        "anom_load": "⚠️ <b>Незвично велике споживання: {p}</b>. Зазвичай о цій порі до {u}. Перевірте, чи не забули щось увімкнене.",
+        "pc_offer": "🔋 <b>Варто підзарядитися</b>: за графіком відключення {s}–{e} (через {h}). При звичному споживанні знадобиться ≈ {need} кВт·год, а в батареї зараз ≈ {have}. Раджу зарядити до {soc}%.",
+        "pc_yes": "⚡ Зарядити швидше", "pc_no": "Не треба",
+        "pc_started": "⚡ Підзаряджаю: кроки вгору кожну хвилину, поки дозволяє напруга і ліміт 7 кВт.",
+        "tune_wait": "🎛 Ще збираю дані про мережу ({d} дн. з потрібних 2). Запропоную кроки, коли буде достатньо.",
+        "tune_text": "🎛 <b>Кроки зарядки під вашу мережу</b>\nЗа 2 тижні напруга: зазвичай {p50} В, низька {p10} В, висока {p90} В.{drop}\nЗараз: {now}\nПропоную: <b>{new}</b>, крок вгору кожні {hold} хв.",
+        "tune_drop": "\nОдразу після відключення напруга нижча на ≈ {v} В.",
+        "tune_same": "✅ Поточні кроки вже підходять.",
+        "tune_yes": "✅ Застосувати", "tune_no": "Залишити як є",
+        "tune_done": "✅ Нові кроки застосовано.",
+        "wk_title": "🗓 <b>Підсумок тижня</b>",
+        "wk_out": "🔌 {n} відключень, без світла {h} год{tr}",
+        "wk_more": " (на {d} год більше, ніж минулого тижня)", "wk_less": " (на {d} год менше, ніж минулого тижня)", "wk_same": " (як минулого тижня)",
+        "wk_house": "🏠 Будинок спожив {k} кВт·год (≈ {d} на день)",
+        "wk_grid": "⚡ З мережі взято {k} кВт·год",
+        "wk_charged": "🔋 Батарея набрала від мережі {k} кВт·год",
+        "wk_peak_ok": "✅ Пік з мережі {p} кВт, ліміт {l} кВт дотримано",
+        "wk_peak_over": "⚠️ Пік з мережі {p} кВт, понад ліміт {l} кВт ≈ {m} хв",
+        "wk_volt": "📈 Середня напруга {v} В, низька напруга {h} год",
+        "wk_days": "Найкращий день: {b} · найгірший: {w}",
+        "wk_batt": "🔋 Реальна ємність батареї ≈ {k} кВт·год ({p}% від паспортної)",
+        "wk_batt_low": "⚠️ Батарея помітно втратила ємність",
+        "wk_peak_hour": "⏰ Найбільше споживаєте о {h}:00 (≈ {p})",
+        "bf_usual": "🧠 За вашим звичним споживанням по годинах: <b>{d}</b> (до ≈ {at})",
+        "ask_nokey": "Напишіть питання, і я відповім, щойно в .env з'явиться DEEPSEEK_API_KEY. А поки: ⚡ стан, 🔋 батарея, 🗓 графік.",
+        "ask_fail": "Не вдалося отримати відповідь. Спробуйте ще раз трохи згодом.",
+        "btn_share": "📤 Надіслати запрошення",
+        "invite_share": "Запрошення до бота про світло й батарею",
+        "whatsnew": "✨ <b>Бот оновився</b>\n\n⚡ Стан тепер картинкою: напруга, батарея й графік на день\n📌 Жива панель: закріплене повідомлення оновлюється саме (⋯ Ще)\n✨ Застосунок: кнопка біля поля вводу, графіки й налаштування\n🔋 На скільки вистачить батареї: кнопка 🔋\n🚨 Сповіщення про аварійні відключення\n🌙 Тихі години 23:00–07:00",
+        "btn_dash": "📌 Жива панель",
+        "btn_refresh": "↻ Оновити",
+        "btn_charge": "⚙️ Зарядка",
+        "btn_invite": "🔗 Запросити",
+        "btn_users": "👥 Доступ",
+        "placeholder": "Світло, батарея, графік…",
+        "menu": "<b>Меню</b>\n📌 Жива панель: одне закріплене повідомлення, яке оновлюється само.\n🌙 Тихі години {q}: повідомлення без звуку, кроки зарядки не надсилаються. Про світло й аварійні відключення сповіщаю завжди.",
+        "dash_caption": "📌 <b>Жива панель</b> · оновлюється сама · {t}",
+        "dash_refreshing": "Оновлюю…",
+        "card_step": "крок {l} з {n}",
+        "card_test": "тест",
+        "bf_title": "🔋 <b>Батарея {soc}%</b> · доступно ≈ {kwh} з {tot} кВт·год (до {e}%)",
+        "bf_now": "⏳ Зараз будинок {p}: вистачить на <b>{d}</b> (до ≈ {at})",
+        "bf_avg": "📉 Середнє за 3 год {p}: на <b>{d}</b> (до ≈ {at})",
+        "bf_peak": "⚠️ Якщо як у пік {p}: на {d} (до ≈ {at})",
+        "bf_full": "⬆️ Заряджається {p}: повна через {d} (≈ {at})",
+        "bf_unknown": "🔋 Немає даних про батарею від інвертора.",
+        "btn_stats": "📊 Статистика",
+        "btn_chart": "📈 Графік",
+        "battery": "🔋 {soc}",
+        "charging": "⬆️ заряджається {p}",
+        "discharging": "⬇️ віддає {p}",
+        "load": "🏠 будинок {p}",
+        "left": "⏳ вистачить ≈ на {d}",
+        "low_batt": "🪫 <b>Батарея {soc}%</b>, світла немає вже {d}",
+        "batt_short": "⚠️ <b>Батареї може не вистачити</b> до {t}: при такому споживанні сяде ≈ о {e}",
+        "batt_ok_till": "✅ Батареї вистачить до {t}, коли за графіком повернеться світло",
+        "volt_low": "⚠️ <b>Низька напруга в мережі: {v}</b>",
+        "volt_high": "⚠️ <b>Висока напруга в мережі: {v}</b>",
+        "volt_ok": "✅ Напруга знову в нормі: {v}",
+        "stats_title": "📊 <b>Статистика відключень</b>",
+        "stats_line": "<b>{name}:</b> без світла {d}",
+        "stats_count": " ({n} відкл., найдовше {l})",
+        "stats_none": "<b>{name}:</b> світло було весь час",
+        "stats_nodata": "<b>{name}:</b> ще немає даних",
+        "stats_volt": "   Напруга: мін {a} / сер {b} / макс {c}",
+        "today": "Сьогодні", "yesterday": "Вчора", "week": "7 днів",
+        "summary": "🌙 <b>Підсумок дня</b>",
+        "no_chart": "Ще недостатньо даних для графіка. Спробуйте за кілька хвилин.",
+        "ch_test": "🧪 <b>Тест:</b> зарядку від мережі змінив би на <b>{a}</b> (напруга {v}, {why})",
+        "ch_live": "⚙️ Зарядка від мережі: <b>{a}</b> (напруга {v}, {why})",
+        "ch_fail": "❗ Не вдалося змінити зарядку на {a}: {e}",
+        "ch_confirmed": "✅ Інвертор підтвердив: зарядка від мережі {a}",
+        "ch_unconfirmed": "⚠️ Команду {a} відправлено, але інвертор не підтвердив (статус {s}). Перевірте в Deye Cloud.",
+        "ch_sent_noid": "⚠️ Команду {a} прийнято Deye Cloud, але без номера замовлення, підтвердження не отримав.",
+        "auto_not_live": "Зараз тестовий режим, налаштування інвертора не змінюються.",
+        "auto_on": "✅ Автокерування зарядкою знову увімкнено.",
+        "auto_off": "⏸ Автокерування вимкнено, повертаю ваші налаштування:",
+        "auto_state_on": "✅ Автокерування увімкнено. /auto off — ручний режим (бот зупиняється, нічого не записує).",
+        "auto_state_off": "⏸ Автокерування на паузі. /auto on щоб увімкнути.",
+        "auto_peak_off": "• ліміт споживання з мережі вимкнено",
+        "auto_max": "• макс. струм заряду батареї {a} А, як було",
+        "max_set": "⚙️ Макс. струм заряду батареї: {old} А → <b>{new} А</b>, щоб зарядка могла дійти до 5,5 кВт",
+        "max_what": "макс. струм заряду {a} А",
+        "auto_gc_off": "• зарядку від мережі вимкнено, як було",
+        "auto_gc_amps": "• зарядка від мережі {a} А, як було",
+        "auto_gc_unknown": "• попередній струм зарядки невідомий, перевірте в Deye Cloud",
+        "auto_resume_hint": "Увімкнути знову: /auto on",
+        "restore_btn": "↩️ Повернути мої налаштування",
+        "restore_ask": "Вимкнути автокерування зарядкою і повернути налаштування інвертора, які були до нього?",
+        "restore_yes": "Так, повернути",
+        "restore_no": "Скасувати",
+        "restore_cancel": "Гаразд, нічого не змінюю.",
+        "restore_owner_only": "Тільки власник бота може це зробити.",
+        "ch_off": "вимкнено",
+        "ch_up": "напруга тримається, крок вгору",
+        "ch_outage": "світло зникло: почнемо з малого струму, коли повернеться",
+        "ch_limit_down": "будинок споживає багато, тримаю мережу до {kw} кВт",
+        "ch_limit_up": "споживання впало, в межах {kw} кВт можна більше",
+        "ch_down": "напруга просіла, крок вниз",
+        "ch_status": "⚙️ <b>Керування зарядкою</b>: {mode}\nЗараз: {a} (рівень {lvl} з {n})\nСмуги: {bands}\nМакс: {max} А, крок вгору після {hold} хв стабільної напруги",
+        "ch_limit": "Ліміт споживання з мережі: {kw} кВт{note}",
+        "ch_limit_test": " (тест: лише рахую)",
+        "ch_applied": "Остання команда (з урахуванням ліміту): {a}",
+        "ch_started": "🧪 Керування зарядкою запущено в <b>тестовому режимі</b>: я лише писатиму, що змінив би, налаштування інвертора не змінюються.\nЗараз напруга {v}. Перший крок буде після {hold} хв стабільної напруги.",
+        "ch_mode": {"off": "вимкнено", "test": "🧪 тест (налаштування не змінюються)", "on": "✅ увімкнено"},
+        "btn_sched": "🗓 Графік",
+        "sch_title": "🗓 <b>Графік відключень, черга {q}</b>",
+        "sch_day": "<b>{d}:</b>",
+        "sch_off": "   🔌 Немає світла: {r}",
+        "sch_on": "   💡 Світло: {r}",
+        "sch_none_day": "   ✅ Відключень не заплановано",
+        "sch_unknown": "Графіка на сьогодні й завтра ще немає в каналі.",
+        "sch_now_off": "🗓 За графіком зараз відключення до {t}",
+        "sch_next_off": "🗓 За графіком наступне відключення о {t}{day}",
+        "sch_next_on": "🗓 За графіком світло з {t}",
+        "sch_tomorrow": " (завтра)",
+        "sch_new": "🗓 <b>Новий графік на {d}</b> (черга {q})",
+        "sch_changed": "🔄 <b>Графік на {d} змінився</b> (черга {q})",
+        "sch_notice": "📢 <b>Повідомлення від енергокомпанії:</b>\n{t}",
+        "sch_remind": "⏰ За графіком о {t} відключення світла (до {e})",
+        "sch_src": "Джерело: t.me/{c}",
+        "sch_em_on": "🚨 <b>Екстрені аварійні відключення{c}</b>\nГрафіки погодинних відключень зараз не діють. Світло можуть вимкнути будь-коли.",
+        "sch_em_off": "✅ <b>Аварійні відключення скасовано{c}</b>\nПовертаються графіки погодинних відключень.",
+        "sch_em_banner": "🚨 <b>Діють аварійні відключення{c}</b> з {t}. Графік нижче зараз не діє.",
+        "req_sent": "Запит на доступ надіслано власнику бота. Я напишу, коли він підтвердить.",
+        "invite": "🔗 <b>Посилання-запрошення</b> (одноразове, діє 7 днів):\n{link}\n\nПерешліть його людині: вона відкриє бота й одразу отримає доступ.",
+        "invite_used": "✅ {name} приєднався за запрошенням.",
+        "req_owner": "🙋 <b>{name}</b> просить доступ до бота (id <code>{id}</code>).",
+        "req_ok_btn": "✅ Дозволити", "req_no_btn": "❌ Відхилити",
+        "req_approved": "✅ Доступ надано: {name}",
+        "req_denied": "❌ Відхилено: {name}",
+        "req_you_ok": "✅ Власник надав вам доступ!",
+        "req_you_no": "Власник відхилив запит на доступ.",
+        "users": "👥 <b>Мають доступ</b>\n{u}\n\nНатисніть ✕, щоб забрати доступ.",
+        "revoked": "Доступ забрано: {id}",
+        "on": "💡 <b>Світло з'явилося!</b> · {v}",
+        "off": "🔌 <b>Світло зникло</b>",
+        "was_off": "Не було {d}",
+        "was_on": "Було {d}",
+        "now": "⚡ <b>{v}</b>",
+        "phases": "Фази: {p}",
+        "freq": " · {f} Гц",
+        "status_on": "💡 Світло є",
+        "status_off": "🔌 Світла немає",
+        "status_unknown": "❔ Стан невідомий",
+        "since": " з {t} · {d}",
+        "data_time": "<i>Дані інвертора: {t}, {d} тому</i>",
+        "stale": "⚠️ Дані старі: інвертор не оновлювався {d}. Можливо, немає зв'язку з Deye Cloud.",
+        "offline": "⚠️ Deye Cloud показує інвертор офлайн.",
+        "stale_alert": "⚠️ Немає свіжих даних від інвертора вже {d}. Сповіщення про світло можуть затримуватися.",
+        "stale_ok": "✅ Дані від інвертора знову надходять.",
+        "error": "❗ Не вдалося отримати дані з Deye Cloud: {e}",
+        "start": "Привіт! Я надсилатиму сповіщення, коли світло з'являється і зникає.\nНатисніть «⚡ Напруга» або /voltage, щоб перевірити напругу зараз.\n/stop — вимкнути сповіщення.",
+        "stop": "Сповіщення вимкнено. /start — увімкнути знову.",
+        "denied": "⛔ Немає доступу. Попросіть власника бота надіслати вам запрошення (/invite).",
+        "denied_group": "⛔ Бот ще не підключений до цієї групи. Власник бота має надіслати тут /start.",
+        "no_keys": "Інвертор не повідомляє напругу мережі (немає ключа GridVoltage…). Вкажіть GRID_VOLTAGE_KEYS у .env, див. /keys.",
+        "keys": "Ключі інвертора {sn}, пов'язані з мережею/напругою:\n{k}\n\nЗараз використовуються: {used}",
+        "h": "год", "m": "хв", "lt1m": "менше хвилини",
+        "v": "В", "w": "Вт", "kw": "кВт",
+    },
+    "en": {
+        "btn": "⚡ Voltage",
+        "btn_batt": "🔋 Battery",
+        "btn_more": "⋯ More",
+        "btn_app": "✨ App",
+        "air_on": "🚨 <b>{k}</b> · {p}\nGo to a shelter.",
+        "btn_air_on": "🚨 Alerts: on ✓", "btn_air_off": "🔕 Alerts: off",
+        "air_pref_on": "🚨 Air-raid alerts for Dnipro are on for this chat.",
+        "air_pref_off": "🔕 Air-raid alerts are off for this chat. Turn back on: ⋯ More or /alerts on.",
+        "air_group_owner": "In a group, the bot owner turns alerts on or off.",
+        "air_not_set": "(Alerts start once the owner connects the source.)",
+        "air_threat": "Threat: {x}",
+        "air_more": "⚠️ <b>New threat</b>: {x}",
+        "air_off": "✅ <b>All clear</b> · {p}\nLasted {d}.",
+        "air_now": "🚨 <b>{k}</b> · {p} since {s}",
+        "btn_week": "🗓 Weekly summary",
+        "btn_weather": "🌤 Weather",
+        "wx_title": "<b>🌤 Weather, {p}</b>",
+        "wx_now": "Now {i} {t}°, {d}",
+        "wx_day": "{n}: {i} {lo}…{hi}°, {d}{g}",
+        "wx_gust": ", gusts up to {g} km/h",
+        "wx_today": "Today", "wx_tomorrow": "Tomorrow", "wx_after": "Day after",
+        "wx_risk": "⚠️ {n}: {r}. The grid may go down, better keep the battery charged.",
+        "wx_risk_frost": "frost down to {t}°", "wx_risk_wind": "wind up to {g} km/h", "wx_risk_storm": "{d}",
+        "wx_none": "No forecast yet.",
+        "wx_cold": "Frost down to {t}° during the outage: +{m}% reserve for heating.",
+        "btn_tune": "🎛 Tune steps",
+        "gap": "⚠️ The bot was offline from {a} to {b} ({d}). The Mac was probably asleep or offline. Alerts from that time may be missing.",
+        "anom_load": "⚠️ <b>Unusually high load: {p}</b>. At this hour it is usually up to {u}. Check if something was left on.",
+        "pc_offer": "🔋 <b>Worth topping up</b>: scheduled outage {s}–{e} (in {h}). At your usual load it needs ≈ {need} kWh, the battery has ≈ {have}. I suggest charging to {soc}%.",
+        "pc_yes": "⚡ Charge faster", "pc_no": "No thanks",
+        "pc_started": "⚡ Topping up: stepping up every minute as far as voltage and the 7 kW limit allow.",
+        "tune_wait": "🎛 Still learning your grid ({d} of the 2 days needed). I'll suggest steps when there's enough data.",
+        "tune_text": "🎛 <b>Charge steps fitted to your grid</b>\nOver 2 weeks the voltage was usually {p50} V, low {p10} V, high {p90} V.{drop}\nNow: {now}\nSuggested: <b>{new}</b>, stepping up every {hold} min.",
+        "tune_drop": "\nRight after an outage the voltage is ≈ {v} V lower.",
+        "tune_same": "✅ Your current steps already fit.",
+        "tune_yes": "✅ Apply", "tune_no": "Keep as is",
+        "tune_done": "✅ New steps applied.",
+        "wk_title": "🗓 <b>Weekly summary</b>",
+        "wk_out": "🔌 {n} outages, {h} h without power{tr}",
+        "wk_more": " ({d} h more than last week)", "wk_less": " ({d} h less than last week)", "wk_same": " (same as last week)",
+        "wk_house": "🏠 House used {k} kWh (≈ {d} a day)",
+        "wk_grid": "⚡ Took {k} kWh from the grid",
+        "wk_charged": "🔋 Battery charged {k} kWh from the grid",
+        "wk_peak_ok": "✅ Grid peak {p} kW, the {l} kW limit held",
+        "wk_peak_over": "⚠️ Grid peak {p} kW, over the {l} kW limit for ≈ {m} min",
+        "wk_volt": "📈 Average voltage {v} V, low voltage for {h} h",
+        "wk_days": "Best day: {b} · worst: {w}",
+        "wk_batt": "🔋 Real battery capacity ≈ {k} kWh ({p}% of rated)",
+        "wk_batt_low": "⚠️ The battery has lost noticeable capacity",
+        "wk_peak_hour": "⏰ You use the most at {h}:00 (≈ {p})",
+        "bf_usual": "🧠 At your usual hour-by-hour load: <b>{d}</b> (until ≈ {at})",
+        "ask_nokey": "Type a question and I'll answer once DEEPSEEK_API_KEY is in .env. Meanwhile: ⚡ status, 🔋 battery, 🗓 schedule.",
+        "ask_fail": "Couldn't get an answer. Please try again a bit later.",
+        "btn_share": "📤 Send invite",
+        "invite_share": "Invite to the power and battery bot",
+        "whatsnew": "✨ <b>The bot got an upgrade</b>\n\n⚡ Status is now a picture: voltage, battery and today's schedule\n📌 Live panel: a pinned message that updates itself (⋯ More)\n✨ App: button next to the message box, charts and settings\n🔋 Battery time left: the 🔋 button\n🚨 Emergency outage alerts\n🌙 Quiet hours 23:00–07:00",
+        "btn_dash": "📌 Live panel",
+        "btn_refresh": "↻ Refresh",
+        "btn_charge": "⚙️ Charging",
+        "btn_invite": "🔗 Invite",
+        "btn_users": "👥 Access",
+        "placeholder": "Power, battery, schedule…",
+        "menu": "<b>Menu</b>\n📌 Live panel: one pinned message that updates itself.\n🌙 Quiet hours {q}: messages arrive silently and charge steps are not sent. Power on/off and emergency outages always notify.",
+        "dash_caption": "📌 <b>Live panel</b> · updates itself · {t}",
+        "dash_refreshing": "Refreshing…",
+        "card_step": "step {l} of {n}",
+        "card_test": "test",
+        "bf_title": "🔋 <b>Battery {soc}%</b> · ≈ {kwh} of {tot} kWh usable (down to {e}%)",
+        "bf_now": "⏳ House now {p}: lasts <b>{d}</b> (until ≈ {at})",
+        "bf_avg": "📉 3 h average {p}: <b>{d}</b> (until ≈ {at})",
+        "bf_peak": "⚠️ At peak {p}: {d} (until ≈ {at})",
+        "bf_full": "⬆️ Charging {p}: full in {d} (≈ {at})",
+        "bf_unknown": "🔋 No battery data from the inverter.",
+        "btn_stats": "📊 Stats",
+        "btn_chart": "📈 Chart",
+        "battery": "🔋 {soc}",
+        "charging": "⬆️ charging {p}",
+        "discharging": "⬇️ supplying {p}",
+        "load": "🏠 house {p}",
+        "left": "⏳ lasts ≈ {d}",
+        "low_batt": "🪫 <b>Battery {soc}%</b>, grid has been off for {d}",
+        "batt_short": "⚠️ <b>The battery may not last</b> until {t}: at this load it runs out ≈ {e}",
+        "batt_ok_till": "✅ The battery will last until {t}, when power is due back",
+        "volt_low": "⚠️ <b>Low grid voltage: {v}</b>",
+        "volt_high": "⚠️ <b>High grid voltage: {v}</b>",
+        "volt_ok": "✅ Grid voltage is back to normal: {v}",
+        "stats_title": "📊 <b>Outage stats</b>",
+        "stats_line": "<b>{name}:</b> off for {d}",
+        "stats_count": " ({n} outages, longest {l})",
+        "stats_none": "<b>{name}:</b> grid was on all the time",
+        "stats_nodata": "<b>{name}:</b> no data yet",
+        "stats_volt": "   Voltage: min {a} / avg {b} / max {c}",
+        "today": "Today", "yesterday": "Yesterday", "week": "7 days",
+        "summary": "🌙 <b>Daily summary</b>",
+        "no_chart": "Not enough data for a chart yet. Try again in a few minutes.",
+        "ch_test": "🧪 <b>Test:</b> would set grid charging to <b>{a}</b> (voltage {v}, {why})",
+        "ch_live": "⚙️ Grid charging set to <b>{a}</b> (voltage {v}, {why})",
+        "ch_fail": "❗ Could not set grid charging to {a}: {e}",
+        "ch_confirmed": "✅ Inverter confirmed: grid charging {a}",
+        "ch_unconfirmed": "⚠️ Sent {a}, but the inverter did not confirm (status {s}). Check Deye Cloud.",
+        "ch_sent_noid": "⚠️ Deye Cloud accepted {a} but gave no order id, so it could not be confirmed.",
+        "auto_not_live": "Test mode: inverter settings are not being changed.",
+        "auto_on": "✅ Automatic charge control is on again.",
+        "auto_off": "⏸ Automatic control off, restoring your settings:",
+        "auto_state_on": "✅ Automatic charge control is on. /auto off = manual (the bot stops and writes nothing).",
+        "auto_state_off": "⏸ Automatic charge control is paused. /auto on resumes it.",
+        "auto_peak_off": "• grid draw limit turned off",
+        "auto_max": "• battery max charge current {a} A, as before",
+        "max_set": "⚙️ Battery max charge current: {old} A → <b>{new} A</b>, so charging can reach 5.5 kW",
+        "max_what": "max charge current {a} A",
+        "auto_gc_off": "• grid charging off, as before",
+        "auto_gc_amps": "• grid charging {a} A, as before",
+        "auto_gc_unknown": "• previous grid charge current unknown, check Deye Cloud",
+        "auto_resume_hint": "Turn it back on: /auto on",
+        "restore_btn": "↩️ Restore my settings",
+        "restore_ask": "Turn off automatic charge control and put back the inverter settings you had before?",
+        "restore_yes": "Yes, restore",
+        "restore_no": "Cancel",
+        "restore_cancel": "OK, nothing changed.",
+        "restore_owner_only": "Only the bot owner can do this.",
+        "ch_off": "off",
+        "ch_up": "voltage holding, step up",
+        "ch_outage": "grid is off: start low when it returns",
+        "ch_limit_down": "house uses a lot, keeping the grid under {kw} kW",
+        "ch_limit_up": "house uses less now, more fits under {kw} kW",
+        "ch_down": "voltage sagged, step down",
+        "ch_status": "⚙️ <b>Charge control</b>: {mode}\nNow: {a} (level {lvl} of {n})\nBands: {bands}\nMax: {max} A, step up after {hold} min of steady voltage",
+        "ch_limit": "Grid draw limit: {kw} kW{note}",
+        "ch_limit_test": " (test: only calculated)",
+        "ch_applied": "Last command (after the limit): {a}",
+        "ch_started": "🧪 Charge control started in <b>test mode</b>: I only report what I would change; inverter settings stay as they are.\nVoltage now {v}. The first step comes after {hold} min of steady voltage.",
+        "ch_mode": {"off": "off", "test": "🧪 test (no settings change)", "on": "✅ on"},
+        "btn_sched": "🗓 Schedule",
+        "sch_title": "🗓 <b>Outage schedule, queue {q}</b>",
+        "sch_day": "<b>{d}:</b>",
+        "sch_off": "   🔌 Off: {r}",
+        "sch_on": "   💡 On: {r}",
+        "sch_none_day": "   ✅ No outages planned",
+        "sch_unknown": "No schedule for today or tomorrow in the channel yet.",
+        "sch_now_off": "🗓 Scheduled outage now, until {t}",
+        "sch_next_off": "🗓 Next scheduled outage at {t}{day}",
+        "sch_next_on": "🗓 Scheduled power from {t}",
+        "sch_tomorrow": " (tomorrow)",
+        "sch_new": "🗓 <b>New schedule for {d}</b> (queue {q})",
+        "sch_changed": "🔄 <b>Schedule for {d} changed</b> (queue {q})",
+        "sch_notice": "📢 <b>Notice from the power company:</b>\n{t}",
+        "sch_remind": "⏰ Scheduled outage at {t} (until {e})",
+        "sch_src": "Source: t.me/{c}",
+        "sch_em_on": "🚨 <b>Emergency outages{c}</b>\nHourly schedules are suspended. Power can go off at any time.",
+        "sch_em_off": "✅ <b>Emergency outages cancelled{c}</b>\nHourly schedules apply again.",
+        "sch_em_banner": "🚨 <b>Emergency outages in effect{c}</b> since {t}. The schedule below is suspended.",
+        "req_sent": "Your request was sent to the bot owner. I'll tell you when they answer.",
+        "invite": "🔗 <b>Invite link</b> (one use, valid 7 days):\n{link}\n\nSend it to the person: they open the bot and get access right away.",
+        "invite_used": "✅ {name} joined with an invite.",
+        "req_owner": "🙋 <b>{name}</b> asks for access to the bot (id <code>{id}</code>).",
+        "req_ok_btn": "✅ Allow", "req_no_btn": "❌ Deny",
+        "req_approved": "✅ Access given: {name}",
+        "req_denied": "❌ Denied: {name}",
+        "req_you_ok": "✅ The owner gave you access!",
+        "req_you_no": "The owner denied your request.",
+        "users": "👥 <b>Have access</b>\n{u}\n\nTap ✕ to remove someone.",
+        "revoked": "Access removed: {id}",
+        "on": "💡 <b>Grid power is back!</b> · {v}",
+        "off": "🔌 <b>Grid power is off</b>",
+        "was_off": "It was off for {d}",
+        "was_on": "It was on for {d}",
+        "now": "⚡ <b>{v}</b>",
+        "phases": "Phases: {p}",
+        "freq": " · {f} Hz",
+        "status_on": "💡 Grid on",
+        "status_off": "🔌 Grid off",
+        "status_unknown": "❔ State unknown",
+        "since": " since {t} · {d}",
+        "data_time": "<i>Inverter data: {t}, {d} ago</i>",
+        "stale": "⚠️ Data is old: the inverter has not updated for {d}. It may have lost its connection to Deye Cloud.",
+        "offline": "⚠️ Deye Cloud shows the inverter as offline.",
+        "stale_alert": "⚠️ No fresh data from the inverter for {d}. Grid alerts may be delayed.",
+        "stale_ok": "✅ The inverter is sending data again.",
+        "error": "❗ Could not get data from Deye Cloud: {e}",
+        "start": "Hi! I will message you when grid power comes on and goes off.\nTap “⚡ Voltage” or send /voltage to check the voltage now.\n/stop turns alerts off.",
+        "stop": "Alerts are off. /start turns them on again.",
+        "denied": "⛔ No access. Ask the bot owner for an invite (/invite).",
+        "denied_group": "⛔ The bot is not connected to this group yet. The bot owner has to send /start here.",
+        "no_keys": "The inverter reports no grid voltage (no GridVoltage… key). Set GRID_VOLTAGE_KEYS in .env, see /keys.",
+        "keys": "Grid and voltage keys of inverter {sn}:\n{k}\n\nIn use now: {used}",
+        "h": "h", "m": "min", "lt1m": "under a minute",
+        "v": "V", "w": "W", "kw": "kW",
+    },
+}
+
+
+def fmt_duration(seconds: float, t: dict) -> str:
+    minutes = int(max(0, seconds) // 60)
+    if minutes < 1:
+        return t["lt1m"]
+    h, m = divmod(minutes, 60)
+    if h and m:
+        return f"{h} {t['h']} {m} {t['m']}"
+    if h:
+        return f"{h} {t['h']}"
+    return f"{m} {t['m']}"
+
+
+# ----------------------------------------------------------------------------
+# Grid logic (pure, unit-tested)
+# ----------------------------------------------------------------------------
+def grid_voltages(reading: Reading, keys: list[str]) -> dict[str, float]:
+    keys = keys or reading.grid_voltage_keys()
+    out = {}
+    for k in keys:
+        v = reading.number(k)
+        if v is not None:
+            out[k] = v
+    return out
+
+
+def classify(voltage: float | None, previous: str | None, on_v: float, off_v: float) -> str | None:
+    """'on' / 'off' with hysteresis; between thresholds keep the previous state."""
+    if voltage is None:
+        return previous
+    if voltage >= on_v:
+        return "on"
+    if voltage < off_v:
+        return "off"
+    return previous
+
+
+def grid_unusable(r) -> str | None:
+    """Voltage alone can lie: a dead line can float at 150+ V. 'frequency' when the grid frequency is
+    far from 50 Hz (not a real grid: counts as off); 'relay' when the inverter keeps its grid relay open
+    (grid there but not used, e.g. out of its voltage range or still in the reconnect delay)."""
+    f = r.number("GridFrequency")
+    if f is not None and f > 1 and not (45.0 <= f <= 55.0):
+        return "frequency"
+    rel = r.values.get("GridRelayStatus")
+    if rel and str(rel[0]).strip().lower() in ("break", "open", "off", "disconnected"):
+        return "relay"
+    return None
+
+
+def voltage_alert_state(v: float, previous: str | None, low: float, high: float, margin: float = 5) -> str | None:
+    """'low' / 'high' / None (normal), with a margin so it does not flap."""
+    if low and v < low:
+        return "low"
+    if high and v > high:
+        return "high"
+    if previous == "low" and low and v < low + margin:
+        return "low"
+    if previous == "high" and high and v > high - margin:
+        return "high"
+    return None
+
+
+@dataclass
+class Battery:
+    soc: float | None
+    power: float | None  # W, positive = discharging, negative = charging (Deye's sign)
+    load: float | None   # W used by the house (backup output)
+    hours_left: float | None
+
+
+def battery_kwh(r: Reading, cfg: Config) -> float | None:
+    kwh = cfg.battery_kwh
+    if not kwh:
+        ah = r.number(cfg.battery_capacity_key)
+        volts = r.number(cfg.battery_voltage_key) or 51.2
+        if ah:
+            kwh = ah * (volts if 40 <= volts <= 60 else 51.2) / 1000
+    return kwh or None
+
+
+def battery_info(r: Reading, cfg: Config) -> Battery:
+    soc = r.number(cfg.soc_key)
+    power = r.number(cfg.battery_power_key)
+    load = r.number(cfg.load_key)
+    hours = None
+    kwh = battery_kwh(r, cfg)
+    draw = power if power is not None and power > 0 else (load / 0.95 if load else None)
+    if soc is not None and kwh and draw and draw > 30:
+        usable = kwh * max(0.0, soc - cfg.battery_empty) / 100
+        hours = usable * 1000 / draw
+    return Battery(soc, power, load, hours)
+
+
+class Obj_ctx:
+    """Minimal stand-in for a handler context when only .bot is needed."""
+    def __init__(self, bot, application=None):
+        self.bot = bot
+        self.application = application
+
+
+class State:
+    """Persisted between restarts so a restart never sends a false alert."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.grid: str | None = None  # 'on' | 'off' | None
+        self.since: float | None = None
+        self.chats: set[int] = set()
+        self.owner_claimed = False
+        self.owners: set[int] = set()  # Telegram user ids allowed to add chats
+        self.approved: dict[str, str] = {}  # user id -> name, approved by an owner
+        self.stale_alerted = False
+        self.pending: str | None = None
+        self.pending_count = 0
+        self.pending_last_collected: float | None = None
+        self.battery_alerted: list[int] = []  # low-battery thresholds already sent this outage
+        self.volt_alert: str | None = None    # 'low' / 'high' while an alert is active
+        self.volt_pending: str | None = None
+        self.volt_pending_count = 0
+        self.last_collected: float | None = None
+        self.last_ok: float = time.time()
+        self.load()
+
+    def load(self) -> None:
+        try:
+            d = json.loads(self.path.read_text())
+        except (OSError, ValueError):
+            return
+        self.grid = d.get("grid")
+        self.since = d.get("since")
+        self.chats = {int(c) for c in d.get("chats", [])}
+        self.owner_claimed = bool(d.get("owner_claimed"))
+        self.owners = {int(u) for u in d.get("owners", [])}
+        self.approved = dict(d.get("approved", {}))
+        if self.owner_claimed and not self.owners:  # state from an older version
+            self.owners = {c for c in self.chats if c > 0}
+        self.stale_alerted = bool(d.get("stale_alerted"))
+        self.battery_alerted = list(d.get("battery_alerted", []))
+        self.volt_alert = d.get("volt_alert")
+
+    def save(self) -> None:
+        safeio.write_json(self.path, {
+            "grid": self.grid, "since": self.since, "chats": sorted(self.chats),
+            "owner_claimed": self.owner_claimed,
+            "owners": sorted(self.owners), "stale_alerted": self.stale_alerted,
+            "battery_alerted": self.battery_alerted, "volt_alert": self.volt_alert,
+            "approved": self.approved,
+        }, durable=True, indent=2)
+
+    def observe(self, new: str | None, at: float, collected: float | None, confirm: int) -> str | None:
+        """Feed one classified reading. Returns 'on'/'off' when the grid state
+        changes and an alert should go out, else None."""
+        if new is None:
+            return None
+        if self.grid is None:  # first ever reading: remember it, no alert
+            self.grid, self.since = new, at
+            self.pending, self.pending_count = None, 0
+            self.save()
+            return None
+        if new == self.grid:
+            self.pending, self.pending_count = None, 0
+            return None
+        # A different state: count it only once per inverter upload.
+        if new != self.pending:
+            self.pending, self.pending_count, self.pending_last_collected = new, 1, collected
+        elif collected is None or collected != self.pending_last_collected:
+            self.pending_count += 1
+            self.pending_last_collected = collected
+        if self.pending_count < confirm:
+            return None
+        self.grid, self.since = new, at
+        self.pending, self.pending_count = None, 0
+        self.save()
+        return new
+
+
+# ----------------------------------------------------------------------------
+# Bot
+# ----------------------------------------------------------------------------
+def _photo_id(msg) -> str | None:
+    """Telegram file_id of the largest size of a sent photo, to resend it without uploading again."""
+    try:
+        fid = msg.photo[-1].file_id
+        return fid if isinstance(fid, str) else None
+    except (AttributeError, IndexError, TypeError):
+        return None
+
+
+class GridBot:
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self.t = TEXTS[cfg.lang]
+        self.deye = DeyeClient(cfg.app_id, cfg.app_secret, cfg.login, cfg.password, cfg.base_url)
+        self.state = State(cfg.state_file)
+        self.history = History(cfg.history_file)
+        if self.state.grid and self.state.since:
+            self.history.add_event(self.state.since, self.state.grid)
+        self.sn = cfg.device_sn
+        self.ramp = None
+        settings.load_overrides(cfg)          # widget changes (settings_override.json) win over .env
+        self.inbox = Inbox(Path(cfg.state_file).parent)
+        if cfg.charge_mode in ("test", "on"):
+            self.ramp = self._build_ramp()
+        self._ramp_mem_file = Path(cfg.state_file).with_name("ramp_memory.json")
+        if self.ramp:
+            self.ramp.load_state(safeio.read_json(self._ramp_mem_file, {}) or {})   # learned line sag + pauses
+            # a restart or deploy while charging keeps the reached current (user 23:48: never back to 5 A
+            # while the grid is on); only an outage starts from the minimum again
+            mem = safeio.read_json(self._ramp_mem_file, {}) or {}
+            if (self.state.grid == "on" and isinstance(mem.get("level"), int)
+                    and time.time() - float(mem.get("saved_at") or 0) < 600):
+                self.ramp.level = max(0, min(mem["level"], len(self.ramp.bands)))
+                self.ramp.changed_at = time.time()
+        self._limit_applied = False
+        self._backup_file = Path(cfg.state_file).with_name("charge_backup.json")
+        self._pause_file = Path(cfg.state_file).with_name("charge_paused.json")
+        if FAILOVER:
+            # standby on the Mac while the server is down: alerts only, never touch the inverter
+            cfg.charge_mode = "test"
+            cfg.miniapp = False                      # the server's Mini App address stays as it is
+            cfg.healthcheck_url = ""
+        self._live_mode = cfg.charge_mode == "on"
+        if self._live_mode and self._pause_file.exists():
+            cfg.charge_mode = "test"   # paused with /auto off; /auto on resumes
+        self._confirmed_once = False
+        self._order_wait = 10.0
+        self._max_checked = False
+        self.miniapp = None
+        self._tg_bot = None
+        self._announced = False
+        self._code_seen: float | None = None
+        self.profile: smart.LoadProfile | None = None
+        self._profile_at = 0.0
+        self._anomaly_at: dict[str, float] = {}
+        self._precharge: dict | None = None
+        self._precharge_offered: set[float] = set()
+        self._prev_live = None
+        air = (airalert.AirAlerts(cfg.alerts_token, cfg.air_oblast_uid, cfg.air_place, cfg.ua_alarm_key,
+                                  cfg.ua_alarm_regions, cfg.air_free_source, cfg.tz) if cfg.air_alerts else None)
+        self.air = air if air and air.sources else None
+        self.neptun = (airalert.Neptun(airalert.OBLASTS.get(cfg.air_oblast_uid, ""), cfg.weather_lat, cfg.weather_lon,
+                                       cfg.neptun_seconds)
+                       if self.air and cfg.neptun and cfg.air_oblast_uid in airalert.OBLASTS else None)
+        self.weather = weather.Weather(cfg.weather_lat, cfg.weather_lon, cfg.tz) if cfg.weather else None
+        self._hc_last: float = 0.0
+        self._awake_since = time.time()   # when the bot last started or the Mac woke up
+        self._started_at = time.time()
+        self._card_cache: tuple | None = None
+        # one pooled HTTP client for the side services (alerts, weather, watchdog, DeepSeek):
+        # connections and TLS sessions are reused instead of a new handshake on every check
+        self.http = httpx.AsyncClient(timeout=httpx.Timeout(15, connect=8), follow_redirects=True,
+                                      limits=httpx.Limits(max_connections=8, max_keepalive_connections=4,
+                                                          keepalive_expiry=60),
+                                      headers={"User-Agent": "deye-grid-bot"})
+        if self.air:
+            self.air.client = self.http
+        if self.neptun:
+            self.neptun.client = self.http
+        if self.weather:
+            self.weather.client = self.http
+        self._proc: dict = {}
+        self._last_tick = time.time()
+        self._air_fails = 0
+        try:
+            self._prev_live = json.loads(cfg.state_file.with_name("live.json").read_text()).get("written")
+        except (OSError, ValueError):
+            pass
+        self._tuning_file = Path(cfg.state_file).with_name("tuning.json")
+        if self.ramp and self._tuning_file.exists():
+            try:
+                tun = json.loads(self._tuning_file.read_text())
+                self.ramp.bands = self._ramp_bands(tun["bands"])
+                cfg.charge_bands = tun["bands"]
+                if tun.get("hold"):
+                    cfg.charge_hold_minutes = tun["hold"]
+                    self.ramp.hold_seconds = self._step_hold(tun["hold"])
+                if tun.get("gap"):
+                    self.ramp.min_gap_seconds = self._step_gap(float(tun["gap"]))
+            except Exception as e:
+                log.warning("Ignoring tuning.json: %s", e)
+        self._poll_error: str | None = None
+        self._last_decision: dict | None = None
+        self._ramp_announced = False
+        self._fails = 0
+        self._skip_until = 0.0
+        self._last_ok_poll: float | None = None
+        self._started = time.time()
+        self._applied_amps: int | None = None
+        self._verify_scale = 1.0          # tests shrink the read-back waits
+        self._applied_at = 0.0
+        self.sched = ScheduleStore(cfg.schedule_file) if cfg.schedule_channel else None
+        self._requests: set[int] = set()
+        self._cache: tuple[float, Reading] | None = None
+        self._lock = asyncio.Lock()
+        self.stations = Stations(Path(cfg.state_file).resolve().parent, cfg.lang)
+
+    # ---- data ---------------------------------------------------------------
+    async def ensure_sn(self) -> str:
+        if not self.sn:
+            # remembered across restarts: saves the station/device lookup (1-4 s) on every start
+            cache = self.cfg.state_file.with_name("inverter_sn.json")
+            c = safeio.read_json(cache, {}) or {}
+            if c.get("sn") and time.time() - float(c.get("at") or 0) < 7 * 86400:
+                self.sn, self._sn_cached = c["sn"], True
+                return self.sn
+            inverters = await self.deye.find_inverters()
+            if not inverters:
+                raise DeyeError("no inverter found on this Deye account")
+            self.sn, self._sn_cached = inverters[0]["sn"], False
+            safeio.write_json(cache, {"sn": self.sn, "at": time.time()})
+            log.info("Using inverter %s (%s); all: %s", self.sn, inverters[0]["station"], inverters)
+        return self.sn
+
+    LOCAL_KEYS = {"SOC", "GridFrequency", "BatteryPower", "BatteryVoltage", "BatteryCurrent", "Temperature- Battery"}
+    LOCAL_FRESH = 30          # local.json (home Wi-Fi reads, verified against the cloud) younger than this is used
+
+    def local_values(self) -> tuple[float, dict] | None:
+        """Verified home Wi-Fi readings (cloud/mirror.py LocalReader -> local.json), or None."""
+        d = safeio.read_json(self.cfg.state_file.with_name("local.json"), None)
+        if not d or not d.get("ok") or not d.get("verified") or not d.get("at"):
+            return None
+        if time.time() - float(d["at"]) > self.LOCAL_FRESH:
+            return None
+        return float(d["at"]), d.get("values") or {}
+
+    # Only values the home Wi-Fi reads the same as the cloud. Its grid/load power registers see only the
+    # inverter's own side (335 W local vs 3300 W cloud on 2026-12-14), and 108 is not Max A Charge here,
+    # so power totals and charge settings always stay the cloud's.
+    def merge_local(self, r: Reading | None) -> Reading | None:
+        """The cloud reading with the newer home Wi-Fi values on top (seconds old instead of minutes).
+        Without a cloud reading (Deye Cloud down) the last one is reused as the base."""
+        loc = self.local_values()
+        base = r or (self._cache[1] if self._cache else None)
+        if not loc or base is None or (base.collected_at and loc[0] <= base.collected_at):
+            return r
+        at, vals = loc
+        merged = dict(base.values)
+        for k, v in vals.items():
+            if k == "GridVoltageL1L2":
+                for vk in (self.cfg.voltage_keys or base.grid_voltage_keys() or ["GridVoltageL1L2"]):
+                    merged[vk] = (str(v), "V")
+            elif k in self.LOCAL_KEYS:
+                merged[k] = (str(v), base.values.get(k, ("", ""))[1])
+        self._local_used = at
+        return Reading(device_sn=base.device_sn, online=True, collected_at=at, values=merged, alarm=base.alarm)
+
+    async def local_tick(self, context) -> None:
+        """Every 10 s: if the home Wi-Fi shows the grid changed, poll now instead of waiting a minute."""
+        loc = self.local_values()
+        if not loc or loc[0] == getattr(self, "_local_seen", None):
+            return
+        self._local_seen = loc[0]
+        v = loc[1].get("GridVoltageL1L2")
+        if v is not None and self.state.grid is not None and (
+                (self.state.grid == "on" and v < self.cfg.off_voltage) or (self.state.grid == "off" and v >= self.cfg.on_voltage)):
+            log.info("Home Wi-Fi shows %.0f V with the grid %s: polling now", v, self.state.grid)
+            await self.poll(context)
+            return
+        # no change: refresh the shown values (voltage, SOC, battery) every tick for all screens, without a
+        # Deye call; the cache keeps its age, so cloud polls and charging decisions stay on their own schedule
+        if self._cache and not self._lock.locked():
+            m = self.merge_local(self._cache[1])
+            if m is not None and m is not self._cache[1]:
+                self._cache = (self._cache[0], m)
+                self.write_live()
+
+    async def fetch(self, max_cache: float = 0) -> Reading:
+        async with self._lock:
+            if self._cache and time.monotonic() - self._cache[0] < max_cache:
+                return self._cache[1]
+            try:
+                reading = await self.deye.latest(await self.ensure_sn())
+            except Exception:
+                local = self.merge_local(None)        # Deye Cloud down: the home Wi-Fi still knows
+                if local is None:
+                    raise
+                reading = local
+            reading = self.merge_local(reading) or reading
+            self._cache = (time.monotonic(), reading)
+            return reading
+
+    def fmt_v(self, v: float | None) -> str:
+        return "—" if v is None else f"{v:.0f} {self.t['v']}" if v >= 100 or v == 0 else f"{v:.1f} {self.t['v']}"
+
+    def fmt_w(self, w: float | None) -> str:
+        if w is None:
+            return "—"
+        w = abs(w)
+        return f"{w / 1000:.1f} {self.t['kw']}" if w >= 1000 else f"{w:.0f} {self.t['w']}"
+
+    def battery_lines(self, r: Reading, with_left: bool) -> list[str]:
+        t, b = self.t, battery_info(r, self.cfg)
+        lines = []
+        if b.soc is not None:
+            parts = [t["battery"].format(soc=f"<b>{b.soc:.0f}%</b>")]
+            if b.power is not None and abs(b.power) >= 30:
+                parts.append(t["charging" if b.power < 0 else "discharging"].format(p=self.fmt_w(b.power)))
+            lines.append(" · ".join(parts))
+        extra = []
+        if b.load is not None:
+            extra.append(t["load"].format(p=self.fmt_w(b.load)))
+        if with_left and b.hours_left is not None:
+            extra.append(t["left"].format(d=fmt_duration(b.hours_left * 3600, t)))
+        if extra:
+            lines.append(" · ".join(extra))
+        eta = self.charge_eta(r)
+        if eta:
+            lines.append(eta["text"])
+        return lines
+
+    FULL_RESUME_SOC = 99     # after 100 % top up again as soon as it slips to 99 % (user 2026-12-13: always full on grid)
+    # gentle top (user 2026-12-13, after the BMS blocked charging at 0 A when we charged at 95 A to 99 %):
+    # at most 50 A from 90 %, at most 20 A from 95 %, like the battery's original 70 A charging tapered
+    TAPER_STEPS = ()          # replaced by the manufacturer's own end of charge (NATIVE_FROM), user 2026-12-13 09:41
+    # the top of the charge belongs to the inverter + BMS (user 2026-12-13 09:41 "let the original settings work,
+    # the manufacturer made it charge with lower power at the end"): from 90 % the bot puts back the original
+    # Max A Charge (70 A) and grid charge current and stops steering; below 88 % (after an outage) it steers again
+    NATIVE_FROM = 90
+    NATIVE_UNTIL = 88
+
+    async def native_top(self, context, soc: float, v: float) -> None:
+        """Hand the end of the charge to the inverter's original settings, once per handover (backup first)."""
+        orig = self._backup_value("battery", "maxChargeCurrent")
+        orig = int(orig) if orig else 70
+        if getattr(self, "_native", False) and self._applied_amps == orig:
+            return
+        if self.cfg.charge_mode != "on":
+            self._native = True
+            return
+        uk = self.cfg.lang == "uk"
+        snap = await self.backup_before_change("native-top")
+        _, gc = self._backup_grid_amps()
+        try:
+            sn = await self.ensure_sn()
+            await self.deye.set_battery_param(sn, "MAX_CHARGE_CURRENT", orig)
+            if gc:
+                await self.deye.set_grid_charge(sn, max(5, int(gc)))
+        except Exception as e:
+            log.warning("Native top handover failed: %s", e)
+            self._applied_amps = None
+            return
+        first = not getattr(self, "_native", False)
+        self._native = True
+        self._applied_amps, self._applied_at = orig, time.time()
+        self._read_back(context, orig)
+        text = (f"Батарея {soc:.0f}%: кінець заряду веде інвертор і BMS за заводськими налаштуваннями ({orig} А)" if uk else
+                f"Battery {soc:.0f}%: the inverter and BMS finish the charge on the original settings ({orig} A)")
+        self._last_decision = {"at": time.time(), "amps": orig, "level": self.ramp.level if self.ramp else 0,
+                               "reason": "native", "voltage": v, "mode": self.cfg.charge_mode, "text": text}
+        log.info("Native top: Max A Charge %s A, grid charge %s A at %s%%", orig, gc, soc)
+        last = (self.changes() or [{}])[-1]
+        recent = any(c.get("what") == "native-top" and time.time() - c.get("at", 0) < 6 * 3600
+                     for c in self.changes()[-20:])
+        if first and not recent:                       # a restart above 90 % must not repeat the message
+            self.record_change("native-top", "auto", [{"key": "CHARGE_MAX_AMPS", "old": "bot", "new": f"{orig} A (заводські)"}],
+                               snap, revertable=False)
+            await self.notify_owners(context, "🔋 " + html.escape(text), silent=True)
+
+    def taper_cap(self, r: Reading) -> int | None:
+        soc = battery_info(r, self.cfg).soc if r else None
+        self._taper_soc = soc
+        if soc is None:
+            return None
+        for at_soc, amps in self.TAPER_STEPS:
+            if soc >= at_soc:
+                return amps
+        return None
+
+    TAPER_FROM = 95          # LiFePO4: the last few percent go at about half the power
+    TAPER = 0.5
+
+    def charge_eta(self, r: Reading) -> dict | None:
+        """Time to 100 % at the current charging speed (smoothed over readings, slower last 5 %),
+        plus how fast it would be if the ramp climbs to what the voltage rules and the grid cap allow."""
+        b, kwh = battery_info(r, self.cfg), battery_kwh(r, self.cfg)
+        if b.soc is None or not kwh or b.soc >= 99.5 or b.power is None or b.power > -30:
+            self._chg_w = None
+            return None
+        raw = -b.power
+        prev, at = getattr(self, "_chg_w", None), getattr(self, "_chg_at", None)
+        if r.collected_at != at:
+            self._chg_w = raw if prev is None else 0.5 * prev + 0.5 * raw
+            self._chg_at = r.collected_at
+        w = self._chg_w or raw
+
+        def hours(watts: float) -> float:
+            bulk = kwh * max(0.0, self.TAPER_FROM - b.soc) / 100
+            tail = kwh * (100 - max(b.soc, self.TAPER_FROM)) / 100
+            return (bulk + tail / self.TAPER) * 1000 / watts
+
+        now = time.time()
+        sec = hours(w) * 3600
+        out = {"seconds": round(sec), "at": now + sec, "watts": round(w), "soc": b.soc}
+        if self.ramp and self.state.grid == "on" and self.cfg.charge_mode == "on" and self._applied_amps:
+            volts = r.number(self.cfg.battery_voltage_key) or 52.0
+            volts = volts if 40 <= volts <= 60 else 52.0
+            cap = self.grid_cap_amps(r)
+            top = self.cfg.charge_max_amps if cap is None else min(self.cfg.charge_max_amps, cap)   # cap = total A allowed
+            if top > self._applied_amps + 4 and top * volts > w * 1.15:
+                fsec = hours(top * volts) * 3600
+                out.update(fast_seconds=round(fsec), fast_amps=int(top))
+        t, uk = self.t, self.cfg.lang == "uk"
+        txt = (f"🔌 До 100%: ≈ {fmt_duration(sec, t)} (о {self.clock(now + sec)}) при {self.fmt_w(w)}" if uk else
+               f"🔌 To 100%: ≈ {fmt_duration(sec, t)} (at {self.clock(now + sec)}) at {self.fmt_w(w)}")
+        if out.get("fast_seconds"):
+            txt += (f"\n   якщо струм виросте до {out['fast_amps']} А: ≈ {fmt_duration(out['fast_seconds'], t)}" if uk else
+                    f"\n   if the current climbs to {out['fast_amps']} A: ≈ {fmt_duration(out['fast_seconds'], t)}")
+        out["text"] = txt
+        out["short"] = fmt_duration(sec, t)
+        return out
+
+    def clock(self, ts: float) -> str:
+        dt = datetime.fromtimestamp(ts, self.cfg.tz)
+        today = datetime.now(self.cfg.tz).date()
+        return dt.strftime("%H:%M") if dt.date() == today else dt.strftime("%d.%m %H:%M")
+
+    def card_data(self, r: Reading) -> CardData:
+        t, st, cfg, now = self.t, self.state, self.cfg, time.time()
+        volts = grid_voltages(r, cfg.voltage_keys)
+        b = battery_info(r, cfg)
+        today = self._now_min()[0] if self.sched else None
+        charge = None
+        eta = self.charge_eta(r)
+        if self.ramp and st.grid == "on" and self._applied_amps is not None:
+            charge = (f"{self._applied_amps} А" if cfg.lang == "uk" else f"{self._applied_amps} A") + \
+                (" · " + t["card_step"].format(l=self.ramp.level, n=len(self.ramp.bands)))
+            if cfg.charge_mode != "on":
+                charge += " · " + t["card_test"]
+        if eta:
+            full = ("до 100% ≈ " if cfg.lang == "uk" else "to 100% ≈ ") + eta["short"]
+            charge = f"{charge} · {full}" if charge else full
+        return CardData(
+            grid=st.grid, voltage=max(volts.values()) if volts else None,
+            since=self.clock(st.since) if st.since else None,
+            since_for=fmt_duration(now - st.since, t) if st.since else None,
+            soc=b.soc, battery_w=b.power, load_w=b.load,
+            hours_left=("≈ " + fmt_duration(b.hours_left * 3600, t)) if b.hours_left and not eta else None,
+            charge=charge, sched=list(self.sched.days.get(today, [])) if self.sched else [],
+            next_line=self.schedule_next(),
+            emergency=(self.air_card_text() or self.emergency_banner()),
+            updated=self.clock(r.collected_at) if r.collected_at else None,
+            lang=cfg.lang, on_v=cfg.on_voltage, low_v=cfg.low_voltage_alert or 160)
+
+    async def render_card(self, r: Reading) -> bytes | None:
+        try:
+            data = self.card_data(r)
+            key = (repr(data), int(time.time() // 60))   # the card draws a "now" marker
+            if self._card_cache and self._card_cache[0] == key:   # same picture: don't draw it again
+                return self._card_cache[1]
+            png = await asyncio.to_thread(status_png, data, self.cfg.tz)
+            self._card_cache = (key, png)
+            return png
+        except Exception as e:
+            log.warning("Status card failed: %s", e)
+            return None
+
+    # ---- live pinned dashboard ------------------------------------------------
+    def _dash(self) -> dict:
+        try:
+            return {int(k): v for k, v in json.loads(self.cfg.state_file.with_name("dashboard.json").read_text()).items()}
+        except (OSError, ValueError):
+            return {}
+
+    def _save_dash(self, d: dict) -> None:
+        safeio.write_json(self.cfg.state_file.with_name("dashboard.json"), d)
+
+    def _dash_sig(self, r: Reading) -> tuple:
+        c = self.card_data(r)
+        return (c.grid, round((c.voltage or 0) / 3), c.soc, round((c.load_w or 0) / 200), round((c.battery_w or 0) / 200),
+                c.charge, c.next_line, c.emergency, int(time.time() // 900))
+
+    async def cmd_dashboard(self, update, context) -> None:
+        """Send the live panel to this chat and pin it; it then updates itself."""
+        from telegram import InputFile
+        if update.callback_query:
+            await update.callback_query.answer()
+        chat = update.effective_chat.id
+        if not self.allowed(chat, update.effective_user.id if update.effective_user else None):
+            return await self.deny(update)
+        try:
+            r = await self.fetch(max_cache=30)
+        except Exception as e:
+            return await update.effective_message.reply_html(self.t["error"].format(e=e))
+        await self.send_panel(context, chat, r)
+
+    async def ensure_owner_panels(self, context) -> None:
+        """Once per owner chat: put the live pinned panel there, so the status is one message updated in place
+        (user 2026-12-14). /panel moves it down again; unpinning it is respected (we never re-add)."""
+        done_f = self.cfg.state_file.with_name("dash_auto.json")
+        done = set(safeio.read_json(done_f, []) or [])
+        d = self._dash()
+        todo = [c for c in self.state.owners if c > 0 and c in self.state.chats and c not in d and c not in done]
+        if not todo or not self._cache:
+            return
+        for chat in todo:
+            try:
+                await self.send_panel(context, chat, self._cache[1])
+            except Exception as e:
+                log.info("Could not add the panel in %s: %s", chat, e)
+            done.add(chat)
+        safeio.write_json(done_f, sorted(done))
+
+    async def send_panel(self, context, chat: int, r: Reading) -> None:
+        png = await self.render_card(r)
+        if not png:
+            return
+        msg = await context.bot.send_photo(chat, png, caption=self.dash_caption(r), parse_mode="HTML",
+                                           disable_notification=True, reply_markup=self.dash_kb())
+        try:
+            await context.bot.pin_chat_message(chat, msg.message_id, disable_notification=True)
+        except Exception as e:
+            log.info("Could not pin the panel in %s: %s", chat, e)
+        d = self._dash()
+        old = d.get(chat)
+        d[chat] = {"id": msg.message_id, "sig": None, "at": time.time()}
+        self._save_dash(d)
+        if old:
+            try:
+                await context.bot.unpin_chat_message(chat, old["id"])
+            except Exception:
+                pass
+
+    def dash_caption(self, r: Reading) -> str:
+        t = self.t
+        return self.status_line(r) + "\n" + t["dash_caption"].format(t=datetime.now(self.cfg.tz).strftime("%H:%M"))
+
+    def status_line(self, r: Reading) -> str:
+        """One glance: light now and since when, battery, how long it lasts or time to full, next outage."""
+        c = self.card_data(r)
+        uk = self.cfg.lang == "uk"
+        if c.grid == "on":
+            head = ("💡 <b>Світло є</b>" if uk else "💡 <b>Power on</b>")
+        elif c.grid == "off":
+            head = ("🔌 <b>Світла немає</b>" if uk else "🔌 <b>Power off</b>")
+        else:
+            head = "❔"
+        if c.since:
+            head += (f" з {c.since}" if uk else f" since {c.since}")
+        parts = [head]
+        if c.soc is not None:
+            b = f"🔋 {c.soc:.0f}%"
+            learned = self.learned_runtime(r) if c.grid == "off" else None
+            if learned:
+                b += (f", до ≈ {self.clock(time.time() + learned)}" if uk else f", until ≈ {self.clock(time.time() + learned)}")
+            elif c.grid == "off" and c.hours_left:
+                b += (f", вистачить {c.hours_left}" if uk else f", lasts {c.hours_left}")
+            elif c.grid == "on" and c.charge and "100%" in c.charge and c.soc < 100:
+                b += " · " + html.escape(c.charge.split(" · ")[-1])
+            parts.append(b)
+        line = " · ".join(parts)
+        if c.emergency:
+            line += "\n" + c.emergency
+        elif c.next_line:
+            line += "\n" + c.next_line
+        return line
+
+    def dash_kb(self):
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+        t = self.t
+        row = [InlineKeyboardButton(t["btn_refresh"], callback_data="dash_refresh"),
+               InlineKeyboardButton(t["btn_batt"], callback_data="battery")]
+        row2 = [InlineKeyboardButton(t["btn_sched"], callback_data="schedule"),
+                InlineKeyboardButton(t["btn_chart"], callback_data="chart")]
+        return InlineKeyboardMarkup([row, row2])
+
+    async def update_dashboards(self, context, force: bool = False) -> None:
+        d = self._dash()
+        if not d or not self._cache:
+            return
+        from telegram import InputMediaPhoto
+        r = self._cache[1]
+        sig = list(self._dash_sig(r))
+        png = None
+        file_id = None          # upload the picture once, then reuse Telegram's copy for the other chats
+        changed = False
+        gap = self.cfg.panel_min_seconds
+        for chat, info in list(d.items()):
+            if not force and info.get("sig") == sig:
+                continue
+            old = info.get("sig") or []
+            urgent = len(old) != len(sig) or [old[i] for i in (0, 5, 7)] != [sig[i] for i in (0, 5, 7)]  # grid, charge, emergency
+            if not force and gap and not urgent and time.time() - info.get("at", 0) < gap:
+                continue
+            if png is None:
+                png = await self.render_card(r)
+                if not png:
+                    return
+            try:
+                m = await context.bot.edit_message_media(
+                    InputMediaPhoto(file_id or png, caption=self.dash_caption(r), parse_mode="HTML"),
+                    chat_id=chat, message_id=info["id"], reply_markup=self.dash_kb())
+                if file_id is None:
+                    file_id = _photo_id(m)
+                info["sig"], info["at"] = sig, time.time()
+                changed = True
+            except Exception as e:
+                text = str(e).lower()
+                if "not modified" in text:
+                    info["sig"] = sig
+                elif "not found" in text or type(e).__name__ == "Forbidden":
+                    log.info("Panel in %s is gone, forgetting it", chat)
+                    del d[chat]
+                    changed = True
+                else:
+                    log.warning("Could not update panel in %s: %s", chat, e)
+        if changed or force:
+            self._save_dash(d)
+
+    async def on_dash_refresh(self, update, context) -> None:
+        q = update.callback_query
+        await q.answer(self.t["dash_refreshing"])
+        try:
+            await self.fetch(max_cache=30)
+        except Exception:
+            pass
+        d = self._dash()
+        if update.effective_chat.id in d:
+            d[update.effective_chat.id]["sig"] = None
+            self._save_dash(d)
+        await self.update_dashboards(context)
+
+    def voltage_report(self, r: Reading) -> str:
+        t, now = self.t, time.time()
+        volts = grid_voltages(r, self.cfg.voltage_keys)
+        if not volts:
+            return t["no_keys"]
+        head = t["now"].format(v=self.fmt_v(max(volts.values())))
+        f = r.grid_frequency()
+        if f:
+            head += t["freq"].format(f=f"{f:.1f}")
+        lines = [head]
+        air = self.air_line()
+        if air:
+            lines.insert(0, air + "\n")
+        if len(volts) > 1:
+            lines.append(t["phases"].format(p=", ".join(f"{k.replace('GridVoltage', '')} {self.fmt_v(v)}" for k, v in volts.items())))
+        st = self.state
+        key = {"on": "status_on", "off": "status_off"}.get(st.grid or "", "status_unknown")
+        line = t[key]
+        if st.grid and st.since:
+            line += t["since"].format(t=self.clock(st.since), d=fmt_duration(now - st.since, t))
+        lines.append(line)
+        lines += self.battery_lines(r, with_left=st.grid == "off")
+        if st.grid == "off":
+            verdict = self.battery_vs_schedule(battery_info(r, self.cfg))
+            if verdict:
+                lines.append(verdict)
+        nxt = self.schedule_next()
+        if nxt:
+            lines.append(nxt)
+        age = r.age(now)
+        lines.append("")
+        if r.collected_at:
+            lines.append(t["data_time"].format(t=self.clock(r.collected_at), d=fmt_duration(age, t)))
+        if not r.online:
+            lines.append(t["offline"])
+        elif age is not None and age > self.cfg.max_data_age:
+            lines.append(t["stale"].format(d=fmt_duration(age, t)))
+        return "\n".join(lines)
+
+    # ---- polling ------------------------------------------------------------
+    async def poll(self, context) -> None:
+        self._poll_error = None
+        try:
+            if self._live_mode and not self._backup_file.exists():
+                try:  # save the inverter's own settings as soon as real mode starts
+                    await self.backup_settings()
+                except Exception as e:
+                    log.warning("Could not save inverter settings yet: %s", e)
+            if not FAILOVER:                          # on standby the requests wait for the server
+                await self.run_inbox(context)         # widget requests, one at a time, never twice
+            self.write_settings_json()
+            if self._live_mode and self.cfg.charge_mode == "on" and not self._max_checked:
+                await self.ensure_max_current(context)
+            await self._poll(context)
+            await self.update_dashboards(context)
+            self.check_code_update(context)
+            await self.smart_tick(context)
+            await self.stations_tick(context)
+            if self._cache and not self._announced and self.cfg.announce:
+                self._announced = True
+                await self.announce_upgrade(context)
+        finally:
+            self.write_live()
+
+    def write_live(self) -> None:
+        """live.json next to state.json: the latest reading and charge-control
+        status, for the menu bar app (so it needs no Deye calls of its own)."""
+        try:
+            d = self.live_dict()
+            safeio.write_json(self.cfg.state_file.with_name("live.json"), d, separators=(",", ":"))
+        except Exception as e:  # never let the menu bar feed break the bot
+            log.warning("Could not write live.json: %s", e)
+
+    def live_dict(self) -> dict:
+        if True:
+            r = self._cache[1] if self._cache else None
+            st, cfg = self.state, self.cfg
+            bad = getattr(self, "_grid_bad", None)
+            d = {"written": time.time(), "error": self._poll_error, "grid": st.grid, "since": st.since,
+                 "grid_usable": st.grid == "on" and not bad, "grid_unusable_reason": bad,
+                 "volt_alert": st.volt_alert, "on_voltage": cfg.on_voltage, "off_voltage": cfg.off_voltage,
+                 "lang": cfg.lang, "poll_seconds": cfg.poll_seconds, "runner": "mac-standby" if FAILOVER else "main"}
+            if r:
+                b = battery_info(r, cfg)
+                d.update(sn=r.device_sn, online=r.online, collected_at=r.collected_at,
+                         voltages=grid_voltages(r, cfg.voltage_keys), frequency=r.grid_frequency(),
+                         soc=b.soc, battery_power=b.power, load=b.load, hours_left=b.hours_left,
+                         values={k: list(v) for k, v in r.values.items()})
+                d["eta_full"] = self.charge_eta(r)          # time to 100 % while charging (everywhere)
+                if d["eta_full"]:
+                    d["hours_left"] = None                  # charging: "lasts" makes no sense, show time to full
+            ch = {"mode": cfg.charge_mode, "max_amps": cfg.charge_max_amps, "grid_limit_kw": cfg.grid_limit_kw,
+                  "hold_minutes": cfg.charge_hold_minutes, "bands": cfg.charge_bands,
+                  "eta_full": d.get("eta_full"),
+                  # the rule actually in force (the old voltage bands are not used while CHARGE_UP_VOLTS is set)
+                  "rules": {"up": cfg.charge_up_volts, "floor": cfg.charge_floor_volts, "hard": cfg.charge_hard_volts,
+                            "start": max(5, int(cfg.charge_min_amps or 0)), "step": cfg.charge_step_amps or 5,
+                            "max": cfg.charge_max_amps, "native_from": self.NATIVE_FROM},
+                  "grid_mode": self.grid_limit_summary()}
+            if getattr(self, "inbox", None):
+                d["changes"] = self.changes_summary(10)       # change history, newest first (undo by id)
+                d["inbox"] = self.inbox.recent()             # widget requests: pending / applied / ignored / failed
+            if self.ramp:
+                ch.update(level=self.ramp.level, levels=len(self.ramp.bands),
+                          amps=self.ramp.amps_for(self.ramp.level), changed_at=self.ramp.changed_at or None,
+                          last=self._last_decision,
+                          reason_text=(self._last_decision or {}).get("text"),
+                          reason_at=(self._last_decision or {}).get("at"),
+                          volts_per_amp=round(self.ramp.volts_per_amp, 3) or None)
+                if getattr(self, "_charging", None) is not None:
+                    ch["charging_check"] = self._charging
+                if getattr(self, "_plan", None):
+                    ch["plan"] = self._plan
+                if getattr(self, "_max_verified", None):
+                    ch["max_verified"] = self._max_verified
+                cap = self.ramp.capped()
+                if cap is not None:
+                    ch["paused"] = {"max_level": cap, "max_amps": self.ramp.amps_for(cap), "until": self.ramp.cap_until}
+                ch.update(self.charge_live(r))
+                if cfg.charge_strategy == "grid_limit" and cfg.charge_mode == "on" and self._applied_amps:
+                    ch["amps"] = self._applied_amps        # steady grid limit: Max A Charge is fixed, the limit moves
+                    ch["status_text"] = (f"Сталий ліміт мережі {self._gl_state()['kw']:g} кВт · до {self._applied_amps} А"
+                                         if cfg.lang == "uk" else
+                                         f"Steady grid limit {self._gl_state()['kw']:g} kW · up to {self._applied_amps} A")
+            if self._live_mode:
+                on, amps = self._backup_grid_amps()
+                saved = None
+                if self._backup_file.exists():
+                    try:
+                        saved = json.loads(self._backup_file.read_text()).get("saved_at")
+                    except ValueError:
+                        pass
+                ch.update(live=True, paused=cfg.charge_mode != "on", confirmed=self._confirmed_once,
+                          backup={"saved_at": saved, "grid_charge_on": on, "grid_charge_amps": amps})
+            d["charge"] = ch
+            if self.air:
+                st_air = self.air.state
+                d["air_alert"] = dict(st_air.as_dict(),
+                                      threat_credit=(airalert.NEPTUN_CREDIT["uk" if cfg.lang == "uk" else "en"]
+                                                     if st_air.threat_source == "neptun" else None),
+                                      threat_text=airalert.threat_text(self.air.state.threats, cfg.lang),
+                                      kind_text=airalert.kind_text(self.air.state.kinds, cfg.lang))
+            if self.stations.enabled:
+                d["stations"] = self.stations.snapshot()
+            if self.weather and self.weather.forecast:
+                d["weather"] = self.weather.forecast.as_dict()
+            if getattr(self, "_hint", None):
+                d["appliance_hint"] = self._hint
+            if getattr(self, "_brief", None) and time.time() - self._brief["at"] < 6 * 3600:
+                d["morning_brief"] = {k: self._brief[k] for k in ("title", "lines", "at")}
+            if time.time() - getattr(self, "_acc_at", 0) > 1800:
+                try:
+                    self._acc = self.schedule_accuracy()
+                except Exception as e:
+                    log.debug("accuracy: %s", e)
+                    self._acc = None
+                self._acc_at = time.time()
+            if getattr(self, "_acc", None):
+                d["schedule_accuracy"] = self._acc
+            try:
+                if r is not None:
+                    lr = self.learned_runtime(r)
+                    if lr:
+                        d["runtime_learned"] = {"seconds": round(lr), "until": round(time.time() + lr),
+                                                "text": fmt_duration(lr, self.t)}
+                    fc = self.soc_forecast()
+                    if fc:
+                        d["soc_forecast"] = {k: fc[k] for k in ("min", "empty_at", "full_at", "assumed_off")}
+                        d["soc_forecast"]["points"] = fc["points"][::2]       # 30 min steps for screens
+                d["status_text"] = _plain_html(self.status_line(r)) if r is not None else None
+            except Exception as e:
+                log.debug("screen fields: %s", e)
+            try:
+                a = self.attack_insight()
+                if a:
+                    d["attack_pattern"] = a
+                if getattr(self, "_tf_info", None):
+                    d["temp_factor"] = self._tf_info
+                op = self.outage_prediction()
+                if op:
+                    d["outage_forecast"] = op
+            except Exception as e:
+                log.debug("outage forecast: %s", e)
+            try:
+                d["readiness"] = self.readiness(r)
+            except Exception as e:
+                log.debug("readiness: %s", e)
+            if getattr(self, "_health", None):
+                d["battery_health"] = self._health
+            if self._proc:
+                d["proc"] = self._proc
+            return d
+
+    async def _poll(self, context) -> None:
+        now = time.time()
+        if now - self._last_tick > 300:   # the Mac was asleep: its downtime is not the inverter's fault
+            self._awake_since = now
+        self._last_tick = now
+        if now < self._skip_until:  # backing off after repeated Deye errors
+            await self.check_stale(context, now)
+            return
+        try:
+            r = await self.fetch()
+        except Exception as e:  # network, auth, Deye errors: keep running
+            self._fails += 1
+            if self._fails == 3 and getattr(self, "_sn_cached", False) and not self.cfg.device_sn:
+                self.sn, self._sn_cached = None, False          # the remembered inverter may be wrong: look it up
+                self.cfg.state_file.with_name("inverter_sn.json").unlink(missing_ok=True)
+            # 1, 2, 4, 8, 15 min pauses; a wrong login backs off faster so Deye doesn't lock the account
+            wait = 0 if self._fails < 3 else min(900, 60 * 2 ** (self._fails - 3))
+            if isinstance(e, DeyeAuthError):
+                wait = max(wait, 300)
+            self._skip_until = now + wait
+            log.warning("Poll failed (%d in a row, next try in %ds): %s", self._fails, wait or self.cfg.poll_seconds, e)
+            self._poll_error = str(e)[:200]
+            await self.check_stale(context, now)
+            return
+        if self._fails:
+            log.info("Deye is answering again after %d failed polls", self._fails)
+        self._fails, self._skip_until = 0, 0.0
+        self._last_ok_poll = now
+        age = r.age(now)
+        fresh = r.online and (age is None or age <= self.cfg.max_data_age)
+        if not fresh:
+            log.info("Reading not fresh (online=%s, age=%s)", r.online, age)
+            await self.check_stale(context, now)
+            return
+        self.state.last_ok = now
+        await self.check_schedule_reminder(context)
+        if self.state.stale_alerted:
+            self.state.stale_alerted = False
+            self.state.save()
+            if getattr(self, "_offline_kind", None) == "home":
+                uk = self.cfg.lang == "uk"
+                await self.broadcast(context, ("✅ Інтернет вдома повернувся, дані знову йдуть." if uk else
+                                               "✅ The home internet is back; data is flowing again."), kind="data")
+            else:
+                await self.broadcast(context, self.t["stale_ok"], kind="data")
+            self._offline_kind = None
+
+        volts = grid_voltages(r, self.cfg.voltage_keys)
+        if not volts:
+            log.warning("No grid voltage keys in reading; keys: %s", sorted(r.values))
+            return
+        v = max(volts.values())
+        new = classify(v, self.state.grid, self.cfg.on_voltage, self.cfg.off_voltage)
+        bad = grid_unusable(r)
+        if bad != getattr(self, "_grid_bad", None):
+            log.info("Grid usable: %s", "yes" if not bad else f"no ({bad}, {r.number('GridFrequency')} Hz)")
+        self._grid_bad = bad
+        if bad == "frequency" and new == "on":
+            new = "off"           # voltage without a real 50 Hz grid behind it: the house is on battery
+        prev_since = self.state.since
+        at = r.collected_at or now
+        new_upload = r.collected_at is None or r.collected_at != self.state.last_collected
+        self.state.last_collected = r.collected_at
+        changed = self.state.observe(new, at, r.collected_at, self.cfg.confirm)
+        log.info("Grid %.1f V -> %s (state %s)", v, new, self.state.grid)
+        b = battery_info(r, self.cfg)
+        if new_upload:
+            self.history.add_sample(at, v, b.soc, b.load, b.power, self.state.grid,
+                                    r.number(self.cfg.grid_power_key), self._applied_amps)
+        t = self.t
+        outage_decision = None
+        if changed == "off" and self.ramp:
+            # grid gone: Max A Charge back to the minimum (5 A) now, so the next window starts low and climbs again
+            outage_decision = self.ramp.grid_lost(v)
+            if outage_decision is None and self._applied_amps != self.ramp.amps_for(0):
+                outage_decision = Decision(0, self.ramp.amps_for(0), "outage", v)
+        if changed:
+            self.history.add_event(at, changed)
+            head = t["on"].format(v=self.fmt_v(v)) if changed == "on" else t["off"]
+            sub = [f"🕒 {self.clock(at)}"]
+            if prev_since:
+                sub.append(t["was_off" if changed == "on" else "was_on"].format(d=fmt_duration(at - prev_since, t)))
+            lines = self.battery_lines(r, with_left=changed == "off")
+            if changed == "on":
+                lines = lines[:1]
+            else:
+                verdict = self.battery_vs_schedule(battery_info(r, self.cfg))
+                if verdict:
+                    lines.append(verdict)
+            nxt = self.schedule_next()
+            if nxt:
+                lines.append(nxt)
+            msg = head + "\n" + " · ".join(sub) + "".join("\n" + x for x in lines)
+            self.state.battery_alerted = []
+            self.state.volt_alert = self.state.volt_pending = None
+            self.state.save()
+            await self.grid_message(context, changed, at, msg, await self.render_card(r))
+            await self.update_dashboards(context, force=True)
+            if outage_decision:
+                await self.apply_charge(context, outage_decision)
+            return
+        await self.flicker_settle(context, now)
+        await self.release_night(context)
+        await self.check_pause_end(context)
+        if self.state.grid == "off":
+            await self.check_battery(context, b, now)
+            if self.ramp and new_upload and self._applied_amps != self.ramp.amps_for(0):
+                # e.g. restarted during an outage, or the first order failed: keep it at the minimum
+                self.ramp.grid_lost(v)
+                await self.apply_charge(context, Decision(0, self.ramp.amps_for(0), "outage", v))
+        elif self.state.grid == "on" and new_upload:
+            await self.check_voltage(context, v)
+            if self.ramp and getattr(self, "_grid_bad", None) == "relay":
+                # the grid is there (voltage present) but the inverter cut itself off: restart two 5 A steps
+                # lower than before the trip (user's choice 2026-12-13), not from 5 A
+                r_ = self.ramp
+                if not getattr(self, "_tripped", False):
+                    self._tripped = True
+                    r_.level = max(0, r_.level - 2)
+                    r_.changed_at, r_.recover_target, r_._probe = at, None, None
+                    r_.samples.clear()
+                    log.info("Inverter tripped off the grid at %.0f V: will restart at %s A", v, r_.amps_for(r_.level))
+                    trips = safeio.read_json(self.cfg.state_file.with_name("trips.json"), []) or []
+                    trips = [x for x in trips if isinstance(x, dict) and x.get("at", 0) > time.time() - 14 * 86400]
+                    trips.append({"at": at, "v": round(v, 1), "amps_before": self._applied_amps,
+                                  "amps_after": r_.amps_for(r_.level)})
+                    safeio.write_json(self.cfg.state_file.with_name("trips.json"), trips)
+                if self.cfg.charge_strategy == "grid_limit" and self.cfg.charge_mode == "on":
+                    # steady-limit mode: a self-trip = a soft start from 1 kW when it reconnects (Max A Charge stays)
+                    g = self._gl_state()
+                    if not (g.get("soft") or {}).get("dip") or g["kw"] > self.GL_MIN_KW:
+                        # learn (user 2026-12-13 21:02): what the house drew when the inverter dropped off
+                        drew = getattr(self, "_last_draw_kw", None)
+                        at_trip = min(g["kw"], drew) if drew and drew > 0.3 else g["kw"]
+                        g["trips"] = ([t for t in g.get("trips", []) if t["at"] > at - self.GL_TRIP_MEMORY]
+                                      + [{"at": at, "kw": round(at_trip, 1), "v": round(v, 1)}])[-20:]
+                        g["soft"] = {"target": max(g["kw"], (g.get("soft") or {}).get("target", 0)), "at": at, "dip": True}
+                        g["log"] = (g["log"] + [{"at": at, "from": g["kw"], "to": self.GL_MIN_KW, "v": round(v, 1),
+                                                  "why": "інвертор сам від'єднався: м'який старт", "live": True}])[-200:]
+                        g["kw"], g["changed_at"] = self.GL_MIN_KW, at
+                        try:
+                            await self.deye.set_peak_shaving(await self.ensure_sn(), int(self.GL_MIN_KW * 1000))
+                        except Exception as e:
+                            log.warning("Trip soft start failed: %s", e)
+                    else:
+                        g["soft"]["at"] = at
+                else:
+                    want = r_.amps_for(r_.level)
+                    if self._applied_amps != want:
+                        await self.apply_charge(context, Decision(r_.level, want, "trip", v))
+            elif self.ramp:
+                self._tripped = False
+                if not self._ramp_announced:
+                    self._ramp_announced = True
+                    if self.cfg.charge_step_notices:
+                        await self.notify_owners(context, self.t["ch_started"].format(
+                            v=self.fmt_v(v), hold=f"{self.cfg.charge_hold_minutes:g}"))
+                self.apply_charge_plan(r, now)
+                soc = battery_info(r, self.cfg).soc
+                # full battery with the grid on (user, 2026-12-13): back to the 5 A start; the climb resumes
+                # once the battery has dropped to FULL_RESUME_SOC
+                native = soc is not None and (soc >= self.NATIVE_FROM or
+                                              (getattr(self, "_native", False) and soc > self.NATIVE_UNTIL))
+                if soc is not None and not native and getattr(self, "_native", False):
+                    self._native = False
+                    self._applied_amps = None          # steering again: the next reading sends the ramp's current
+                self._full = False
+                if native:
+                    await self.native_top(context, soc, v)
+                    d = None
+                elif False:
+                    if self.ramp.level != 0 or self._applied_amps != self.ramp.amps_for(0):
+                        self.ramp.level, self.ramp.changed_at = 0, at
+                        self.ramp.samples.clear()
+                        await self.apply_charge(context, Decision(0, self.ramp.amps_for(0), "full", v))
+                    d = None
+                else:
+                    d = self.ramp.update(v, at)
+                if self.ramp.dirty or self.ramp.level != getattr(self, "_saved_level", None) or \
+                        time.time() - getattr(self, "_saved_at", 0) > 120:
+                    self.ramp.dirty = False
+                    self._saved_level, self._saved_at = self.ramp.level, time.time()
+                    safeio.write_json(self._ramp_mem_file, self.ramp.state())
+                gl_live = self.cfg.charge_strategy == "grid_limit"
+                if not getattr(self, "_native", False) and not gl_live:
+                    await self.steer_charge(context, d, r, v, at)
+                if self.cfg.charge_strategy in ("grid_dry", "grid_limit") and not getattr(self, "_native", False):
+                    gw = r.number(self.cfg.grid_power_key)
+                    self._last_draw_kw = (gw / 1000) if gw is not None else None
+                    await self.grid_limit_step(context, v, at)
+                if not gl_live:
+                    await self.apply_grid_limit(context)
+            await self.check_charging(context, r, v, now)
+            await self.check_bms_nudge(context, r, now)
+            await self.check_battery_guard(context, r, now)
+            await self.check_battery_temp(context, r, now)
+            await self.check_manual_override(context, now)
+        await self.grid_soft_prepare(context)
+
+    CHARGE_CHECK_MINUTES = 8
+
+    def charge_plan(self, r: Reading, now: float) -> dict | None:
+        """Wartime learning: how long will this grid window last (schedule, else the learned usual window),
+        how much the battery still needs, and so whether to climb at the quickest safe pace.
+        Voltage rules (155/160/170 V) never change; only the pause between 5 A steps does."""
+        if not self.ramp or self.state.grid != "on":
+            return None
+        b = battery_info(r, self.cfg)
+        kwh = battery_kwh(r, self.cfg)
+        if b.soc is None or not kwh:
+            return None
+        need_kwh = max(0.0, (100 - b.soc) / 100 * kwh)
+        uk = self.cfg.lang == "uk"
+        out = self.next_outage()
+        until, source = None, None
+        if out and out[0] > now:
+            until, source = out[0], "schedule"
+        else:
+            if now - getattr(self, "_windows_at", 0) > 1800:      # relearn every 30 min
+                self._windows_at = now
+                try:
+                    self._windows = smart.grid_windows(self.history.events(now - 14 * 86400, now), now)
+                except Exception as e:
+                    log.warning("Grid window learning failed: %s", e)
+                    self._windows = {}
+            w = getattr(self, "_windows", {}) or {}
+            if w and self.state.since:
+                # plan for a shorter-than-usual window (25th percentile): the war makes them uneven
+                until, source = self.state.since + w["p25_on_h"] * 3600, "learned"
+        hours = max(0.25, (until - now) / 3600) if until else None
+        need_amps = None
+        if hours:
+            need_amps = int(need_kwh * 1000 / hours / 52 / 0.95 + 0.999)
+        urgent = bool(need_kwh > 0.2 and (b.soc < 40 or (need_amps is not None and need_amps > self.ramp.amps_for(self.ramp.level))))
+        if hours:
+            hm = time.strftime("%H:%M", time.localtime(until))
+            why = ((f"До {hm} ({'за графіком' if source == 'schedule' else 'зазвичай стільки триває світло'}) "
+                    f"треба ще {need_kwh:.1f} кВт·год ≈ {need_amps} А") if uk else
+                   f"By {hm} ({'schedule' if source == 'schedule' else 'usual window'}) {need_kwh:.1f} kWh more ≈ {need_amps} A")
+        else:
+            why = (f"Батарея {b.soc:.0f}%: треба ще {need_kwh:.1f} кВт·год" if uk else
+                   f"Battery {b.soc:.0f}%: {need_kwh:.1f} kWh to go")
+        if urgent:
+            why += " · поспішаю: крок щохвилини, поки напруга дозволяє" if uk else " · hurrying: a step every minute while voltage allows"
+        return {"until": until, "source": source, "need_kwh": round(need_kwh, 2), "need_amps": need_amps,
+                "urgent": urgent, "text": why}
+
+    def apply_charge_plan(self, r: Reading, now: float) -> None:
+        plan = self.charge_plan(r, now)
+        self._plan = plan
+        if not plan or self._precharge or self.cfg.charge_step_amps <= 0:
+            return
+        base = self._step_hold(self.cfg.charge_hold_minutes)
+        want = 60.0 if plan["urgent"] else base                # one reading per step when the window is short
+        if self.ramp.hold_seconds != want:
+            log.info("Charge pace: %s s per 5 A step (%s)", int(want), plan["text"])
+            self.ramp.hold_seconds = want
+        if plan["urgent"]:
+            if getattr(self, "_gap_saved", None) is None:
+                self._gap_saved = self.ramp.min_gap_seconds
+            self.ramp.min_gap_seconds = min(self._gap_saved, 60.0)
+        elif getattr(self, "_gap_saved", None) is not None:
+            self.ramp.min_gap_seconds, self._gap_saved = self._gap_saved, None
+
+    def charging_status(self, r: Reading, v: float, now: float) -> dict | None:
+        """Is the battery really charging while the grid is here? Not just commanded: BatteryPower < 0."""
+        b = battery_info(r, self.cfg)
+        if self.state.grid != "on" or b.soc is None or b.soc >= 98:
+            return None
+        bp = r.number("BatteryPower")
+        charging = bp is not None and bp < -50
+        if charging:
+            return {"ok": True, "watts": -bp}
+        bad = grid_unusable(r)
+        uk = self.cfg.lang == "uk"
+        if bad == "relay":
+            why = (f"інвертор не під'єднався до мережі: напруга {v:.0f} В є, але реле розімкнене "
+                   "(ймовірно, напруга поза його межами для підключення)" if uk else
+                   f"the inverter has not connected to the grid: {v:.0f} V is there but its relay is open "
+                   "(likely outside its reconnect voltage range)")
+        elif bad == "frequency":
+            why = "частота мережі неправильна" if uk else "the grid frequency is wrong"
+        elif r.number("ChargeCurrentLimit") == 0:
+            # the battery's own BMS allows 0 A: the inverter cannot charge, whatever Max A Charge / TOU say
+            bad = "bms_limit"
+            why = (f"BMS батареї зараз дозволяє 0 А заряду (так буває біля повного заряду, {b.soc:.0f}%): "
+                   "інвертор і TOU в порядку, заряд продовжиться, коли BMS дозволить" if uk else
+                   f"the battery's BMS allows 0 A of charge right now (normal near full, {b.soc:.0f}%): "
+                   "inverter and TOU are fine; charging resumes when the BMS allows it")
+        else:
+            why = ("інвертор бере мережу, але батарею не заряджає: перевірте режим/TOU на інверторі" if uk else
+                   "the inverter is on the grid but not charging: check its mode/TOU")
+        if getattr(r, "alarm", False):
+            why += " · інвертор у стані аварії" if uk else " · the inverter reports an alarm"
+        return {"ok": False, "reason": bad or "not_charging", "text": why, "soc": b.soc}
+
+    async def check_charging(self, context, r: Reading, v: float, now: float) -> None:
+        """Warn the owner once when the grid is back but the battery still isn't charging after a few minutes,
+        and say when it finally starts."""
+        st = self.charging_status(r, v, now)
+        self._charging = st
+        since = self.state.since or now
+        if st is None:
+            self._charge_warned = None
+            return
+        if st["ok"]:
+            if getattr(self, "_charge_warned", None):
+                self._charge_warned = None
+                await self.notify_owners(context, ("✅ Батарея заряджається: " if self.cfg.lang == "uk" else
+                                                   "✅ The battery is charging: ") + f"{st['watts'] / 1000:.1f} кВт")
+            return
+        if now - since < self.CHARGE_CHECK_MINUTES * 60 or getattr(self, "_charge_warned", None) == since:
+            return
+        if st["reason"] == "bms_limit" and (st["soc"] or 0) >= 90:
+            return                                       # the BMS resting near full is normal: shown, not sent
+        self._charge_warned = since
+        log.warning("Grid on %.0f min but the battery is not charging: %s", (now - since) / 60, st["reason"])
+        await self.notify_owners(context, ("⚠️ Світло є, але батарея не заряджається ({soc:.0f}%): {why}" if self.cfg.lang == "uk"
+                                           else "⚠️ The grid is on but the battery is not charging ({soc:.0f}%): {why}")
+                                 .format(soc=st["soc"], why=html.escape(st["text"])), self.action_kb())
+
+    # ---- BMS 0 A block near full: a short battery discharge instead of disconnecting the battery ----
+    NUDGE_KW = 0.3            # grid limit while nudging: the house runs on the battery
+    NUDGE_MINUTES = 45
+    NUDGE_DROP = 3            # percent below where it started
+    NUDGE_AFTER_MIN = 60      # blocked this long before an automatic nudge
+
+    def _nudge_file(self):
+        return self.cfg.state_file.with_name("bms_nudge.json")
+
+    async def start_nudge(self, context, soc: float, why: str = "manual", now: float | None = None) -> str:
+        uk = self.cfg.lang == "uk"
+        if getattr(self, "_nudge", None):
+            return "Вже розряджаю трохи батарею" if uk else "Already nudging"
+        if self.state.grid != "on" or self.cfg.charge_mode != "on":
+            return ("Зараз не можна: потрібні світло і автоматичне керування" if uk else
+                    "Not now: needs the grid on and charge control on")
+        now = now or time.time()
+        sn = await self.ensure_sn()
+        snap = await self.backup_before_change("bms-nudge")          # user: back up before any change
+        await self.deye.set_peak_shaving(sn, int(self.NUDGE_KW * 1000))
+        self.record_change("bms-nudge", why, [{"key": "peak_shaving_kw", "old": self.cfg.grid_limit_kw,
+                                                "new": self.NUDGE_KW}], snap, revertable=False)
+        self._nudge = {"at": now, "until": now + self.NUDGE_MINUTES * 60, "soc": soc, "why": why,
+                       "restore_kw": self.cfg.grid_limit_kw}
+        safeio.write_json(self._nudge_file(), self._nudge)
+        self._limit_applied = True                     # don't put 6.3 kW back until the nudge ends
+        log.info("BMS nudge started at %s%% (%s)", soc, why)
+        return (f"🔋 Батарея трохи розрядиться (до {self.NUDGE_MINUTES} хв або −{self.NUDGE_DROP}%), щоб BMS знову "
+                f"дозволив заряд; потім ліміт {self.cfg.grid_limit_kw:g} кВт повернеться" if uk else
+                f"🔋 Letting the battery run the house briefly (up to {self.NUDGE_MINUTES} min or −{self.NUDGE_DROP}%) "
+                f"so the BMS allows charging again; then the {self.cfg.grid_limit_kw:g} kW limit comes back")
+
+    async def backup_before_change(self, what: str) -> None:
+        """Snapshot of the inverter's settings (system, battery, TOU) before the bot changes anything new.
+        Kept 30 days in inverter_backups/; read-only calls."""
+        try:
+            sn = await self.ensure_sn()
+            snap = {"what": what, "at": time.time(), "sn": sn, "grid_limit_kw": self.cfg.grid_limit_kw}
+            for name, fn in (("system", self.deye.read_system), ("battery", self.deye.read_battery),
+                             ("tou", self.deye.read_tou)):
+                try:
+                    snap[name] = await fn(sn)
+                except Exception as e:
+                    snap[name] = {"error": str(e)[:200]}
+            folder = self.cfg.state_file.with_name("inverter_backups")
+            folder.mkdir(exist_ok=True)
+            name = f"{datetime.now(self.cfg.tz):%Y%m%d-%H%M%S}-{what}.json"
+            safeio.write_json(folder / name, snap)
+            for old in folder.glob("*.json"):
+                if old.stat().st_mtime < time.time() - 30 * 86400:
+                    old.unlink(missing_ok=True)
+            return name
+        except Exception as e:
+            log.warning("Backup before %s failed: %s", what, e)
+        return None
+
+    # ---- change history with one-tap undo (user 2026-12-13: ask first, back up, quick revert) -----
+    CHANGE_KEYS_LABEL = {"peak_shaving_kw": ("Ліміт мережі (тимчасово)", "Grid limit (temporary)"),
+                         "restore": ("Початкові налаштування інвертора", "Original inverter settings")}
+
+    def _changes_file(self):
+        return self.cfg.state_file.with_name("changes.json")
+
+    def changes(self) -> list:
+        return safeio.read_json(self._changes_file(), []) or []
+
+    def record_change(self, what: str, source: str, changed: list, snap: str | None, revertable: bool = True) -> dict:
+        items = self.changes()
+        e = {"id": str(int(time.time() * 1000)), "at": time.time(), "what": what, "source": source,
+             "changed": changed, "backup": snap, "revertable": revertable and bool(changed), "reverted_at": None}
+        items.append(e)
+        safeio.write_json(self._changes_file(), items[-100:])
+        return e
+
+    def _change_label(self, k: str) -> str:
+        uk = self.cfg.lang == "uk"
+        if k in self.CHANGE_KEYS_LABEL:
+            return self.CHANGE_KEYS_LABEL[k][0 if uk else 1]
+        try:
+            return settings._item(k)[4 if uk else 5]
+        except Exception:
+            return k
+
+    def change_line(self, e: dict) -> str:
+        when = datetime.fromtimestamp(e["at"], self.cfg.tz).strftime("%d.%m %H:%M")
+        parts = [f"{self._change_label(c['key'])}: {c.get('old')} → {c.get('new')}" for c in e.get("changed", [])]
+        tail = (" (повернуто)" if self.cfg.lang == "uk" else " (reverted)") if e.get("reverted_at") else ""
+        return f"{when} · " + ("; ".join(parts) or e["what"]) + tail
+
+    def changes_summary(self, n: int = 10) -> list:
+        return [{"id": e["id"], "at": e["at"], "what": e["what"], "source": e["source"], "text": self.change_line(e),
+                 "revertable": bool(e.get("revertable") and not e.get("reverted_at")), "backup": e.get("backup")}
+                for e in reversed(self.changes()[-n:])]
+
+    async def revert_change(self, context, change_id: str) -> tuple[bool, str]:
+        uk = self.cfg.lang == "uk"
+        items = self.changes()
+        e = next((x for x in items if x["id"] == str(change_id)), None)
+        if not e:
+            return False, ("Такої зміни немає в історії" if uk else "No such change in the history")
+        if not e.get("revertable") or e.get("reverted_at"):
+            return False, ("Цю зміну вже повернуто або її не треба повертати" if uk else "Already reverted or not revertable")
+        back = {c["key"]: c["old"] for c in e["changed"] if c["key"] in {i[0] for i in settings.ITEMS}}
+        if not back:
+            return False, ("Нема що повертати" if uk else "Nothing to revert")
+        res = await self.apply_settings(context, back, source="revert")
+        if not res["ok"]:
+            return False, ("Не вдалося повернути: " if uk else "Could not revert: ") + str(res.get("error"))
+        items = self.changes()
+        for x in items:
+            if x["id"] == e["id"]:
+                x["reverted_at"] = time.time()
+        safeio.write_json(self._changes_file(), items)
+        self.write_live()
+        return True, ("↩️ Повернуто: " if uk else "↩️ Reverted: ") + self.change_line(e)
+
+    def history_kb(self):
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+        rows = [[InlineKeyboardButton(("↩️ Повернути " if self.cfg.lang == "uk" else "↩️ Undo ") +
+                                      datetime.fromtimestamp(c["at"], self.cfg.tz).strftime("%H:%M"),
+                                      callback_data="hist:" + c["id"])]
+                for c in self.changes_summary(6) if c["revertable"]]
+        return InlineKeyboardMarkup(rows) if rows else None
+
+    async def cmd_history(self, update, context) -> None:
+        uid = update.effective_user.id if update.effective_user else None
+        if uid not in self.state.owners:
+            return
+        uk = self.cfg.lang == "uk"
+        items = self.changes_summary(10)
+        if not items:
+            return await update.message.reply_html("Змін ще не було" if uk else "No changes yet")
+        text = ("🗂 <b>Історія змін</b> (перед кожною — резервна копія налаштувань інвертора)\n" if uk else
+                "🗂 <b>Change history</b> (inverter settings backed up before each)\n")
+        text += "\n".join("• " + html.escape(c["text"]) for c in items)
+        await update.message.reply_html(text, reply_markup=self.history_kb())
+
+    async def on_history(self, update, context) -> None:
+        q = update.callback_query
+        if q.from_user.id not in self.state.owners:
+            return await q.answer()
+        await q.answer()
+        ok, msg = await self.revert_change(context, q.data.split(":", 1)[1])
+        await q.message.reply_html(html.escape(msg))
+
+    async def _h_revert(self, context, text: str):
+        try:
+            body = json.loads(text)
+        except ValueError:
+            body = {}
+        ok, msg = await self.revert_change(context, str((body or {}).get("change", "")))
+        return ("applied" if ok else "failed"), (None if ok else msg)
+
+    async def end_nudge(self, context, reason: str) -> None:
+        n = getattr(self, "_nudge", None)
+        self._nudge = None
+        self._nudge_file().unlink(missing_ok=True)
+        try:
+            sn = await self.ensure_sn()
+            back = self.cfg.grid_limit_kw
+            if self.cfg.charge_strategy == "grid_limit":
+                back = self._gl_state()["kw"]          # steady-limit mode: back to its own limit, not the top
+            await self.deye.set_peak_shaving(sn, int(back * 1000) if back else None)
+            self._limit_applied = True
+        except Exception as e:
+            self._limit_applied = False                # apply_grid_limit tries again next reading
+            log.warning("Could not restore the grid limit after the nudge: %s", e)
+        self._bms_block_since = None
+        log.info("BMS nudge ended (%s), from %s", reason, n)
+
+    async def check_bms_nudge(self, context, r: Reading, now: float) -> None:
+        if not self.ramp:
+            return
+        if getattr(self, "_nudge", None) is None and self._nudge_file().exists():
+            self._nudge = safeio.read_json(self._nudge_file(), None)        # survived a restart
+        b = battery_info(r, self.cfg)
+        lim = r.number("ChargeCurrentLimit")
+        n = getattr(self, "_nudge", None)
+        if n:
+            done = None
+            if self.state.grid != "on":
+                done = "grid off"
+            elif now >= n["until"]:
+                done = "time"
+            elif b.soc is not None and b.soc <= n["soc"] - self.NUDGE_DROP:
+                done = "soc"
+            elif lim is not None and lim > 0:
+                done = "cleared"                      # the BMS allows charging again: stop at once
+            if done:
+                await self.end_nudge(context, done)
+            return
+        blocked = (self.state.grid == "on" and lim == 0 and b.soc is not None and 90 <= b.soc < 100)
+        if not blocked:
+            self._bms_block_since = None
+            return
+        since = getattr(self, "_bms_block_since", None) or now
+        self._bms_block_since = since
+        if now - since < self.NUDGE_AFTER_MIN * 60 or self.cfg.bms_nudge == "off":
+            return
+        if self.cfg.bms_nudge == "auto":
+            msg = await self.start_nudge(context, b.soc, "auto", now)
+            await self.notify_owners(context, html.escape(msg), silent=True)
+        elif getattr(self, "_nudge_asked", None) != since:
+            self._nudge_asked = since
+            from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+            uk = self.cfg.lang == "uk"
+            kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔋 Так, розрядити трохи" if uk else "🔋 Yes, nudge it",
+                                                             callback_data="nudge:yes"),
+                                        InlineKeyboardButton("Ні" if uk else "No", callback_data="nudge:no")]])
+            await self.notify_owners(context, ("BMS батареї вже годину не дозволяє заряд ({s:.0f}%). Трохи розрядити "
+                                               "батарею, щоб заряд відновився?" if uk else
+                                               "The battery BMS has blocked charging for an hour ({s:.0f}%). Let the "
+                                               "battery run the house briefly so charging resumes?").format(s=b.soc),
+                                     kb, silent=True, kind=None)
+
+    GUARD_BLOCK_MIN = 30      # BMS blocks charging this long below 99 % (no nudge running) -> original settings
+    NOT_FULL_AFTER_MIN = 60   # grid on this long, battery under 100 % and not charging -> tell the owner
+
+    async def check_battery_guard(self, context, r: Reading, now: float) -> None:
+        """Safeguards the owner approved (2026-12-13): the battery must be full whenever the grid is on."""
+        uk = self.cfg.lang == "uk"
+        b = battery_info(r, self.cfg)
+        lim = r.number("ChargeCurrentLimit")
+        grid_on = self.state.grid == "on"
+        blocked = grid_on and lim == 0 and b.soc is not None and b.soc < 100
+        g = self._guard = getattr(self, "_guard", None) or {"since": None, "restored": False, "told_block": False,
+                                                            "nf_told": 0.0}
+        if blocked:
+            g["since"] = g["since"] or now
+        elif g["since"] is not None:
+            # the block is over: tell the owner at once (they asked to know)
+            if grid_on and lim and lim > 0:
+                mins = int((now - g["since"]) / 60)
+                await self.notify_owners(context, (f"✅ BMS батареї знову дозволяє заряд: {lim:.0f} А (блок тривав {mins} хв). "
+                                                   f"Заряджаю до 100%, біля повного м'якше." if uk else
+                                                   f"✅ The battery BMS allows charging again: {lim:.0f} A (blocked {mins} min). "
+                                                   f"Charging to 100%, gently near full."), kind=None)
+            g.update(since=None, restored=False)
+        # watchdog: blocked for long below 99 % and no nudge running -> put the original settings back
+        if (blocked and b.soc < 99 and not g["restored"] and not getattr(self, "_nudge", None)
+                and now - g["since"] >= self.GUARD_BLOCK_MIN * 60 and self._live_mode and self.cfg.charge_mode == "on"):
+            g["restored"] = True
+            snap = await self.backup_before_change("watchdog")
+            old_max = self._backup_value("battery", "maxChargeCurrent")
+            msg = await self.restore_settings()
+            self.record_change("watchdog", "auto", [{"key": "AUTO", "old": True, "new": False},
+                                                    {"key": "restore", "old": "bot", "new": f"{old_max} A"}],
+                               snap, revertable=False)
+            log.warning("Battery watchdog: BMS blocked charging %d min at %s%%, original settings restored",
+                        int((now - g["since"]) / 60), b.soc)
+            await self.notify_owners(context, (f"⚠️ <b>Батарея не приймає заряд</b> вже {int((now - g['since']) / 60)} хв "
+                                               f"({b.soc:.0f}%, світло є). Повернув ваші початкові налаштування.\n" if uk else
+                                               f"⚠️ <b>The battery is not accepting charge</b> for {int((now - g['since']) / 60)} min "
+                                               f"({b.soc:.0f}%, grid on). Your original settings are back.\n") + msg,
+                                     kind=None)
+        # grid on for an hour, battery not full and not charging -> tell the owner (every 3 h at most)
+        since_on = self.state.since if grid_on else None
+        charging = b.power is not None and b.power < -50
+        if (grid_on and since_on and now - since_on >= self.NOT_FULL_AFTER_MIN * 60 and b.soc is not None
+                and b.soc < 100 and not charging and now - g["nf_told"] >= 3 * 3600):
+            g["nf_told"] = now
+            gw = r.number(self.cfg.grid_power_key)
+            if gw is not None and gw < 100 and (lim is None or lim > 0):
+                why = ("інвертор сам від'єднаний від мережі — напруга нижча за його захист" if uk else
+                       "the inverter has disconnected itself: the voltage is under its protection limit")
+            else:
+                why = (f"BMS дозволяє {lim:.0f} А" if lim is not None else "") if uk else (f"BMS allows {lim:.0f} A" if lim is not None else "")
+            await self.notify_owners(context, (f"🔋 Світло є вже {fmt_duration(now - since_on, self.t)}, а батарея {b.soc:.0f}% "
+                                               f"і не заряджається ({why}). Перевіряю й тримаю вас в курсі." if uk else
+                                               f"🔋 Grid on for {fmt_duration(now - since_on, self.t)}, battery {b.soc:.0f}% "
+                                               f"and not charging ({why}). Watching it."), self.action_kb(), kind=None)
+        elif b.soc is not None and b.soc >= 100:
+            g["nf_told"] = 0.0
+
+    MANUAL_CHECK_SECONDS = 300
+
+    # ---- steady grid limit (user 2026-12-13 20:25: appliances make the 2-min voltage steps go back and forth) ----
+    # Max A Charge stays at CHARGE_MAX_AMPS; the inverter's own grid limit (peak shaving) takes appliances in
+    # milliseconds, so the total grid draw and the voltage stay steady. The bot moves only that limit, slowly.
+    GL_START_KW, GL_MIN_KW, GL_STEP_KW = 4.0, 1.0, 0.5
+    GL_DOWN_GAP, GL_UP_HOLD = 240, 900          # at most one step down per 4 min; up only after 15 min of good voltage
+
+    def _gl_state(self) -> dict:
+        g = getattr(self, "_gl", None)
+        if g is None:
+            g = safeio.read_json(self.cfg.state_file.with_name("grid_limit_mode.json"), None) or {}
+            g.setdefault("kw", min(self.GL_START_KW, self.cfg.grid_limit_kw or self.GL_START_KW))
+            g.setdefault("log", [])
+            g["samples"] = []
+            g.setdefault("changed_at", 0.0)
+            self._gl = g
+        return g
+
+    async def grid_limit_step(self, context, v: float, at: float) -> dict | None:
+        if self.state.grid != "on" or not v:
+            return None
+        cfg, g = self.cfg, self._gl_state()
+        top = self.gl_top(at)
+        up_v = cfg.grid_up_volts or 170                # climb only with clear room (owner's choice)
+        g["samples"] = [(t, x) for t, x in g["samples"] if t > at - self.GL_UP_HOLD - 60] + [(at, v)]
+        last5 = [x for t, x in g["samples"] if t > at - 300]
+        avg5 = sum(last5) / len(last5)
+        old, why = g["kw"], None
+        low = cfg.grid_low_volts or 160
+        soft = g.get("soft")                           # soft start after the grid came back
+        since = self.state.since or at
+        dip = cfg.grid_dip_soft and (v < (cfg.charge_hard_volts or 150) or avg5 < low)
+        if dip:
+            # owner's rule (2026-12-13 20:52): a dip to 150-160 V = soft start: 1 kW, wait, then +0.5 kW every 5 min
+            if not (soft and soft.get("dip")) or old > self.GL_MIN_KW:
+                g["soft"] = {"target": max(old, (soft or {}).get("target", 0)), "at": at, "dip": True}
+                g["kw"], why = self.GL_MIN_KW, f"просідання {v:.0f} V (5 хв ≈ {avg5:.0f} V): м'який старт з {self.GL_MIN_KW:g} кВт"
+            else:
+                g["soft"]["at"] = at                   # still low: the wait starts again
+        elif v < (cfg.charge_hard_volts or 150):
+            g["kw"] = self.GL_MIN_KW if cfg.grid_hard_to_min else max(self.GL_MIN_KW, old - 2 * self.GL_STEP_KW)
+            why = f"{v:.0f} V < {cfg.charge_hard_volts:g} V"
+        elif avg5 < low and at - g["changed_at"] >= self.GL_DOWN_GAP:
+            g["kw"], why = max(self.GL_MIN_KW, old - cfg.grid_low_step_kw), f"5 хв ≈ {avg5:.0f} V < {low:g} V"
+        elif soft:
+            start = soft["at"] if soft.get("dip") else since
+            need = low if soft.get("dip") else 175
+            if at - start < cfg.grid_soft_wait_min * 60:
+                pass                                   # the street switches on / the dip settles: keep it low
+            elif old >= soft["target"]:
+                g.pop("soft", None)                    # back to the normal rule
+            elif avg5 >= need and at - g["changed_at"] >= 300:
+                g["kw"], why = min(soft["target"], top, old + self.GL_STEP_KW), f"м'який старт: 5 хв ≈ {avg5:.0f} V"
+                if g["kw"] >= min(soft["target"], top):
+                    g.pop("soft", None)
+        else:
+            boost = self.gl_boost(at)
+            hold = 300 if boost else self.GL_UP_HOLD         # before an outage: climb every 5 min, same 195 V rule
+            span = [x for t, x in g["samples"] if t > at - hold]
+            covered = g["samples"] and g["samples"][0][0] <= at - hold + 150
+            if covered and span and min(span) >= up_v and at - g["changed_at"] >= hold and old < top:
+                g["kw"] = min(top, old + self.GL_STEP_KW)
+                why = (f"перед відключенням: 5 хв ≥ {up_v:g} V" if boost else f"15 хв ≥ {up_v:g} V")
+        g["kw"] = round(g["kw"], 1)
+        live = cfg.charge_strategy == "grid_limit" and cfg.charge_mode == "on"
+        if g["kw"] != old:
+            g["changed_at"] = at
+            g["log"] = (g["log"] + [{"at": at, "from": old, "to": g["kw"], "v": round(v, 1), "why": why,
+                                      "live": live}])[-200:]
+            log.info("Grid limit %s: %s -> %s kW (%s)", "live" if live else "dry run", old, g["kw"], why)
+        fixed = int(cfg.charge_max_amps)
+        if live and (g["kw"] != old or not g.get("applied") or self._applied_amps != fixed):
+            try:
+                sn = await self.ensure_sn()
+                if not g.get("applied") or self._applied_amps != fixed:     # first time, or after an outage (5 A)
+                    if not g.get("applied"):
+                        g["backup"] = await self.backup_before_change("grid-limit-mode")
+                    await self.deye.set_battery_param(sn, "MAX_CHARGE_CURRENT", int(cfg.charge_max_amps))
+                    await self.deye.set_grid_charge(sn, int(cfg.charge_max_amps))
+                    self._applied_amps, self._applied_at = int(cfg.charge_max_amps), time.time()
+                    self._read_back(context, int(cfg.charge_max_amps))
+                await self.deye.set_peak_shaving(sn, int(g["kw"] * 1000))
+                g["applied"] = True
+            except Exception as e:
+                log.warning("Grid limit order failed: %s", e)
+                g["applied"] = False
+        safeio.write_json(self.cfg.state_file.with_name("grid_limit_mode.json"),
+                          {k: g[k] for k in ("kw", "log", "changed_at", "applied", "backup", "soft", "trips") if k in g})
+        return g
+
+    GL_TRIP_MEMORY = 6 * 3600      # a drop-off teaches a ceiling for the next 6 h (the schedule changes daily)
+
+    def gl_top(self, at: float) -> float:
+        """Highest grid limit now: GRID_LIMIT_KW, but 0.5 kW under the lowest draw at a recent drop-off."""
+        top = self.cfg.grid_limit_kw or 6.3
+        trips = [t for t in self._gl_state().get("trips", []) if t["at"] > at - self.GL_TRIP_MEMORY]
+        if trips:
+            top = min(top, max(self.GL_MIN_KW, min(t["kw"] for t in trips) - self.GL_STEP_KW))
+        return round(top, 1)
+
+    def gl_boost(self, at: float) -> bool:
+        """A scheduled outage within 2 h and the battery not full: climb faster (still only at >= GRID_UP_VOLTS)."""
+        out = self.next_outage()
+        if not out or not (0 < out[0] - at <= 2 * 3600):
+            return False
+        r = self._cache[1] if self._cache else None
+        soc = battery_info(r, self.cfg).soc if r else None
+        return soc is not None and soc < 95
+
+    async def grid_soft_prepare(self, context) -> None:
+        """Soft start: while the grid is off, preset the inverter's grid limit low; it acts the instant the grid
+        returns (no cloud delay), the house still gets everything, the excess comes from the battery."""
+        cfg = self.cfg
+        if (self.state.grid == "on" or not cfg.grid_soft_kw or cfg.charge_strategy != "grid_limit"
+                or cfg.charge_mode != "on"):
+            return
+        g = self._gl_state()
+        if g.get("soft"):
+            return
+        target = max(g["kw"], cfg.grid_soft_kw)
+        try:
+            await self.deye.set_peak_shaving(await self.ensure_sn(), int(cfg.grid_soft_kw * 1000))
+        except Exception as e:
+            log.warning("Soft start preset failed: %s", e)
+            return
+        g["soft"] = {"target": target, "at": time.time()}
+        old, g["kw"], g["changed_at"] = g["kw"], cfg.grid_soft_kw, time.time()
+        g["log"] = (g["log"] + [{"at": time.time(), "from": old, "to": g["kw"], "v": 0, "why": "м'який старт: світла немає",
+                                  "live": True}])[-200:]
+        safeio.write_json(self.cfg.state_file.with_name("grid_limit_mode.json"),
+                          {k: g[k] for k in ("kw", "log", "changed_at", "applied", "backup", "soft", "trips") if k in g})
+        log.info("Soft start: grid limit preset to %s kW during the outage (back to %s kW step by step)",
+                 cfg.grid_soft_kw, target)
+
+    def grid_limit_summary(self) -> dict | None:
+        if self.cfg.charge_strategy not in ("grid_dry", "grid_limit"):
+            return None
+        g = self._gl_state()
+        day = [e for e in g["log"] if e["at"] > time.time() - 86400]
+        return {"mode": "live" if self.cfg.charge_strategy == "grid_limit" else "dry", "kw": g["kw"],
+                "changes_24h": len(day), "up_volts": self.cfg.grid_up_volts,
+                "top_kw": self.gl_top(time.time()), "boost": self.gl_boost(time.time()),
+                "trips": [t for t in g.get("trips", []) if t["at"] > time.time() - self.GL_TRIP_MEMORY], "last": g["log"][-1] if g["log"] else None,
+                "max_amps": self.cfg.charge_max_amps}
+
+    async def pause_control(self, context, why: str, detail: str = "") -> str:
+        """Stop steering at once WITHOUT writing anything to the inverter (the owner's own settings stay)."""
+        uk = self.cfg.lang == "uk"
+        was = self.cfg.charge_mode
+        self.cfg.charge_mode = "test"
+        safeio.write_json(self._pause_file, {"paused_at": time.time(), "why": why})
+        if getattr(self, "_nudge", None):
+            self._nudge = None
+            self._nudge_file().unlink(missing_ok=True)
+        self.record_change("manual" if why == "manual" else "pause", why,
+                           [{"key": "AUTO", "old": was == "on", "new": False}], None, revertable=False)
+        log.warning("Charge control paused (%s) %s: nothing written to the inverter", why, detail)
+        self.write_live()
+        return ((f"✋ Я перестав керувати зарядкою{(': ' + detail) if detail else ''}. На інверторі нічого не змінював: "
+                 f"працюють ваші налаштування. Увімкнути керування знову: /auto on" if uk else
+                 f"✋ Stopped controlling charging{(': ' + detail) if detail else ''}. Nothing written to the inverter: "
+                 f"your own settings apply. Turn control back on: /auto on"))
+
+    async def check_manual_override(self, context, now: float) -> None:
+        """The owner changed Max A Charge himself (Deye app / inverter screen): stop steering, write nothing."""
+        if self.cfg.charge_mode != "on" or self.cfg.charge_setting != "max" or self._applied_amps is None:
+            return
+        if now - getattr(self, "_manual_checked", 0) < self.MANUAL_CHECK_SECONDS:
+            return
+        if time.time() - (self._applied_at or 0) < 330:      # our own order may still be landing
+            return
+        self._manual_checked = now
+        try:
+            sn = await self.ensure_sn()
+            cur = (await self.deye.read_battery(sn)).get("maxChargeCurrent")
+        except Exception as e:
+            log.warning("Manual override check failed: %s", e)
+            return
+        if cur is None or time.time() - (self._applied_at or 0) < 330:
+            return
+        mv = getattr(self, "_max_verified", None) or {}
+        if mv.get("amps") == self._applied_amps and mv.get("ok") is False:
+            return                                     # our own order did not land: verify_max handles it
+        if abs(int(cur) - int(self._applied_amps)) >= 5:
+            uk = self.cfg.lang == "uk"
+            msg = await self.pause_control(context, "manual", (f"Max A Charge на інверторі змінено вручну: {int(cur)} А "
+                                                               f"(я ставив {self._applied_amps} А)" if uk else
+                                                               f"Max A Charge was changed by hand: {int(cur)} A "
+                                                               f"(I had set {self._applied_amps} A)"))
+            await self.notify_owners(context, html.escape(msg), kind=None)
+
+    async def _h_pause(self, context, text: str):
+        await self.notify_owners(context, html.escape(await self.pause_control(context, "request")), kind=None)
+        return "applied", None
+
+    async def on_nudge(self, update, context) -> None:
+        q = update.callback_query
+        if q.from_user.id not in self.state.owners:
+            return await q.answer()
+        await q.answer()
+        await q.edit_message_reply_markup(None)
+        if q.data == "nudge:yes":
+            r = self._cache[1] if self._cache else await self.fetch()
+            soc = battery_info(r, self.cfg).soc or 0
+            await q.message.reply_html(html.escape(await self.start_nudge(context, soc, "tap")))
+
+    async def cmd_nudge(self, update, context) -> None:
+        uid = update.effective_user.id if update.effective_user else None
+        if uid not in self.state.owners:
+            return await self.deny(update)
+        r = await self.fetch(max_cache=60)
+        await update.effective_message.reply_html(
+            html.escape(await self.start_nudge(context, battery_info(r, self.cfg).soc or 0, "command")))
+
+    def grid_cap_amps(self, r: Reading) -> int | None:
+        """Most charge current that keeps grid draw under GRID_LIMIT_KW, given
+        what the house takes now. None when no limit is set."""
+        if not self.cfg.grid_limit_kw:
+            return None
+        b = battery_info(r, self.cfg)
+        charging = -b.power if b.power is not None and b.power < 0 else 0.0
+        grid = r.number(self.cfg.grid_power_key)
+        house = max(b.load or 0.0, (grid - charging) if grid is not None else 0.0)
+        volts = r.number(self.cfg.battery_voltage_key) or 52.0
+        if not 40 <= volts <= 60:
+            volts = 52.0
+        spare = self.cfg.grid_limit_kw * 1000 - house
+        return max(5, int(spare / volts // 5 * 5))   # never below 5 A, even at the cap
+
+    async def steer_charge(self, context, d: Decision | None, r: Reading, v: float, at: float) -> None:
+        """Charge current = the voltage band's current, but never more than
+        the grid limit leaves after the house load. Lower at once, raise
+        only by 10 A or more and not more often than every 5 minutes."""
+        band = self.ramp.amps_for(self.ramp.level)
+        cap = self.grid_cap_amps(r)
+        want = band if cap is None else min(band, cap)
+        have = self._applied_amps
+        reason = d.reason if d else None
+        if cap is not None and cap < band:
+            reason = "limit"
+        taper = self.taper_cap(r)
+        if taper is not None and taper < want:
+            want, reason = taper, "taper"
+        bms = r.number("ChargeCurrentLimit") if r else None
+        if bms is not None and bms > 0 and bms < want:   # the battery's own live limit always wins (user 2026-12-13)
+            want, reason = max(5, int(bms)), "bms"
+        if have is None:              # after a restart we don't know what the inverter has: set it now
+            await self.apply_charge(context, Decision(self.ramp.level, want, reason or "sync", v))
+            return
+        if want == have:
+            return
+        if want < have:
+            return await self.apply_charge(context, Decision(self.ramp.level, want, reason or "limit", v))
+        if d or (want - have >= 10 and at - self._applied_at >= 300):
+            await self.apply_charge(context, Decision(self.ramp.level, want, reason or "limit_up", v))
+
+    def fmt_amps(self, amps: int) -> str:
+        if amps <= 0:
+            return self.t["ch_off"]
+        return f"{amps} А (~{amps * 52 / 1000:.1f} {self.t['kw']})" if self.cfg.lang == "uk" else f"{amps} A (~{amps * 52 / 1000:.1f} kW)"
+
+    STATION_WH = {"F3800": 3840, "SOLIX F3800": 3840, "DELTA Pro": 3600, "DELTA Pro 3": 4096, "DELTA 2 Max": 2048,
+                  "DELTA 2": 1024, "DELTA 3": 1024, "DELTA 3 Plus": 1024, "River 2 Pro": 768, "River 2 Max": 512}
+
+    def _station_wh(self, u: dict) -> float | None:
+        model = f"{u.get('model') or ''} {u.get('name') or ''}"
+        for k in sorted(self.STATION_WH, key=len, reverse=True):
+            if k.lower() in model.lower():
+                return self.STATION_WH[k]
+        return None
+
+    def readiness(self, r) -> dict | None:
+        """If the grid dropped right now: how long the house battery lasts at the usual load for the
+        coming hours (learned profile), plus the charging stations as a separate reserve."""
+        if not r:
+            return None
+        b = battery_info(r, self.cfg)
+        kwh = battery_kwh(r, self.cfg)
+        if b.soc is None or not kwh:
+            return None
+        usable = kwh * max(0.0, b.soc - self.cfg.battery_empty) / 100
+        now = time.time()
+        secs, basis = None, "now"
+        try:
+            prof = self.get_profile()
+            if prof.ready:
+                secs, basis = prof.runtime(usable * 1000, now), "profile"
+        except Exception:
+            pass
+        if secs is None:
+            load = b.load or 0
+            secs = usable * 1000 / (load / 0.95) * 3600 if load > 30 else None
+        st_list, st_kwh = [], 0.0
+        if self.stations.enabled:
+            for u in (self.stations.snapshot().get("units") or []):
+                if not u.get("online") or u.get("soc") is None:
+                    continue
+                wh = self._station_wh(u)
+                k = round(wh * u["soc"] / 100 / 1000, 2) if wh else None
+                st_kwh += k or 0
+                st_list.append({"name": u.get("name"), "soc": u.get("soc"), "kwh": k})
+        h = secs / 3600 if secs else None
+        uk = self.cfg.lang == "uk"
+        text = None
+        if h is not None:
+            d = fmt_duration(secs, self.t)
+            if self.state.grid == "off":                      # already on battery: say how long is left
+                text = f"Батареї вистачить ще на ≈ {d}" if uk else f"Battery lasts ≈ {d} more"
+            else:
+                text = f"Якщо світло зникне зараз: ≈ {d}" if uk else f"If the grid drops now: ≈ {d}"
+        return {"hours": round(h, 1) if h is not None else None, "text": text, "soc": b.soc,
+                "usable_kwh": round(usable, 2), "basis": basis,
+                "level": None if h is None else "good" if h >= 8 else "ok" if h >= 4 else "low",
+                "stations": st_list, "stations_kwh": round(st_kwh, 2) if st_list else None}
+
+    def charge_live(self, r) -> dict:
+        """For the menu bar charge card: voltage now, real charging kW, what the ramp waits for,
+        the last hour of voltage vs amps, and a pending band suggestion."""
+        out: dict = {}
+        v = None
+        if r:
+            vs = list(grid_voltages(r, self.cfg.voltage_keys).values())
+            v = round(max(vs), 1) if vs else None
+            b = battery_info(r, self.cfg)
+            # Deye has no 'grid charge power' key: while the grid is on, battery power in is the charging
+            out["charge_kw"] = round(-b.power / 1000, 2) if (b.power is not None and b.power < 0
+                                                              and self.state.grid == "on") else 0.0
+            out["voltage"] = v
+            out["data_at"] = r.collected_at
+        out["status_text"] = self.charge_status_line(v)
+        if self.ramp and self.ramp.level < len(self.ramp.bands):
+            out["next"] = {"voltage": self.ramp.threshold(self.ramp.level + 1),
+                           "amps": self.ramp.amps_for(self.ramp.level + 1)}
+        now = time.time()
+        if now - getattr(self, "_series_at", 0) > 50:          # one query a minute is plenty
+            rows = self.history.charge_series(now - 3600, now)
+            self._series = [[int(ts), vv, a, bw] for ts, vv, a, bw, _ in rows]
+            if self.cfg.charge_strategy in ("grid_dry", "grid_limit"):     # 5th value: grid limit kW in effect
+                g = self._gl_state()
+                steps = sorted(g["log"], key=lambda e: e["at"])
+                for row in self._series:
+                    kw = steps[0]["from"] if steps else g["kw"]
+                    for e in steps:
+                        if e["at"] <= row[0]:
+                            kw = e["to"]
+                    row.append(kw)
+            self._series_at = now
+        out["series_1h"] = getattr(self, "_series", [])         # [ts, volts, amps, battery W(, grid limit kW)]
+        out["suggested"] = self.tune_suggestion()
+        return out
+
+    # ---- gentle steps: raise, wait, raise ---------------------------------------------
+    def _build_ramp(self) -> ChargeRamp:
+        """The charge ramp from the current settings (.env + widget overrides)."""
+        cfg = self.cfg
+        r = ChargeRamp(self._ramp_bands(cfg.charge_bands), cfg.charge_max_amps, min_amps=cfg.charge_min_amps,
+                       hold_seconds=self._step_hold(cfg.charge_hold_minutes))
+        r.min_gap_seconds = self._step_gap(r.min_gap_seconds)
+        if cfg.charge_step_amps > 0:
+            r.down_step_amps = cfg.charge_down_amps
+        r.sag_to_start = cfg.charge_sag_reset
+        if cfg.charge_step_amps > 0:
+            r.down_step_amps = 0              # one 5 A step at a time (user, 22:37)
+            r.floor_volts = cfg.charge_floor_volts
+            r.recover_volts = cfg.charge_recover_volts
+            r.hard_volts = cfg.charge_hard_volts
+        if cfg.charge_up_volts > 0 and cfg.charge_step_amps > 0:
+            # fixed window (user, 22:54): up above CHARGE_UP_VOLTS, hold down to the floor, -5 A below it
+            r.up_margin = 0.1
+            r.down_margin = max(0.0, cfg.charge_up_volts - (cfg.charge_floor_volts or cfg.charge_up_volts))
+            r.deep_sag = 1e9                  # only the hard cut (CHARGE_HARD_VOLTS) goes straight down
+            r.recover_volts = 0
+        return r
+
+    def _ramp_bands(self, text: str) -> list:
+        """The owner's bands, split into CHARGE_STEP_AMPS steps (5 A) so the current never jumps."""
+        if self.cfg.charge_up_volts > 0 and self.cfg.charge_step_amps > 0:
+            top = max(a for _, a in parse_bands(text))
+            step = self.cfg.charge_step_amps
+            return [(self.cfg.charge_up_volts, a) for a in range(self.cfg.charge_min_amps + step, top + 1, step)]
+        return fine_bands(parse_bands(text), self.cfg.charge_step_amps, self.cfg.charge_min_amps)
+
+    def _step_hold(self, hold_minutes: float) -> float:
+        """CHARGE_HOLD_MINUTES is the time per band; a small step waits a third of it (at least one reading)."""
+        if self.cfg.charge_step_amps <= 0:
+            return hold_minutes * 60
+        return max(60.0, hold_minutes * 60 / 3)
+
+    def _step_gap(self, gap: float) -> float:
+        return min(gap, self._step_hold(self.cfg.charge_hold_minutes)) if self.cfg.charge_step_amps > 0 else gap
+
+    def _band_amps(self) -> set:
+        return {min(a, self.cfg.charge_max_amps) for _, a in parse_bands(self.cfg.charge_bands)}
+
+    # ---- band suggestions (self-tuning), applied only on the owner's confirm ------------
+    def _suggestion_file(self) -> Path:
+        return self.cfg.state_file.with_name("tuning_suggestion.json")
+
+    def tune_suggestion(self) -> dict | None:
+        d = safeio.read_json(self._suggestion_file())
+        if not d:
+            return None
+        if d.get("kind") == "settings":
+            return d
+        same_hold = not d.get("hold_minutes") or float(d["hold_minutes"]) == float(self.cfg.charge_hold_minutes)
+        same_gap = (not d.get("gap_seconds") or not self.ramp
+                    or self._step_gap(float(d["gap_seconds"])) == self.ramp.min_gap_seconds)
+        if d.get("bands") == self.cfg.charge_bands and same_hold and same_gap:
+            return None
+        return d
+
+    WAR_HOLD, WAR_GAP = 2, 60
+
+    async def suggest_wartime(self, context) -> None:
+        """Wartime ramp (the owner picked it): climb as soon as voltage holds 2 min instead of the usual hold,
+        so short grid windows are used. Bands, max current and the 7 kW cap stay. Suggested, applied on 'yes'."""
+        if not self.ramp or self.cfg.charge_hold_minutes <= self.WAR_HOLD:
+            return
+        if safeio.read_json(self.cfg.state_file.with_name("wartime.json")):
+            return   # already offered once (answered or not): don't nag
+        uk = self.cfg.lang == "uk"
+        why = (f"Воєнний режим: світло може зникнути будь-якої миті, тож крок вгору вже після {self.WAR_HOLD} хв "
+               f"стабільної напруги (зараз {self.cfg.charge_hold_minutes:g} хв). Ті самі пороги, ліміт "
+               f"{self.cfg.grid_limit_kw:g} кВт лишається, вниз миттєво при просіданні." if uk else
+               f"Wartime: the grid can drop any moment, so step up after {self.WAR_HOLD} min of steady voltage "
+               f"(now {self.cfg.charge_hold_minutes:g} min). Same steps, the {self.cfg.grid_limit_kw:g} kW cap stays, "
+               f"instant step-down on sag.")
+        d = {"bands": self.cfg.charge_bands, "hold_minutes": self.WAR_HOLD, "gap_seconds": self.WAR_GAP,
+             "current": self.cfg.charge_bands, "current_hold": self.cfg.charge_hold_minutes, "why": why,
+             "kind": "wartime", "created_at": time.time()}
+        safeio.write_json(self._suggestion_file(), d)
+        safeio.write_json(self.cfg.state_file.with_name("wartime.json"), {"offered": time.time()})
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+        kb = InlineKeyboardMarkup([[InlineKeyboardButton("✅ Так, швидше" if uk else "✅ Yes, faster", callback_data="war:yes"),
+                                    InlineKeyboardButton("Ні" if uk else "No", callback_data="war:no")]])
+        await self.notify_owners(context, "⚡️ <b>" + ("Швидший підйом зарядки?" if uk else "Faster charge ramp?")
+                                 + "</b>\n" + html.escape(why), kb, silent=True, kind=None)
+
+    async def on_wartime(self, update, context) -> None:
+        q = update.callback_query
+        if q.from_user.id not in self.state.owners:
+            return await q.answer()
+        await q.answer()
+        await q.edit_message_reply_markup(None)
+        sug = self.tune_suggestion()
+        if q.data != "war:yes" or not sug or sug.get("kind") != "wartime":
+            if q.data == "war:no":
+                self._suggestion_file().unlink(missing_ok=True)
+            return
+        self.apply_bands(sug["bands"], sug["hold_minutes"], sug.get("gap_seconds"))
+        await q.message.reply_html(self.t["tune_done"])
+
+    def save_suggestion(self, res) -> dict:
+        uk = self.cfg.lang == "uk"
+        why = (f"За {res.days:.0f} дн: напруга зазвичай {res.p10:.0f}–{res.p90:.0f} В (медіана {res.p50:.0f} В)"
+               if uk else f"Over {res.days:.0f} days: voltage usually {res.p10:.0f}–{res.p90:.0f} V (median {res.p50:.0f} V)")
+        if res.early_drop:
+            why += (f"; одразу після повернення світла просідає на ~{res.early_drop:.0f} В" if uk
+                    else f"; it sags ~{res.early_drop:.0f} V right after power returns")
+        d = {"bands": res.bands, "hold_minutes": res.hold_minutes, "current": self.cfg.charge_bands,
+             "current_hold": self.cfg.charge_hold_minutes, "why": why, "created_at": time.time()}
+        safeio.write_json(self._suggestion_file(), d)
+        return d
+
+    def apply_bands(self, bands: str, hold: int | None, gap: float | None = None) -> None:
+        old_amps = self.ramp.amps_for(self.ramp.level)
+        self.cfg.charge_bands = bands
+        self.ramp.bands = self._ramp_bands(bands)
+        lvl = 0                                      # keep today's current: the highest new step not above it
+        for i, (_, a) in enumerate(self.ramp.bands, 1):
+            if min(a, self.ramp.max_amps) <= old_amps:
+                lvl = i
+        self.ramp.level = min(lvl, len(self.ramp.bands))
+        if hold:
+            self.cfg.charge_hold_minutes = hold
+            self.ramp.hold_seconds = self._step_hold(hold)
+        if gap:
+            self.ramp.min_gap_seconds = self._step_gap(gap)
+        safeio.write_json(self._tuning_file, {"bands": bands, "hold": hold or self.cfg.charge_hold_minutes,
+                                              "gap": gap or self.ramp.min_gap_seconds, "at": time.time()}, durable=True)
+        self._suggestion_file().unlink(missing_ok=True)
+
+    async def check_bands_request(self, context) -> None:
+        """The menu bar app applies or dismisses a suggestion with charge_bands.request / charge_bands.dismiss."""
+        await self.inbox_one(context, "charge_bands.dismiss")
+        await self.inbox_one(context, "charge_bands.request")
+
+    async def _h_bands_dismiss(self, context, text: str):
+        sug = self.tune_suggestion()
+        if not sug:
+            return "ignored", "no suggestion"
+        self._suggestion_file().unlink(missing_ok=True)
+        self._dismissed_bands = sug["bands"]
+        return "applied", None
+
+    async def _h_bands(self, context, text: str):
+        if not self.ramp:
+            return "ignored", "charge control is off"
+        want = text.strip()
+        j = None
+        try:
+            j = json.loads(want) if want.startswith("{") else None
+            if isinstance(j, dict):
+                want = str(j.get("bands", "")).strip()
+        except ValueError:
+            pass
+        if isinstance(j, dict) and j.get("manual") is True:
+            # «Змінити вручну» in the Mac widget, confirmed there by the owner (user 2026-12-14)
+            try:
+                pairs = parse_bands(want)
+                if not pairs:
+                    raise ValueError("empty")
+                if any(not 100 <= v <= 260 for v, _ in pairs):
+                    raise ValueError("voltages must be 100-260 V")
+            except Exception as e:
+                return "failed", f"bad bands: {e}"
+            cap = self.cfg.charge_max_amps
+            want = ",".join(f"{v:g}:{min(max(int(a), 5), cap)}" for v, a in pairs)     # never 0 A
+            hold = j.get("hold_minutes")
+            try:
+                hold = int(hold) if hold not in (None, "") else None
+                if hold is not None and not 1 <= hold <= 120:
+                    raise ValueError(hold)
+            except (TypeError, ValueError):
+                return "failed", "hold_minutes must be 1-120"
+            old = {"CHARGE_BANDS": self.cfg.charge_bands, "CHARGE_HOLD_MINUTES": self.cfg.charge_hold_minutes}
+            self.apply_bands(want, hold)
+            self.record_change("bands", "widget", [{"key": "CHARGE_BANDS", "old": old["CHARGE_BANDS"], "new": want}]
+                               + ([{"key": "CHARGE_HOLD_MINUTES", "old": old["CHARGE_HOLD_MINUTES"], "new": hold}] if hold else []),
+                               None, revertable=False)
+            log.info("Charge bands set by hand in the widget: %s (hold %s)", want, hold)
+            await self.notify_owners(context, self.t["tune_done"] + "\n<code>" + html.escape(want) + "</code>", silent=True)
+            return "applied", None
+        sug = self.tune_suggestion()
+        if not sug or want != sug["bands"]:      # only the exact suggestion the owner saw and confirmed
+            log.warning("Ignored charge_bands.request %r: it is not the current suggestion", want[:80])
+            return "ignored", "not the current suggestion"
+        try:
+            parse_bands(want)
+        except Exception as e:
+            return "failed", f"bad bands: {e}"
+        self.apply_bands(want, sug.get("hold_minutes"), sug.get("gap_seconds"))
+        log.info("Charge bands set from the menu bar: %s", want)
+        await self.notify_owners(context, self.t["tune_done"] + "\n<code>" + html.escape(want) + "</code>")
+        return "applied", None
+
+    def explain_step(self, d: Decision) -> str:
+        """One plain line on why charging changed, with the numbers (Ukrainian; English if LANG=en)."""
+        uk = self.cfg.lang == "uk"
+        r, v, a = self.ramp, d.voltage, d.amps
+        hold = round(r.hold_seconds / 60) if r else 0
+        if d.reason == "up" and r and d.level >= 1:
+            thr = r.threshold(d.level)
+            return (f"Напруга {v:.0f} В трималась ≥ {thr:.0f} В {hold} хв → піднімаю до {a} А" if uk else
+                    f"Voltage {v:.0f} V held ≥ {thr:.0f} V for {hold} min → raising to {a} A")
+        if d.reason == "sync":
+            return (f"Встановлюю поточний крок: {a} А" if uk else f"Setting the current step: {a} A")
+        if d.reason == "reset":
+            return (f"Ви натиснули «почати спочатку» → {a} А, далі по 5 А з паузами" if uk else
+                    f"You asked to start over → {a} A, then 5 A steps with pauses")
+        if d.reason == "down" and r and r.floor_volts and v < r.floor_volts:
+            tgt = f"{r.recover_target:.0f}" if r.recover_target else f"{v + r.recover_volts:.0f}"
+            if r.hard_volts and v < r.hard_volts:
+                return (f"Напруга різко впала до {v:.0f} В → одразу {a} А; далі вгору, коли буде ≥ {tgt} В" if uk else
+                        f"Voltage fell sharply to {v:.0f} V → straight to {a} A; climbing again at ≥ {tgt} V")
+            return (f"Під навантаженням напруга {v:.0f} В < {r.floor_volts:.0f} В → −5 А, до {a} А; "
+                    f"чекаю, поки підніметься до {tgt} В" if uk else
+                    f"Under load the voltage is {v:.0f} V < {r.floor_volts:.0f} V → −5 A to {a} A; "
+                    f"waiting until it is back to {tgt} V")
+        if d.reason == "down" and r:
+            floor = r.threshold(d.level + 1) - r.down_margin if d.level + 1 <= len(r.bands) else v
+            line = (f"Напруга впала до {v:.0f} В (нижче {floor:.0f} В) → знижую до {a} А" if uk else
+                    f"Voltage fell to {v:.0f} V (below {floor:.0f} V) → lowering to {a} A")
+            cap = r.capped()
+            if cap is not None and cap >= d.level:
+                hm = time.strftime("%H:%M", time.localtime(r.cap_until))
+                line += (f"; це після мого кроку вгору, тож вище {r.amps_for(cap)} А не пробую до {hm}" if uk else
+                         f"; my own step up caused it, so no more than {r.amps_for(cap)} A until {hm}")
+            return line
+        lim = f"{self.cfg.grid_limit_kw:g}"
+        if d.reason == "limit":
+            return (f"Будинок бере з мережі понад {lim} кВт → знижую до {a} А" if uk else
+                    f"The house takes over {lim} kW from the grid → lowering to {a} A")
+        if d.reason == "limit_up":
+            return (f"Споживання впало, в межах {lim} кВт → повертаю {a} А" if uk else
+                    f"Load dropped, within {lim} kW → back to {a} A")
+        if d.reason == "bms":
+            return (f"BMS батареї зараз дозволяє {a} А → не прошу більше" if uk else
+                    f"The battery BMS allows {a} A now → not asking for more")
+        if d.reason == "taper":
+            soc = getattr(self, "_taper_soc", None)
+            return (f"Батарея {soc or 90:.0f}%: біля повного заряджаю м'якше, до {a} А, щоб BMS не блокувала заряд" if uk else
+                    f"Battery {soc or 90:.0f}%: gentler near full, up to {a} A, so the BMS doesn't block charging")
+        if d.reason == "full":
+            return (f"Батарея 100% → {a} А; знову підніматиму, коли заряд опуститься до {self.FULL_RESUME_SOC}%" if uk else
+                    f"Battery at 100% → {a} A; climbing again once it is down to {self.FULL_RESUME_SOC}%")
+        if d.reason == "trip":
+            return (f"Інвертор сам від'єднався від мережі (напруга {v:.0f} В є) → {a} А, на два кроки нижче" if uk else
+                    f"The inverter cut itself off the grid ({v:.0f} V present) → {a} A, two steps lower")
+        if getattr(self, "_grid_bad", None) == "relay":
+            return (f"Інвертор не під'єднаний до мережі → {a} А, щоб після підключення почати з малого" if uk else
+                    f"The inverter is not connected to the grid → {a} A, to start low once it connects")
+        return (f"Світла немає → {a} А, щоб після повернення почати повільно" if uk else
+                f"Grid is off → {a} A, to start gently when it returns")
+
+    def charge_status_line(self, v: float | None) -> str | None:
+        """What the ramp is waiting for right now, e.g. 'Чекаю: ≥ 165 В ще 3 хв → 55 А'."""
+        r = self.ramp
+        if not r or v is None or self.state.grid != "on":
+            return None
+        uk = self.cfg.lang == "uk"
+        cur = r.amps_for(r.level)
+        if getattr(self, "_full", False):
+            return (f"Батарея повна: {cur} А, підніматиму з {self.FULL_RESUME_SOC}%" if uk else
+                    f"Battery full: {cur} A, climbing again from {self.FULL_RESUME_SOC}%")
+        if r.level >= len(r.bands):
+            return f"Максимум: {cur} А" if uk else f"At the top step: {cur} A"
+        if r.recover_target is not None and v < r.recover_target:
+            return (f"Напруга просіла: тримаю {cur} А, поки не підніметься до {r.recover_target:.0f} В (зараз {v:.0f} В)"
+                    if uk else f"Voltage dipped: holding {cur} A until it is back to {r.recover_target:.0f} V (now {v:.0f} V)")
+        cap = r.capped()
+        if cap is not None and r.level >= cap:
+            hm = time.strftime("%H:%M", time.localtime(r.cap_until))
+            return (f"Пауза до {hm}: тримаю {cur} А, бо більший струм просаджував напругу" if uk else
+                    f"Paused until {hm}: holding {cur} A, a higher current pulled the voltage down")
+        nxt, amps = r.threshold(r.level + 1), r.amps_for(r.level + 1)
+        if v < nxt + r.up_margin:
+            return (f"Напруга {v:.0f} В < {nxt:.0f} В: тримаю {cur} А" if uk else
+                    f"Voltage {v:.0f} V < {nxt:.0f} V: holding {cur} A")
+        now = time.time()
+        held_from = now
+        for ts, sv in reversed(r.samples):
+            if sv < nxt + r.up_margin or ts < r.changed_at:
+                break
+            held_from = ts
+        left = max(0, r.hold_seconds - (now - held_from), r.min_gap_seconds - (now - r.changed_at))
+        mins = max(1, round(left / 60))
+        return (f"Чекаю: напруга ≥ {nxt + r.up_margin:.0f} В ще {mins} хв → {amps} А" if uk else
+                f"Waiting: voltage ≥ {nxt + r.up_margin:.0f} V for {mins} more min → {amps} A")
+
+    async def apply_charge(self, context, d: Decision) -> None:
+        t = self.t
+        why = {"up": t["ch_up"], "down": t["ch_down"], "limit": t["ch_limit_down"],
+               "limit_up": t["ch_limit_up"], "reset": t["ch_up"], "sync": t["ch_up"],
+               "trip": "інвертор сам від'єднався від мережі" if self.cfg.lang == "uk" else "the inverter cut itself off the grid",
+               "full": "батарея повна" if self.cfg.lang == "uk" else "battery full",
+               "taper": "біля повного заряду м'якше" if self.cfg.lang == "uk" else "gentler near full",
+               "bms": "так дозволяє BMS батареї" if self.cfg.lang == "uk" else "the battery BMS allows that",
+               }.get(d.reason, t["ch_outage"])
+        if d.reason in ("limit", "limit_up"):
+            why = why.format(kw=f"{self.cfg.grid_limit_kw:g}")
+        floor = max(5, int(self.cfg.charge_min_amps or 0))
+        if d.amps < floor:                                  # never 0 A (user, 2026-12-13): 5 A is the lowest
+            d = Decision(d.level, floor, d.reason, d.voltage)
+        explain = self.explain_step(d)
+        self._applied_amps, self._applied_at = d.amps, time.time()
+        a = self.fmt_amps(d.amps)
+        log.info("Charge ramp -> level %s, %s A (%s, %.1f V) [%s]", d.level, d.amps, d.reason, d.voltage, self.cfg.charge_mode)
+        self._last_decision = {"at": time.time(), "amps": d.amps, "level": d.level, "reason": d.reason,
+                               "voltage": d.voltage, "mode": self.cfg.charge_mode, "text": explain}
+        # small in-between steps go quietly (live view + log); a band reached, a limit or an outage is told
+        tell = not (self.cfg.charge_step_amps > 0 and d.reason in ("up", "down") and d.amps not in self._band_amps()
+                    and not (d.reason == "down" and d.level == 0))      # back to the start is always told
+        if not self.cfg.charge_step_notices:
+            tell = False          # steps show in the Mini App / menu bar / log; Telegram only for problems
+        if self.cfg.charge_mode != "on":
+            if not tell:
+                return
+            return await self.notify_owners(context, t["ch_test"].format(a=a, v=self.fmt_v(d.voltage), why=why)
+                                            + f"\n<i>{html.escape(explain)}</i>", routine=True)
+        try:
+            sn = await self.ensure_sn()
+            await self.backup_settings()
+            if self.cfg.charge_setting == "max":
+                # the owner's choice (22:47): the ramp sets the battery's Max A Charge, the limit the inverter obeys
+                res = await self.deye.set_battery_param(sn, "MAX_CHARGE_CURRENT", int(d.amps))
+                try:                      # keep the grid charge current in step, so it never caps lower
+                    await self.deye.set_grid_charge(sn, d.amps)
+                except Exception as e2:
+                    log.warning("Grid charge current alongside max: %s", e2)
+            else:
+                res = await self.deye.set_grid_charge(sn, d.amps)
+        except Exception as e:
+            log.warning("Set charge current failed: %s", e)
+            self.ramp.level = max(0, d.level - 1) if d.reason == "up" else d.level
+            self._applied_amps = None          # unknown now: the next reading sends the current again
+            self._set_fails = getattr(self, "_set_fails", 0) + 1
+            if self._set_fails == 1 or self._set_fails % 10 == 0:   # tell once, then every 10th failure
+                await self.notify_owners(context, t["ch_fail"].format(a=a, e=html.escape(str(e))))
+            return
+        self._set_fails = 0
+        log.info("Set %s %s A -> %s", "Max A Charge" if self.cfg.charge_setting == "max" else "grid charge", d.amps, res)
+        if self.cfg.charge_setting == "max" and getattr(context, "application", None):
+            self._verify_seq = getattr(self, "_verify_seq", 0) + 1
+            context.application.create_task(self.verify_max(context, int(d.amps), self._verify_seq))
+        if not tell:
+            if not self._confirmed_once and self.cfg.charge_setting != "max":
+                context.application.create_task(self.confirm_order(context, res, a))
+            return
+        await self.notify_owners(context, t["ch_live"].format(a=a, v=self.fmt_v(d.voltage), why=why)
+                                 + f"\n<i>{html.escape(explain)}</i>", self.restore_kb(),
+                                 routine=self._confirmed_once)
+        if not self._confirmed_once:
+            context.application.create_task(self.confirm_order(context, res, a))
+
+    VERIFY_DELAYS = (60, 60, 120)         # seconds: Deye's read-back lags 20-60 s, so don't resend sooner
+
+    def _read_back(self, context, amps: int) -> None:
+        """Every Max A Charge we send is read back from the inverter (and resent if it did not land), so a lost
+        order can't look like the owner's manual change later."""
+        if getattr(context, "application", None) is None:
+            return
+        self._verify_seq = getattr(self, "_verify_seq", 0) + 1
+        context.application.create_task(self.verify_max(context, int(amps), self._verify_seq))
+
+    async def verify_max(self, context, amps: int, seq: int) -> None:
+        """Read Max A Charge back from the inverter; send it again if it did not land; tell the owner if it never does."""
+        sn = None
+        for i, delay in enumerate(self.VERIFY_DELAYS):
+            await asyncio.sleep(delay * self._verify_scale)
+            if seq != getattr(self, "_verify_seq", 0):
+                return                                  # a newer change is on its way: that one gets checked
+            try:
+                sn = sn or await self.ensure_sn()
+                cur = (await self.deye.read_battery(sn)).get("maxChargeCurrent")
+            except Exception as e:
+                log.warning("Max A Charge read-back failed: %s", e)
+                continue
+            if seq != getattr(self, "_verify_seq", 0):
+                return                                  # the ramp moved on meanwhile: the newer value is checked
+            if cur is not None and int(cur) == amps:
+                log.info("Max A Charge verified: %s A on the inverter", cur)
+                self._max_verified = {"amps": amps, "at": time.time(), "ok": True}
+                return
+            log.warning("Max A Charge is %s A, expected %s A: sending again (%d)", cur, amps, i + 1)
+            try:
+                await self.deye.set_battery_param(sn, "MAX_CHARGE_CURRENT", amps)
+            except Exception as e:
+                log.warning("Resend Max A Charge failed: %s", e)
+        self._max_verified = {"amps": amps, "at": time.time(), "ok": False}
+        self._applied_amps = None                       # the next reading tries again
+        await self.notify_owners(context, ("⚠️ Інвертор не прийняв Max A Charge = {a} А (перевірив 3 рази). Спробую ще." if
+                                           self.cfg.lang == "uk" else
+                                           "⚠️ The inverter did not take Max A Charge = {a} A (checked 3 times). Will retry.")
+                                 .format(a=amps))
+
+    async def confirm_order(self, context, res: dict, what: str) -> None:
+        """Check with Deye that a control command really reached the inverter."""
+        data = res.get("data") if isinstance(res.get("data"), dict) else {}
+        oid = res.get("orderId") or data.get("orderId")
+        if not oid:
+            return await self.notify_owners(context, self.t["ch_sent_noid"].format(a=what))
+        status = None
+        for _ in range(12):
+            await asyncio.sleep(self._order_wait)
+            try:
+                st = await self.deye.order_status(oid)
+            except Exception as e:
+                log.warning("Order %s status failed: %s", oid, e)
+                continue
+            status = st.get("status")
+            log.info("Order %s status %s", oid, st)
+            if status == ORDER_DONE or status in ORDER_FAILED:
+                break
+        if status == ORDER_DONE:
+            self._confirmed_once = True
+            await self.notify_owners(context, self.t["ch_confirmed"].format(a=what))
+        else:
+            await self.notify_owners(context, self.t["ch_unconfirmed"].format(a=what, s=status))
+
+    async def backup_settings(self) -> None:
+        """Save the inverter's own charge settings once, before the first real change."""
+        if self._backup_file.exists():
+            return
+        sn = await self.ensure_sn()
+        snap = {"saved_at": time.time(), "device_sn": sn}
+        for name, fn in (("battery", self.deye.read_battery), ("system", self.deye.read_system), ("tou", self.deye.read_tou)):
+            try:
+                snap[name] = await fn(sn)
+            except Exception as e:
+                snap[name] = {"error": str(e)}
+        safeio.write_json(self._backup_file, snap, durable=True, indent=1)
+        log.info("Saved inverter charge settings to %s", self._backup_file)
+
+    def _backup_value(self, section: str, key: str):
+        try:
+            return json.loads(self._backup_file.read_text()).get(section, {}).get(key)
+        except (OSError, ValueError, AttributeError):
+            return None
+
+    async def ensure_max_current(self, context) -> None:
+        """The battery's max charge current must allow the top band (the owner approved raising it)."""
+        self._max_checked = True
+        if self.cfg.charge_setting == "max":
+            return                        # the ramp itself drives Max A Charge
+        try:
+            sn = await self.ensure_sn()
+            cur = (await self.deye.read_battery(sn)).get("maxChargeCurrent")
+            want = int(self.cfg.charge_max_amps)
+            if cur is None or int(cur) >= want:
+                return
+            res = await self.deye.set_battery_param(sn, "MAX_CHARGE_CURRENT", want)
+            log.info("Max charge current %s -> %s A: %s", cur, want, res)
+            await self.notify_owners(context, self.t["max_set"].format(old=cur, new=want))
+            context.application.create_task(self.confirm_order(context, res, self.t["max_what"].format(a=want)))
+        except Exception as e:
+            log.warning("Could not raise max charge current: %s", e)
+            await self.notify_owners(context, self.t["ch_fail"].format(a=f"max {self.cfg.charge_max_amps} A", e=html.escape(str(e))))
+
+    def _backup_grid_amps(self) -> tuple[bool | None, int | None]:
+        """(grid charge on?, grid charge amps) from the saved settings, where Deye reported them."""
+        try:
+            snap = json.loads(self._backup_file.read_text())
+        except (OSError, ValueError):
+            return None, None
+        on, amps = None, None
+        def walk(o):
+            nonlocal on, amps
+            if isinstance(o, dict):
+                for k, v in o.items():
+                    kl = k.lower()
+                    if "gridcharge" in kl.replace("_", "") and ("amp" in kl or "current" in kl) and isinstance(v, (int, float)):
+                        amps = int(v)
+                    elif kl.replace("_", "") in ("gridcharge", "gridchargeaction", "gridchargeenable") and v is not None:
+                        on = str(v).lower() in ("1", "true", "on", "enable", "enabled")
+                    else:
+                        walk(v)
+            elif isinstance(o, list):
+                for v in o:
+                    walk(v)
+        walk(snap)
+        if amps is None and os.getenv("CHARGE_RESTORE_AMPS", "").strip().isdigit():
+            amps = int(os.getenv("CHARGE_RESTORE_AMPS").strip())  # Deye does not report it on every model
+        return on, amps
+
+    async def restore_settings(self) -> str:
+        """Stop real changes and put back the settings saved before the first one."""
+        t = self.t
+        self.cfg.charge_mode = "test"
+        safeio.write_json(self._pause_file, {"paused_at": time.time()})
+        sn = await self.ensure_sn()
+        on, amps = self._backup_grid_amps()
+        done = []
+        try:
+            old_max = self._backup_value("battery", "maxChargeCurrent")
+            if old_max is not None:                    # the ramp drives Max A Charge: always put the original back
+                await self.deye.set_battery_param(sn, "MAX_CHARGE_CURRENT", int(old_max))
+                done.append(t["auto_max"].format(a=int(old_max)))
+            if self.cfg.grid_limit_kw:
+                await self.deye.set_peak_shaving(sn, None)
+                done.append(t["auto_peak_off"])
+            if on is False:
+                await self.deye.set_grid_charge(sn, 0, allow_off=True)   # only the owner's own saved "off"
+                done.append(t["auto_gc_off"])
+            elif amps:
+                await self.deye.set_grid_charge(sn, amps)
+                done.append(t["auto_gc_amps"].format(a=amps))
+            else:
+                done.append(t["auto_gc_unknown"])
+        except Exception as e:
+            done.append(t["ch_fail"].format(a="restore", e=html.escape(str(e))))
+        log.info("Restored settings, auto charge paused: %s", done)
+        return t["auto_off"] + "\n" + "\n".join(done) + "\n" + t["auto_resume_hint"]
+
+    def restore_kb(self):
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+        return InlineKeyboardMarkup([
+            [InlineKeyboardButton(self.ramp_reset_label(), callback_data="ramp_reset")],
+            [InlineKeyboardButton(self.t["restore_btn"], callback_data="restore?")]])
+
+    def ramp_reset_label(self) -> str:
+        a = self.ramp.amps_for(0) if self.ramp else self.cfg.charge_min_amps
+        return f"🔁 Почати зарядку з {a} А" if self.cfg.lang == "uk" else f"🔁 Restart charging from {a} A"
+
+    async def reset_ramp(self, context) -> str:
+        """Owner's button: forget the climb and start again from CHARGE_MIN_AMPS, 5 A steps up from there."""
+        uk = self.cfg.lang == "uk"
+        if not self.ramp:
+            return "Автокерування зарядкою вимкнене" if uk else "Charge control is off"
+        r = self.ramp
+        r.level, r.changed_at = 0, time.time()
+        r.samples.clear()
+        r._probe = None
+        r.recover_target = None
+        r.cap_level, r.cap_until = None, 0.0           # a fresh start: no pause from earlier dips
+        r.dirty = True
+        safeio.write_json(self._ramp_mem_file, r.state())
+        a = r.amps_for(0)
+        log.info("Charge ramp reset by the owner -> %s A", a)
+        if self.state.grid != "on":
+            return (f"Добре. Світла зараз немає: коли з'явиться, почну з {a} А і піднімусь по 5 А" if uk else
+                    f"OK. The grid is off now: when it is back I start at {a} A and climb 5 A at a time")
+        v = 0.0
+        if self._cache:
+            vs = grid_voltages(self._cache[1], self.cfg.voltage_keys)
+            v = max(vs.values()) if vs else 0.0
+        await self.apply_charge(context, Decision(0, a, "reset", v))
+        return (f"Почав спочатку: {a} А, далі по 5 А з паузами" if uk else
+                f"Started over: {a} A, then 5 A steps with pauses")
+
+    async def on_ramp_reset(self, update, context) -> None:
+        q = update.callback_query
+        uid = update.effective_user.id if update.effective_user else None
+        if uid not in self.state.owners:
+            return await q.answer(self.t["restore_owner_only"], show_alert=True)
+        await q.answer()
+        msg = await self.reset_ramp(context)
+        await update.effective_message.reply_html(html.escape(msg))
+
+    async def cmd_ramp_reset(self, update, context) -> None:
+        uid = update.effective_user.id if update.effective_user else None
+        if uid not in self.state.owners and update.effective_chat.id not in self.state.owners:
+            return await self.deny(update)
+        await update.effective_message.reply_html(html.escape(await self.reset_ramp(context)))
+
+    # ---- widget settings (settings.json schema + settings.request) ----------------------
+    def write_settings_json(self, force: bool = False) -> None:
+        now = time.time()
+        if not force and now - getattr(self, "_settings_written", 0) < 60:
+            return
+        self._settings_written = now
+        try:
+            d = settings.schema(self)
+            d["last_result"] = getattr(self, "_settings_result", None)
+            safeio.write_json(self.cfg.state_file.with_name("settings.json"), d)
+        except Exception as e:
+            log.warning("settings.json not written: %s", e)
+
+    def rebuild_ramp(self) -> None:
+        """New charge rules, same learning and (as near as possible) the same current."""
+        old = self.ramp
+        if not old:
+            return
+        amps = old.amps_for(old.level)
+        r = self._build_ramp()
+        r.load_state(old.state())
+        r.level = max([i for i in range(len(r.bands) + 1) if r.amps_for(i) <= amps] or [0])
+        r.changed_at, r.samples = old.changed_at, old.samples
+        self.ramp = r
+        self._precharge = None
+        safeio.write_json(self._ramp_mem_file, r.state())
+
+    RAMP_KEYS = {"CHARGE_UP_VOLTS", "CHARGE_FLOOR_VOLTS", "CHARGE_HARD_VOLTS", "CHARGE_MIN_AMPS", "CHARGE_STEP_AMPS",
+                 "CHARGE_MAX_AMPS", "CHARGE_HOLD_MINUTES"}
+
+    async def check_settings_request(self, context) -> None:
+        """The Mac widget writes settings.request {"id", "changes": {key: value}}; owner-only by nature (a file
+        on the owner's Mac or server). Validate all, apply all or nothing, save, report silently."""
+        await self.inbox_one(context, "settings.request")
+        self.write_settings_json()
+
+    async def _h_settings(self, context, text: str):
+        try:
+            body = json.loads(text)
+        except ValueError:
+            body = None
+        changes = body.get("changes") if isinstance(body, dict) else None
+        res = await self.apply_settings(context, changes)
+        return ("applied" if res["ok"] else "failed"), res.get("error")
+
+    async def apply_settings(self, context, changes, source: str = "widget") -> dict:
+        uk = self.cfg.lang == "uk"
+        res = {"ok": False, "error": None, "at": time.time(), "changed": []}
+        try:
+            if not isinstance(changes, dict) or not changes:
+                raise ValueError("no changes")
+            clean, notify = {}, {}
+            for k, v in changes.items():
+                if k.startswith("notify."):
+                    notify[k[7:]] = bool(v)
+                    continue
+                try:
+                    clean[k] = settings.validate(k, v)
+                except ValueError as e:
+                    raise ValueError(f"{k}: {e}")
+            merged = {k: settings.current(self, k) for k in self.RAMP_KEYS}
+            merged.update({k: v for k, v in clean.items() if k in self.RAMP_KEYS})
+            settings.check_combo(merged)
+            snap = None
+            if any(k in self.RAMP_KEYS or k in ("GRID_LIMIT_KW", "AUTO", "BMS_NUDGE")
+                   or settings._item(k)[6].get("affects_inverter") for k in clean):
+                snap = await self.backup_before_change("settings")   # user: back up before any change
+            owner = next(iter(sorted(c for c in self.state.owners if c > 0)), None)
+            lines, restart = [], False
+            for k, v in clean.items():
+                old = settings.current(self, k)
+                if old == v:
+                    continue
+                if k == "AUTO":
+                    if not self._live_mode:
+                        raise ValueError("AUTO: real charge control was never switched on")
+                    if v:
+                        self._pause_file.unlink(missing_ok=True)
+                        self.cfg.charge_mode, self._limit_applied = "on", False
+                    else:
+                        await self.pause_control(context, "owner")   # manual: nothing written to the inverter
+                else:
+                    settings.set_cfg(self.cfg, k, v)
+                    restart = restart or bool(settings._item(k)[6].get("restart"))
+                if k == "GRID_LIMIT_KW":
+                    self._limit_applied = False
+                res["changed"].append({"key": k, "old": old, "new": v})
+                lines.append(f"• {settings._item(k)[4 if uk else 5]}: {old} → {v}")
+            for kind, on in notify.items():
+                if owner is not None and self.wants(owner, kind) != on:
+                    self.set_notify(owner, kind, on)
+                    res["changed"].append({"key": "notify." + kind, "old": not on, "new": on})
+                    lines.append(f"• {kind}: {'увімк' if on else 'вимк'}" if uk else f"• {kind}: {'on' if on else 'off'}")
+            saved = safeio.read_json(settings.override_path(self.cfg), {}) or {}
+            saved.update({c["key"]: c["new"] for c in res["changed"] if not c["key"].startswith("notify.") and c["key"] != "AUTO"})
+            safeio.write_json(settings.override_path(self.cfg), saved)
+            if any(c["key"] in self.RAMP_KEYS for c in res["changed"]):
+                self.rebuild_ramp()
+                self._applied_amps = None          # the next reading sends the (possibly capped) current again
+            res["ok"] = True
+            log.info("Settings changed from the %s: %s", source, res["changed"])
+            hist = [c for c in res["changed"] if not c["key"].startswith("notify.")]
+            self.clear_settings_suggestion({c["key"]: c["new"] for c in res["changed"]} | dict(clean))
+            if hist:
+                self.record_change("settings", source, hist, snap, revertable=source != "revert")
+            if lines:
+                await self.notify_owners(context, ("⚙️ Налаштування змінено:\n" if uk else "⚙️ Settings changed:\n")
+                                         + html.escape("\n".join(lines))
+                                         + (("\n<i>Перезапускаюсь, щоб застосувати.</i>" if uk else "\n<i>Restarting to apply.</i>")
+                                            if restart else ""), silent=True, kind=None)
+            self._settings_result = res
+            self.write_settings_json(force=True)
+            self.write_live()
+            if restart and getattr(context, "application", None) is not None:
+                log.info("Restarting to apply time settings")
+                context.application.stop_running()
+            return res
+        except ValueError as e:
+            res["error"] = str(e)
+            log.warning("Settings request refused: %s", e)
+        self._settings_result = res
+        self.write_settings_json(force=True)
+        return res
+
+    async def check_ramp_reset_request(self, context) -> None:
+        """The menu bar app restarts the climb by creating charge_ramp_reset.request next to state.json."""
+        await self.inbox_one(context, "charge_ramp_reset.request")
+
+    async def _h_nudge(self, context, text: str):
+        r = self._cache[1] if self._cache else await self.fetch()
+        msg = await self.start_nudge(context, battery_info(r, self.cfg).soc or 0, "request")
+        if not getattr(self, "_nudge", None):
+            return "ignored", msg
+        await self.notify_owners(context, html.escape(msg), silent=True)
+        return "applied", None
+
+    async def _h_ramp_reset(self, context, text: str):
+        await self.notify_owners(context, "🔁 " + html.escape(await self.reset_ramp(context)), silent=True, kind=None)
+        return "applied", None
+
+    # ---- request inbox: ids, no duplicates, survives restarts, one at a time -------------
+    INBOX = ("charge_restore.request", "charge_bands.dismiss", "charge_bands.request",
+             "charge_ramp_reset.request", "settings.request", "bms_nudge.request", "settings_revert.request", "charge_pause.request")
+
+    async def inbox_one(self, context, name: str) -> None:
+        if not hasattr(self, "inbox"):
+            self.inbox = Inbox(self.cfg.state_file.parent)
+        got = self.inbox.take(name)
+        if not got:
+            return
+        rid, text = got
+        handler = {"charge_restore.request": self._h_restore, "charge_bands.dismiss": self._h_bands_dismiss,
+                   "charge_bands.request": self._h_bands, "charge_ramp_reset.request": self._h_ramp_reset,
+                   "settings.request": self._h_settings, "bms_nudge.request": self._h_nudge,
+                   "settings_revert.request": self._h_revert,
+                   "charge_pause.request": self._h_pause}[name]
+        try:
+            status, err = await handler(context, text)
+        except Exception as e:
+            log.exception("Request %s (%s) failed", name, rid)
+            status, err = "failed", str(e)
+        self.inbox.done(rid, name, status, err)
+        log.info("Request %s %s: %s%s", name, rid, status, f" ({err})" if err else "")
+
+    async def run_inbox(self, context) -> None:
+        for name in self.INBOX:
+            await self.inbox_one(context, name)
+
+    async def on_restore(self, update, context) -> None:
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+        q = update.callback_query
+        uid = update.effective_user.id if update.effective_user else None
+        if uid not in self.state.owners:
+            return await q.answer(self.t["restore_owner_only"], show_alert=True)
+        await q.answer()
+        t = self.t
+        if q.data == "restore?":
+            kb = InlineKeyboardMarkup([[InlineKeyboardButton(t["restore_yes"], callback_data="restore!"),
+                                        InlineKeyboardButton(t["restore_no"], callback_data="restore_no")]])
+            return await q.message.reply_html(t["restore_ask"], reply_markup=kb)
+        if q.data == "restore_no":
+            return await q.edit_message_text(t["restore_cancel"])
+        if not self._live_mode or self.cfg.charge_mode != "on":
+            return await q.edit_message_text(t["auto_state_off"], parse_mode="HTML")
+        await q.edit_message_text(await self.restore_settings(), parse_mode="HTML")
+
+    # ---- one-tap actions under alerts (user 2026-12-14) --------------------------------------------
+    def action_kb(self):
+        """Buttons under a charging alert: put my settings back / stop steering for an hour."""
+        if not (self._live_mode and self.cfg.charge_mode == "on"):
+            return None
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+        uk = self.cfg.lang == "uk"
+        return InlineKeyboardMarkup([[InlineKeyboardButton(self.t["restore_btn"], callback_data="restore?")],
+                                     [InlineKeyboardButton("⏸ Пауза 1 год" if uk else "⏸ Pause 1 h", callback_data="pause1h")]])
+
+    async def on_pause1h(self, update, context) -> None:
+        q = update.callback_query
+        uid = update.effective_user.id if update.effective_user else None
+        if uid not in self.state.owners:
+            return await q.answer(self.t["restore_owner_only"], show_alert=True)
+        await q.answer()
+        uk = self.cfg.lang == "uk"
+        if not (self._live_mode and self.cfg.charge_mode == "on"):
+            return await q.message.reply_html(self.t["auto_state_off"])
+        text = await self.pause_control(context, "pause1h", "на 1 годину" if uk else "for 1 hour")
+        p = safeio.read_json(self._pause_file, {}) or {}
+        p["resume_at"] = time.time() + 3600
+        safeio.write_json(self._pause_file, p)
+        until = self.clock(p["resume_at"])
+        await q.message.reply_html(html.escape(text) + ("\n" + (f"▶️ Сам увімкнусь о {until}." if uk else f"▶️ I'll resume at {until}.")))
+
+    async def check_pause_end(self, context) -> None:
+        """A timed pause («Пауза 1 год») ends by itself."""
+        if self.cfg.charge_mode == "on" or not self._live_mode:
+            return
+        p = safeio.read_json(self._pause_file, None)
+        if not p or not p.get("resume_at") or time.time() < p["resume_at"]:
+            return
+        self._pause_file.unlink(missing_ok=True)
+        self.cfg.charge_mode = "on"
+        self._limit_applied = False
+        self.record_change("resume", "pause ended", [{"key": "AUTO", "old": False, "new": True}], None, revertable=False)
+        log.info("Timed pause over: charge control is back on")
+        self.write_live()
+        await self.notify_owners(context, "▶️ " + ("Пауза скінчилась: я знову керую зарядкою." if self.cfg.lang == "uk"
+                                                  else "Pause over: I'm controlling charging again."), silent=True, kind=None)
+
+    async def check_restore_request(self, context) -> None:
+        """The menu bar app asks for a restore by creating charge_restore.request next to state.json."""
+        await self.inbox_one(context, "charge_restore.request")
+
+    async def _h_restore(self, context, text: str):
+        if not (self._live_mode and self.cfg.charge_mode == "on"):
+            return "ignored", "charge control is not on"
+        await self.notify_owners(context, await self.restore_settings(), kind=None)
+        return "applied", None
+
+    async def cmd_auto(self, update, context) -> None:
+        """/auto off: stop real changes and put the saved charge settings back. /auto on: resume."""
+        uid = update.effective_user.id if update.effective_user else None
+        if uid not in self.state.owners and update.effective_chat.id not in self.state.owners:
+            return await self.deny(update)
+        t = self.t
+        arg = (context.args[0].lower() if context.args else "")
+        if not self._live_mode:
+            return await update.effective_message.reply_html(t["auto_not_live"])
+        if arg == "on":
+            self._pause_file.unlink(missing_ok=True)
+            self.cfg.charge_mode = "on"
+            self._limit_applied = False
+            return await update.effective_message.reply_html(t["auto_on"])
+        if arg != "off":
+            state = t["auto_state_on"] if self.cfg.charge_mode == "on" else t["auto_state_off"]
+            return await update.effective_message.reply_html(state)
+        # manual = stop at once, write nothing (user 2026-12-13 19:53); "restore original" stays a separate button
+        await update.effective_message.reply_html(html.escape(await self.pause_control(context, "owner")))
+
+    async def apply_grid_limit(self, context) -> None:
+        if self._limit_applied or not self.cfg.grid_limit_kw or self.cfg.charge_mode != "on":
+            return
+        if getattr(self, "_nudge", None) or self._nudge_file().exists():
+            return                                     # a BMS nudge holds the limit low; it restores it itself
+        self._limit_applied = True
+        try:
+            await self.deye.set_peak_shaving(await self.ensure_sn(), int(self.cfg.grid_limit_kw * 1000))
+            log.info("Grid peak shaving set to %s kW", self.cfg.grid_limit_kw)
+        except Exception as e:
+            log.warning("Grid peak shaving failed: %s", e)
+            await self.notify_owners(context, self.t["ch_fail"].format(a=f"{self.cfg.grid_limit_kw} kW limit", e=e))
+
+    async def notify_owners(self, context, text: str, markup=None, routine: bool = False, silent: bool = False,
+                            kind: str | None = "charging") -> None:
+        """Charge-control messages go only to the owners' private chats, not groups.
+        Routine ones (charge steps) are skipped at night: the pinned panel shows them."""
+        quiet = self.quiet_now()
+        if routine and quiet:
+            return
+        targets = [c for c in self.state.chats if c > 0 and (c in self.state.owners or c in self.cfg.allowed_chats)
+                   and self.wants(c, kind)]
+        if quiet and kind in self.NIGHT_HOLD and markup is None:
+            self.hold_for_morning(text, kind, set(targets))
+            return
+        for chat in targets:
+            try:
+                await context.bot.send_message(chat, text, parse_mode="HTML", reply_markup=markup,
+                                               disable_notification=quiet or silent)
+            except Exception as e:
+                log.warning("Could not message %s: %s", chat, e)
+
+    async def cmd_charge(self, update, context) -> None:
+        if not self.allowed(update.effective_chat.id, update.effective_user.id if update.effective_user else None):
+            return await self.deny(update)
+        t, cfg = self.t, self.cfg
+        mode = t["ch_mode"].get(cfg.charge_mode, cfg.charge_mode)
+        if not self.ramp:
+            return await update.effective_message.reply_html(t["ch_status"].split("\n")[0].format(mode=mode))
+        bands = ", ".join(f"{v:.0f}+ В→{min(a, cfg.charge_max_amps)} А" if cfg.lang == "uk" else f"{v:.0f}+ V→{min(a, cfg.charge_max_amps)} A"
+                          for v, a in parse_bands(cfg.charge_bands))
+        text = t["ch_status"].format(mode=mode, a=self.fmt_amps(self.ramp.amps_for(self.ramp.level)),
+                                     lvl=self.ramp.level, n=len(self.ramp.bands), bands=bands,
+                                     max=cfg.charge_max_amps, hold=f"{cfg.charge_hold_minutes:g}")
+        if cfg.grid_limit_kw:
+            text += "\n" + t["ch_limit"].format(kw=f"{cfg.grid_limit_kw:g}", note="" if cfg.charge_mode == "on" else t["ch_limit_test"])
+            if self._applied_amps is not None:
+                text += "\n" + t["ch_applied"].format(a=self.fmt_amps(self._applied_amps))
+        live = self._live_mode and cfg.charge_mode == "on"
+        await update.effective_message.reply_html(text, reply_markup=self.restore_kb() if live else None)
+
+    async def check_battery(self, context, b: Battery, now: float) -> None:
+        if b.soc is None:
+            return
+        verdict = self.battery_vs_schedule(b)
+        if verdict and verdict.startswith("⚠️") and "short" not in self.state.battery_alerted:
+            self.state.battery_alerted.append("short")
+            self.state.save()
+            await self.broadcast(context, verdict, kind="battery")
+        due = [x for x in self.cfg.low_battery_alerts if b.soc <= x and x not in self.state.battery_alerted]
+        if not due:
+            return
+        self.state.battery_alerted += due
+        self.state.save()
+        msg = self.t["low_batt"].format(soc=f"{b.soc:.0f}", d=fmt_duration(now - (self.state.since or now), self.t))
+        if b.hours_left is not None:
+            msg += "\n" + self.t["left"].format(d=fmt_duration(b.hours_left * 3600, self.t))
+        await self.broadcast(context, msg, kind="battery")
+
+    async def check_voltage(self, context, v: float) -> None:
+        """Low/high voltage alerts while the grid is on; two uploads in a row must agree."""
+        st = self.state
+        new = voltage_alert_state(v, st.volt_alert, self.cfg.low_voltage_alert, self.cfg.high_voltage_alert)
+        if new == st.volt_alert:
+            st.volt_pending, st.volt_pending_count = None, 0
+            return
+        if new != st.volt_pending:
+            st.volt_pending, st.volt_pending_count = new, 1
+        else:
+            st.volt_pending_count += 1
+        if st.volt_pending_count < 2:
+            return
+        st.volt_alert, st.volt_pending, st.volt_pending_count = new, None, 0
+        st.save()
+        key = {"low": "volt_low", "high": "volt_high"}.get(new or "", "volt_ok")
+        await self.broadcast(context, self.t[key].format(v=self.fmt_v(v)), kind="voltage")
+
+    def stats_text(self, title: str | None = None, today_only: bool = False) -> str:
+        t, tz = self.t, self.cfg.tz
+        now = time.time()
+        rows = [(t["today"], day_start(tz), now), (t["yesterday"], day_start(tz, 1), day_start(tz)),
+                (t["week"], day_start(tz, 6), now)]
+        if today_only:
+            rows = rows[:1]
+        out = [title or t["stats_title"]]
+        for name, a, b in rows:
+            p = self.history.period(a, b)
+            if p.covered <= 0:
+                out.append(t["stats_nodata"].format(name=name))
+                continue
+            if p.off_seconds < 60:
+                out.append(t["stats_none"].format(name=name))
+            else:
+                line = t["stats_line"].format(name=name, d=fmt_duration(p.off_seconds, t))
+                if p.outages:
+                    line += t["stats_count"].format(n=p.outages, l=fmt_duration(p.longest, t))
+                out.append(line)
+            if p.v_avg is not None:
+                out.append(t["stats_volt"].format(a=self.fmt_v(p.v_min), b=self.fmt_v(p.v_avg), c=self.fmt_v(p.v_max)))
+        return "\n".join(out)
+
+    def digest_extra(self, now: float | None = None) -> list[str]:
+        """Evening digest additions: energy used today and tomorrow's planned outages."""
+        uk = self.cfg.lang == "uk"
+        now = now or time.time()
+        out = []
+        try:
+            e = smart.period_energy(self.history, day_start(self.cfg.tz), now)
+        except Exception as ex:
+            log.warning("Digest energy: %s", ex)
+            e = {}
+        parts = []
+        if e.get("house"):
+            parts.append((f"будинок {e['house']:.1f} кВт·год" if uk else f"house {e['house']:.1f} kWh"))
+        if e.get("grid"):
+            parts.append((f"з мережі {e['grid']:.1f}" if uk else f"from the grid {e['grid']:.1f}"))
+        if e.get("charged"):
+            parts.append((f"у батарею {e['charged']:.1f}" if uk else f"into the battery {e['charged']:.1f}"))
+        if parts:
+            out.append("⚡️ " + ("Енергія сьогодні: " if uk else "Energy today: ") + ", ".join(parts))
+        if self.sched:
+            _, _, tomorrow = self._now_min()
+            if tomorrow in self.sched.days:
+                ranges = self.sched.days.get(tomorrow) or []
+                if ranges:
+                    hrs = sum(min(b, 1440) - a for a, b in ranges) / 60
+                    out.append("🗓 " + ("Завтра відключення: " if uk else "Tomorrow's outages: ")
+                               + ", ".join(fmt_range(r) for r in ranges)
+                               + (f" (≈ {hrs:.0f} год)" if uk else f" (≈ {hrs:.0f} h)"))
+                else:
+                    out.append("🗓 " + ("Завтра відключень за графіком немає" if uk else "No outages planned tomorrow"))
+            else:
+                out.append("🗓 " + ("Графіка на завтра ще немає" if uk else "Tomorrow's schedule isn't out yet"))
+        return out
+
+    async def daily_summary(self, context) -> None:
+        text = self.stats_text(title=self.t["summary"], today_only=True)
+        extra = self.digest_extra()
+        if extra:
+            text += "\n" + "\n".join(extra)
+        try:
+            r = await self.fetch(max_cache=120)
+            text += "\n" + "\n".join(self.battery_lines(r, with_left=self.state.grid == "off"))
+        except Exception as e:
+            log.warning("Summary: no live data: %s", e)
+        wx = await self.weather_risk_text(day=1)
+        if wx:
+            text += "\n\n" + wx
+        await self.broadcast(context, text.strip(), kind="summary", silent=True)
+
+    async def cmd_stats(self, update, context) -> None:
+        if update.callback_query:
+            await update.callback_query.answer()
+        if not self.allowed(update.effective_chat.id, update.effective_user.id if update.effective_user else None):
+            return await self.deny(update)
+        await update.effective_message.reply_html(self.stats_text(), reply_markup=self.keyboard(update.effective_chat.id))
+
+    async def cmd_chart(self, update, context) -> None:
+        if update.callback_query:
+            await update.callback_query.answer()
+        if not self.allowed(update.effective_chat.id, update.effective_user.id if update.effective_user else None):
+            return await self.deny(update)
+        key = (int(time.time() // 60), self.state.last_collected)
+        cached = getattr(self, "_chart_cache", None)
+        if cached and cached[0] == key:
+            png = cached[1]                                   # same minute, same data: don't draw again (0.8 s)
+        else:
+            png = await asyncio.to_thread(chart_png, self.history, self.cfg.tz, 24, self.sched.days if self.sched else {},
+                                          self.cfg.on_voltage, self.cfg.off_voltage, self.cfg.lang)
+            self._chart_cache = (key, png)
+        if not png:
+            return await update.effective_message.reply_html(self.t["no_chart"])
+        await update.effective_message.reply_photo(png, reply_markup=self.keyboard(update.effective_chat.id))
+
+    # ---- outage schedule ----------------------------------------------------
+    def _now_min(self) -> tuple[str, int, str]:
+        n = datetime.now(self.cfg.tz)
+        return n.date().isoformat(), n.hour * 60 + n.minute, (n.date() + timedelta(days=1)).isoformat()
+
+    def schedule_power_back(self) -> float | None:
+        """Epoch time when the schedule says power returns, if we're inside a planned outage."""
+        if not self.sched:
+            return None
+        today, now_m, tomorrow = self._now_min()
+        days = self.sched.days
+        for a, b in days.get(today, []):
+            if a <= now_m < b:
+                end_day, end = today, b
+                if b >= 1440 and days.get(tomorrow) and days[tomorrow][0][0] == 0:
+                    end_day, end = tomorrow, days[tomorrow][0][1]
+                d = datetime.fromisoformat(end_day).replace(tzinfo=self.cfg.tz)
+                return (d + timedelta(minutes=end)).timestamp()
+        return None
+
+    def battery_vs_schedule(self, b: Battery) -> str | None:
+        """Warn when the battery runs out before scheduled power returns."""
+        back = self.schedule_power_back()
+        if back is None or b.hours_left is None:
+            return None
+        empty_at = time.time() + b.hours_left * 3600
+        if empty_at >= back - 600:
+            return self.t["batt_ok_till"].format(t=self.clock(back))
+        return self.t["batt_short"].format(t=self.clock(back), e=self.clock(empty_at))
+
+    def emergency_banner(self) -> str | None:
+        if not self.sched:
+            return None
+        em = self.sched.emergency_active(self.cfg.schedule_city)
+        if not em:
+            return None
+        since = self.clock(em["since"]) if em.get("since") else "?"
+        return self.t["sch_em_banner"].format(c=self._em_city(em.get("city", "")), t=since)
+
+    @staticmethod
+    def _em_city(city: str) -> str:
+        return f" · м. {html.escape(city.title())}" if city else ""
+
+    def schedule_next(self) -> str | None:
+        if not self.sched:
+            return None
+        t = self.t
+        banner = self.emergency_banner()
+        if banner:
+            return banner
+        today, now_m, tomorrow = self._now_min()
+        hm = lambda m: f"{m // 60:02d}:{m % 60:02d}"
+        days = self.sched.days
+        if today in days:
+            for a, b in days[today]:
+                if a <= now_m < b:
+                    end = b
+                    if b >= 1440 and tomorrow in days and days[tomorrow] and days[tomorrow][0][0] == 0:
+                        end = days[tomorrow][0][1]
+                    return t["sch_now_off"].format(t=hm(end % 1440))
+            for a, b in days[today]:
+                if a > now_m:
+                    return t["sch_next_off"].format(t=hm(a), day="")
+        if tomorrow in days and days[tomorrow]:
+            return t["sch_next_off"].format(t=hm(days[tomorrow][0][0]), day=t["sch_tomorrow"])
+        return None
+
+    def schedule_text(self) -> str:
+        t, cfg = self.t, self.cfg
+        today, _, tomorrow = self._now_min()
+        out = [t["sch_title"].format(q=cfg.schedule_queue)]
+        banner = self.emergency_banner()
+        if banner:
+            out.append(banner)
+        shown = False
+        for day in (today, tomorrow):
+            if day not in self.sched.days:
+                continue
+            shown = True
+            out.append(self.day_text(day))
+        if not shown:
+            out.append(t["sch_unknown"])
+        nxt = self.schedule_next()
+        if nxt and nxt != banner:
+            out.append(nxt)
+        pred = self.prediction_text()
+        if pred:
+            out.append(pred)
+        out.append(t["sch_src"].format(c=cfg.schedule_channel))
+        return "\n".join(out)
+
+    def day_text(self, day: str) -> str:
+        t = self.t
+        ranges = self.sched.days.get(day, [])
+        lines = [t["sch_day"].format(d=day_label(day, self.cfg.lang))]
+        if not ranges:
+            lines.append(t["sch_none_day"])
+        else:
+            lines.append(t["sch_off"].format(r=", ".join(fmt_range(r) for r in ranges)))
+            on = invert(ranges)
+            if on:
+                lines.append(t["sch_on"].format(r=", ".join(fmt_range(r) for r in on)))
+        return "\n".join(lines)
+
+    async def check_schedule(self, context) -> None:
+        if not self.sched:
+            return
+        try:
+            # first run reads ~60 past posts so current emergency status is known
+            posts = await fetch_posts(self.cfg.schedule_channel, pages=3 if self.sched.last_post == 0 else 1)
+        except Exception as e:
+            log.warning("Schedule fetch failed: %s", e)
+            return
+        res = parse_posts(posts, self.cfg.schedule_queue, self.cfg.tz, self.cfg.schedule_city)
+        new, changed, notices, em = self.sched.merge(res)
+        log.info("Schedule checked: %d days known, new %s, changed %s, notices %d, emergency %s",
+                 len(self.sched.days), new, changed, len(notices), self.sched.emergency)
+        for e in em:
+            if not self._em_relevant(e.city):
+                continue
+            key = "sch_em_on" if e.active else "sch_em_off"
+            await self.broadcast(context, self.t[key].format(c=self._em_city(e.city)), important=True, kind="schedule")
+        today = self._now_min()[0]
+        t, q = self.t, self.cfg.schedule_queue
+        for day in new + changed:
+            if day < today:
+                continue
+            head = t["sch_new" if day in new else "sch_changed"].format(d=day_label(day, self.cfg.lang), q=q)
+            body = self.day_text(day).split("\n", 1)[1]
+            await self.broadcast(context, head + "\n" + body, kind="schedule")
+        for n in notices:
+            await self.broadcast(context, t["sch_notice"].format(t=html.escape(n.text[:1500])), kind="schedule")
+
+    def _em_relevant(self, city: str) -> bool:
+        from schedule import city_matches
+        return city_matches(city, self.cfg.schedule_city)
+
+    async def check_grid_news(self, context) -> None:
+        """Ukrenergo (and GRID_NEWS_CHANNELS): emergency cuts for our region, said early, once per post."""
+        import gridnews
+        chans = [c.strip().lstrip("@") for c in os.getenv("GRID_NEWS_CHANNELS", "Ukrenergo").split(",") if c.strip()]
+        path = self.cfg.state_file.with_name("grid_news.json")
+        seen = safeio.read_json(path, {}) or {}
+        first_run = not seen
+        uk = self.cfg.lang == "uk"
+        changed = False
+        for ch in chans:
+            try:
+                posts = await fetch_posts(ch)
+            except Exception as e:
+                log.info("Grid news %s: %s", ch, e)
+                continue
+            last = int(seen.get(ch, 0))
+            for p in posts:
+                if p.id <= last:
+                    continue
+                seen[ch] = max(int(seen.get(ch, 0)), p.id)
+                changed = True
+                if first_run:
+                    continue                          # don't replay old news on the first start
+                c = gridnews.classify(p.text, os.getenv("GRID_NEWS_REGION", "дніпропетровська"))
+                if not c:
+                    continue
+                if p.posted and (datetime.now(self.cfg.tz) - p.posted).total_seconds() > 6 * 3600:
+                    continue
+                head = {"emergency": ("🚨 <b>Аварійні відключення</b>" if uk else "🚨 <b>Emergency outages</b>"),
+                        "emergency_end": ("✅ <b>Аварійні відключення скасовано</b>" if uk else "✅ <b>Emergency outages lifted</b>"),
+                        "plan": ("🗓 <b>Графіки на завтра</b>" if uk else "🗓 <b>Schedules</b>")}[c["kind"]]
+                where = (" · Дніпропетровщина" if c["scope"] == "region" else " · по всій країні") if uk else ""
+                text = f"{head}{where}\n{html.escape(c['summary'])}\n<i>{html.escape(ch)} · t.me/{html.escape(ch)}/{p.id}</i>"
+                if c["kind"] == "emergency" and self.state.grid == "on" and self._cache:
+                    soc = battery_info(self._cache[1], self.cfg).soc
+                    if soc is not None and soc < 95:
+                        text += "\n" + (f"🔋 Зараз {soc:.0f}%, світло є: заряджається." if uk else f"🔋 Now {soc:.0f}%, grid on: charging.")
+                important = c["kind"] == "emergency" and c["scope"] == "region"
+                await self.broadcast(context, text, important=important, kind="schedule" if c["kind"] != "emergency" else "grid",
+                                     silent=not important)
+                log.info("Grid news from %s/%s: %s", ch, p.id, c["kind"])
+        if changed:
+            safeio.write_json(path, seen)
+
+    async def check_schedule_reminder(self, context) -> None:
+        if not self.sched or self.cfg.schedule_reminder <= 0 or self.state.grid == "off":
+            return
+        today, now_m, _ = self._now_min()
+        for a, b in self.sched.days.get(today, []):
+            key = f"{today}:{a}"
+            if 0 < a - now_m <= self.cfg.schedule_reminder and key not in self.sched.reminded:
+                self.sched.reminded.append(key)
+                self.sched.save()
+                hm = lambda m: f"{m // 60:02d}:{m % 60:02d}"
+                await self.broadcast(context, self.t["sch_remind"].format(t=hm(a), e=hm(b % 1440 if b < 1440 else 0) if b < 1440 else "24:00"), kind="schedule")
+
+    async def cmd_schedule(self, update, context) -> None:
+        if update.callback_query:
+            await update.callback_query.answer()
+        if not self.allowed(update.effective_chat.id, update.effective_user.id if update.effective_user else None):
+            return await self.deny(update)
+        if not self.sched:
+            return await update.effective_message.reply_html("SCHEDULE_CHANNEL is not set in .env")
+        if not self.sched.days:
+            await self.check_schedule(context)
+        text = self.schedule_text()
+        kb = self.keyboard(update.effective_chat.id)
+        png = None
+        try:
+            today, _, tomorrow = self._now_min()
+            days = {d: self.sched.days[d] for d in (today, tomorrow) if d in self.sched.days}
+            if days:
+                png = await asyncio.to_thread(schedule_png, days, self.cfg.tz, self.cfg.lang, self.cfg.schedule_queue)
+        except Exception as e:
+            log.warning("Schedule picture failed: %s", e)
+        if png and len(text) <= 1000:
+            return await update.effective_message.reply_photo(png, caption=text, parse_mode="HTML", reply_markup=kb)
+        await update.effective_message.reply_html(text, reply_markup=kb)
+
+    # ---- access requests ----------------------------------------------------
+    @staticmethod
+    def _name(user) -> str:
+        name = " ".join(x for x in (getattr(user, "first_name", None), getattr(user, "last_name", None)) if x) or "?"
+        if getattr(user, "username", None):
+            name += f" @{user.username}"
+        return html.escape(name)
+
+    async def request_access(self, update, context) -> None:
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+        user = update.effective_user
+        t = self.t
+        await update.effective_message.reply_html(t["req_sent"])
+        if user.id in self._requests:
+            return
+        self._requests.add(user.id)
+        kb = InlineKeyboardMarkup([[InlineKeyboardButton(t["req_ok_btn"], callback_data=f"approve:{user.id}"),
+                                    InlineKeyboardButton(t["req_no_btn"], callback_data=f"deny:{user.id}")]])
+        text = t["req_owner"].format(name=self._name(user), id=user.id)
+        log.info("Access request from %s (%s)", user.id, self._name(user))
+        for owner in self.state.owners:
+            try:
+                await context.bot.send_message(owner, text, parse_mode="HTML", reply_markup=kb)
+            except Exception as e:
+                log.warning("Could not ask owner %s: %s", owner, e)
+
+    async def on_access_answer(self, update, context) -> None:
+        q = update.callback_query
+        if q.from_user.id not in self.state.owners:
+            return await q.answer()
+        action, uid = q.data.split(":")
+        uid = int(uid)
+        await q.answer()
+        self._requests.discard(uid)
+        name = "?"
+        try:
+            chat = await context.bot.get_chat(uid)
+            name = self._name(chat)
+        except Exception:
+            pass
+        t = self.t
+        if action == "approve":
+            self.state.approved[str(uid)] = name
+            self.state.chats.add(uid)
+            self.state.save()
+            await q.edit_message_text(t["req_approved"].format(name=name), parse_mode="HTML")
+            try:
+                await context.bot.send_message(uid, t["req_you_ok"] + "\n\n" + t["start"], parse_mode="HTML",
+                                               reply_markup=self.keyboard(uid))
+            except Exception as e:
+                log.warning("Could not message %s: %s", uid, e)
+        else:
+            await q.edit_message_text(t["req_denied"].format(name=name), parse_mode="HTML")
+            try:
+                await context.bot.send_message(uid, t["req_you_no"])
+            except Exception:
+                pass
+
+    async def cmd_users(self, update, context) -> None:
+        if update.effective_user.id not in self.state.owners:
+            return
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+        u = "\n".join(f"• {v}" for v in self.state.approved.values()) or "—"
+        rows = [[InlineKeyboardButton(f"✕ {html.unescape(v)[:28]}", callback_data=f"revoke:{k}")]
+                for k, v in self.state.approved.items()]
+        rows.append([InlineKeyboardButton(self.t["btn_invite"], callback_data="invite")])
+        await update.effective_message.reply_html(self.t["users"].format(u=u), reply_markup=InlineKeyboardMarkup(rows))
+
+    def revoke(self, uid: str) -> None:
+        self.state.approved.pop(uid, None)
+        try:
+            self.state.chats.discard(int(uid))
+        except ValueError:
+            pass
+        self.state.save()
+
+    async def on_revoke(self, update, context) -> None:
+        q = update.callback_query
+        if q.from_user.id not in self.state.owners:
+            return await q.answer()
+        uid = q.data.split(":", 1)[1]
+        name = self.state.approved.get(uid, uid)
+        self.revoke(uid)
+        await q.answer(html.unescape(self.t["revoked"].format(id=name))[:190])
+        await q.edit_message_reply_markup(None)
+
+    async def cmd_revoke(self, update, context) -> None:
+        if update.effective_user.id not in self.state.owners or not context.args:
+            return
+        uid = context.args[0].strip()
+        self.revoke(uid)
+        await update.effective_message.reply_html(self.t["revoked"].format(id=html.escape(uid)))
+
+    async def cmd_health(self, update, context) -> None:
+        if not self.allowed(update.effective_chat.id, update.effective_user.id if update.effective_user else None):
+            return await self.deny(update)
+        t, now = self.t, time.time()
+        ok = self._last_ok_poll
+        lines = ["🩺 <b>Bot health</b>",
+                 f"Up: {fmt_duration(now - self._started, t)}",
+                 f"Last good Deye read: {fmt_duration(now - ok, t) + ' ago' if ok else '—'}",
+                 f"Failed reads in a row: {self._fails}" + (f" (pausing until {self.clock(self._skip_until)})" if self._skip_until > now else ""),
+                 f"Grid: {self.state.grid or '?'} · chats: {len(self.state.chats)}",
+                 f"Charge control: {self.cfg.charge_mode}" + (f" · last {self._applied_amps} A" if self._applied_amps is not None else "")]
+        if self.sched:
+            lines.append(f"Schedule days known: {len(self.sched.days)}")
+        if self._poll_error:
+            lines.append(f"Last error: <code>{html.escape(self._poll_error)}</code>")
+        await update.effective_message.reply_html("\n".join(lines))
+
+    def home_link(self) -> bool | None:
+        """Is the Mac at home connected to this server right now (its mirror stream runs over SSH)?
+        None when that can't be told (no mirror set up, or this is the Mac standby itself)."""
+        if FAILOVER or not (Path(__file__).parent / "cloud" / "snapshot.py").exists() or sys.platform == "darwin":
+            return None
+        try:
+            import subprocess
+            out = subprocess.run(["pgrep", "-f", "snapshot.py --stream"], capture_output=True, timeout=5)
+            seen = out.returncode == 0
+        except Exception:
+            return None
+        if seen:
+            self._home_seen = time.time()
+        if getattr(self, "_home_seen", None) is None:
+            return None                       # never seen the Mac since start: no basis to judge
+        return seen
+
+    async def check_stale(self, context, now: float) -> None:
+        gap = now - max(self.state.last_ok, self._awake_since)
+        if gap >= self.cfg.stale_alert_seconds and not self.state.stale_alerted:
+            self.state.stale_alerted = True
+            self.state.save()
+            uk = self.cfg.lang == "uk"
+            link = self.home_link()
+            d = fmt_duration(gap, self.t)
+            soc = None
+            if self._cache:
+                soc = battery_info(self._cache[1], self.cfg).soc
+            if link is False:
+                # inverter AND the Mac are both silent: the house is offline, not (necessarily) without power
+                text = ((f"📡 <b>Схоже, вдома немає інтернету</b>: ні інвертор, ні Mac не на зв'язку вже {d}. "
+                         f"Світло при цьому може бути. Якщо його немає, батарея тримає дім"
+                         + (f" (було {soc:.0f}%)" if soc is not None else "") + ". Напишу, щойно зв'язок повернеться.") if uk else
+                        (f"📡 <b>Looks like the home internet is down</b>: neither the inverter nor the Mac has been in touch for {d}. "
+                         f"There may still be power. If not, the battery is running the house"
+                         + (f" (it was {soc:.0f}%)" if soc is not None else "") + ". I'll tell you when the link is back."))
+                self._offline_kind = "home"
+            elif link is True:
+                text = ((f"⚠️ Інвертор не оновлює дані вже {d}, але домашній інтернет працює (Mac на зв'язку). "
+                         f"Ймовірно, збій логера або Deye Cloud. Сповіщення про світло можуть затримуватись.") if uk else
+                        (f"⚠️ The inverter hasn't updated for {d}, but the home internet works (the Mac is online). "
+                         f"Probably the logger or Deye Cloud. Grid alerts may be delayed."))
+                self._offline_kind = "logger"
+            else:
+                text = self.t["stale_alert"].format(d=d)
+                self._offline_kind = None
+            await self.broadcast(context, text, kind="data", important=link is False)
+
+    # ---- watchdog -------------------------------------------------------------------------
+    def proc_stats(self) -> dict:
+        """Own CPU and memory, for the log and live.json (no extra packages)."""
+        import resource, subprocess, threading
+        ru = resource.getrusage(resource.RUSAGE_SELF)
+        cpu = ru.ru_utime + ru.ru_stime
+        peak = ru.ru_maxrss / (1 << 20 if sys.platform == "darwin" else 1 << 10)
+        rss = None
+        try:
+            out = subprocess.run(["ps", "-o", "rss=", "-p", str(os.getpid())], capture_output=True, text=True, timeout=5)
+            rss = int(out.stdout.strip()) / 1024
+        except Exception:
+            pass
+        now = time.time()
+        prev = getattr(self, "_proc_prev", None)
+        pct = (cpu - prev[1]) / (now - prev[0]) * 100 if prev and now > prev[0] else None
+        self._proc_prev = (now, cpu)
+        try:
+            fds = len(os.listdir("/dev/fd"))
+        except OSError:
+            fds = None
+        try:
+            tasks = len(asyncio.all_tasks())
+        except RuntimeError:
+            tasks = None
+        return {"rss_mb": round(rss, 1) if rss else None, "peak_mb": round(peak, 1), "cpu_s": round(cpu, 1),
+                "cpu_pct": round(pct, 2) if pct is not None else None, "threads": threading.active_count(),
+                "fds": fds, "tasks": tasks, "up_s": round(now - self._started_at)}
+
+    # ---- battery health -------------------------------------------------------------------
+    def health_text(self, h: smart.Health) -> str:
+        uk = self.cfg.lang == "uk"
+        if not h.ready:
+            return (f"Мало даних: потрібно ще кілька відключень з помітним розрядом (є {h.runs} з 3)" if uk
+                    else f"Not enough data yet: need a few outages that drain the battery ({h.runs} of 3)")
+        parts = [f"Реальна ємність ≈ {h.capacity_kwh:.1f} кВт·год" if uk else f"Real capacity ≈ {h.capacity_kwh:.1f} kWh"]
+        if h.pct_of_rated is not None:
+            parts[-1] += f" ({h.pct_of_rated}% від паспортної)" if uk else f" ({h.pct_of_rated}% of rated)"
+        if h.trend_pct is not None:
+            parts.append((f"за місяць {h.trend_pct:+.1f}%" if uk else f"{h.trend_pct:+.1f}% vs last month"))
+        if h.efficiency_pct is not None:
+            parts.append((f"ККД заряд/розряд {h.efficiency_pct}%" if uk else f"round-trip efficiency {h.efficiency_pct}%"))
+        fade = getattr(self, "_fade", None)
+        if fade is not None:
+            parts.append((f"старіння {fade:+.1f}% за рік" if uk else f"ageing {fade:+.1f}%/year"))
+        return " · ".join(parts)
+
+    # ---- battery care (user 2026-12-14): long-term capacity trend and charging temperature ----------------
+    FADE_WATCH = -8.0          # %/year: LiFePO4 normally loses a few % a year
+    COLD_C, HOT_C = 3.0, 45.0  # Deye SE-F: charge 0-55 °C; warn with a margin
+
+    def record_health_point(self, h, now: float | None = None) -> float | None:
+        now = now or time.time()
+        path = self.cfg.state_file.with_name("health_history.json")
+        pts = safeio.read_json(path, []) or []
+        if h.ready and h.capacity_kwh and (not pts or now - pts[-1]["at"] >= 6 * 86400):
+            pts.append({"at": now, "kwh": h.capacity_kwh, "pct": h.pct_of_rated})
+            safeio.write_json(path, pts[-260:])
+        self._fade = smart.capacity_fade(pts)
+        return self._fade
+
+    async def check_battery_temp(self, context, r: Reading, now: float) -> None:
+        """Charging a LiFePO4 battery near freezing or very hot wears it: tell the owner once every 6 h."""
+        temp = None
+        for k in ("BMSTemperature", "Temperature- Battery"):
+            temp = r.number(k)
+            if temp is not None and -40 < temp < 90:
+                break
+            temp = None
+        b = battery_info(r, self.cfg)
+        if temp is None or b.power is None or b.power > -200:
+            return
+        if not (temp < self.COLD_C or temp > self.HOT_C):
+            return
+        if now - getattr(self, "_temp_told", 0) < 6 * 3600:
+            return
+        self._temp_told = now
+        uk = self.cfg.lang == "uk"
+        cold = temp < self.COLD_C
+        text = ((f"🥶 Батарея заряджається при {temp:.0f} °C. Нижче 0 °C заряд шкодить LiFePO4; BMS зазвичай сам обмежує струм. "
+                 f"Якщо батарея в холодному місці, краще утеплити." if cold else
+                 f"🔥 Батарея {temp:.0f} °C під час заряду. Вище 55 °C заряд заборонений; перевірте вентиляцію.") if uk else
+                (f"🥶 The battery is charging at {temp:.0f} °C. Below 0 °C charging wears LiFePO4; the BMS usually limits it. "
+                 f"If it sits somewhere cold, insulate it." if cold else
+                 f"🔥 The battery is {temp:.0f} °C while charging. Above 55 °C charging is not allowed; check ventilation."))
+        await self.notify_owners(context, text, silent=True, kind=None)
+
+    async def check_health(self, context=None) -> None:
+        r = self._cache[1] if self._cache else None
+        rated = battery_kwh(r, self.cfg) if r else None
+        h = await asyncio.to_thread(smart.battery_health, self.history.db, rated)
+        fade = self.record_health_point(h)
+        if fade is not None and fade <= self.FADE_WATCH and h.status == "ok":
+            h.status = "watch"
+        icon = {"ok": "💚", "watch": "🟡", "low": "🟠"}.get(h.status, "⚪️")
+        self._health = dict(h.as_dict(), text=self.health_text(h), icon=icon, checked=time.time(), fade_pct_year=fade)
+        path = self.cfg.state_file.with_name("health.json")
+        told = (safeio.read_json(path, {}) or {}).get("status")
+        if h.ready and h.status in ("watch", "low") and h.status != told and context is not None:
+            uk = self.cfg.lang == "uk"
+            head = ("🔋 <b>Здоров'я батареї</b>: варто придивитися" if uk else "🔋 <b>Battery health</b>: worth a look") \
+                if h.status == "watch" else ("🔋 <b>Здоров'я батареї</b>: ємність помітно знизилась" if uk
+                                             else "🔋 <b>Battery health</b>: capacity has dropped noticeably")
+            tip = ("Нічого термінового. Перевірте прошивку BMS і температуру; продовжу стежити." if uk
+                   else "Nothing urgent. Check BMS firmware and temperature; I'll keep watching.")
+            await self.notify_owners(context, f"{head}\n{html.escape(self._health['text'])}\n<i>{tip}</i>", silent=True, kind="insights")
+        if h.ready:
+            safeio.write_json(path, {"status": h.status, "at": time.time(), "capacity_kwh": h.capacity_kwh})
+
+    async def nightly_backup(self, context=None) -> None:
+        import backup
+        try:
+            dest = await asyncio.to_thread(backup.backup, Path(__file__).parent, None,
+                                           os.getenv("BACKUP_MIRROR") or None)
+            log.info("Backup done: %s", dest)
+            self._backup_ok = time.time()
+        except Exception as e:
+            log.warning("Backup failed: %s", e)
+            if context is not None:
+                await self.notify_owners(context, ("⚠️ Нічна резервна копія не вдалась: " if self.cfg.lang == "uk"
+                                                   else "⚠️ Nightly backup failed: ") + html.escape(str(e)[:200]),
+                                         silent=True, kind=None)
+
+    async def log_proc(self, context=None) -> None:
+        self._proc = self.proc_stats()
+        log.info("Resources: %s", " ".join(f"{k}={v}" for k, v in self._proc.items()))
+
+    async def ping_watchdog(self, context) -> None:
+        """Ping healthchecks.io (or any URL like it) every minute. If the Mac sleeps, loses internet
+        or the bot dies, the pings stop and healthchecks.io messages you. If Deye has not answered
+        for 10 minutes, it pings /fail so you hear about that too."""
+        url = self.cfg.healthcheck_url.rstrip("/")
+        ok = self._last_ok_poll and time.time() - self._last_ok_poll < 600
+        try:
+            await self.http.post(url if ok else url + "/fail", timeout=10,
+                                 content=(self._poll_error or "Deye not answering")[:500] if not ok else "ok")
+        except Exception as e:
+            log.debug("Watchdog ping failed: %s", e)
+
+    # ---- weather --------------------------------------------------------------------------
+    async def refresh_weather(self, context=None) -> None:
+        try:
+            await self.weather.fetch()
+            self.record_temps()
+            self.write_live()
+        except Exception as e:
+            self.weather.error = str(e)[:200]
+            log.info("Weather fetch failed: %s", e)
+
+    def _wx_day_name(self, i: int) -> str:
+        return self.t[("wx_today", "wx_tomorrow", "wx_after")[min(i, 2)]]
+
+    def weather_text(self) -> str:
+        t, lang = self.t, self.cfg.lang
+        f = self.weather.forecast if self.weather else None
+        if not f:
+            return t["wx_none"]
+        lines = [t["wx_title"].format(p=html.escape(self.cfg.air_place or "Дніпро"))]
+        if f.now_temp is not None:
+            lines.append(t["wx_now"].format(i=weather.icon(f.now_code), t=f"{f.now_temp:.0f}",
+                                            d=weather.describe(f.now_code, lang)))
+        for i, d in enumerate(f.days[:3]):
+            g = t["wx_gust"].format(g=f"{d.gust:.0f}") if d.gust and d.gust >= 40 else ""
+            lines.append(t["wx_day"].format(n=self._wx_day_name(i), i=weather.icon(d.code),
+                                            lo=f"{d.tmin:.0f}" if d.tmin is not None else "?",
+                                            hi=f"{d.tmax:.0f}" if d.tmax is not None else "?",
+                                            d=weather.describe(d.code, lang), g=g))
+        risk = self._risk_line(f, 0) or self._risk_line(f, 1)
+        if risk:
+            lines += ["", risk]
+        return "\n".join(lines)
+
+    def _risk_line(self, f, i: int) -> str | None:
+        if len(f.days) <= i:
+            return None
+        d, t = f.days[i], self.t
+        parts = []
+        for r in d.risks():
+            if r == "frost":
+                parts.append(t["wx_risk_frost"].format(t=f"{d.tmin:.0f}"))
+            elif r == "wind":
+                parts.append(t["wx_risk_wind"].format(g=f"{d.gust:.0f}"))
+            else:
+                parts.append(t["wx_risk_storm"].format(d=weather.describe(d.code, self.cfg.lang)))
+        return t["wx_risk"].format(n=self._wx_day_name(i), r=", ".join(parts)) if parts else None
+
+    async def weather_risk_text(self, day: int = 1) -> str | None:
+        if not self.weather:
+            return None
+        f = await self.weather.get()
+        return self._risk_line(f, day) if f else None
+
+    async def cmd_weather(self, update, context) -> None:
+        if update.callback_query:
+            await update.callback_query.answer()
+        uid = update.effective_user.id if update.effective_user else None
+        if not self.allowed(update.effective_chat.id, uid):
+            return await self.deny(update)
+        if self.weather:
+            await self.weather.get()
+        await update.effective_message.reply_html(self.weather_text())
+
+    # ---- per-chat notification settings ------------------------------------------------
+    # (key, uk label, en label, owners only). Each chat switches kinds off for itself in ⚙️ Сповіщення;
+    # everything is on by default except air alerts, which keep their own opt-in (air_prefs.json).
+    NOTIFY_KINDS = [
+        ("grid", "⚡️ Світло є / зникло", "⚡️ Grid on / off", False),
+        ("battery", "🔋 Низький заряд батареї", "🔋 Low battery", False),
+        ("voltage", "📉 Напруга низька / висока", "📉 Low / high voltage", False),
+        ("schedule", "🗓 Графік і нагадування", "🗓 Schedule and reminders", False),
+        ("air", "🚨 Повітряні тривоги", "🚨 Air-raid alerts", False),
+        ("summary", "📊 Підсумок дня і тижня", "📊 Daily and weekly summary", False),
+        ("brief", "☀️ Ранковий огляд 07:00", "☀️ Morning brief 07:00", False),
+        ("stations", "🔌 Зарядні станції", "🔌 Power stations", False),
+        ("data", "📡 Немає даних з інвертора", "📡 Inverter data missing", False),
+        ("news", "✨ Що нового в боті", "✨ What's new", False),
+        ("charging", "🔋⚙️ Зарядка: проблеми і зміни", "🔋⚙️ Charging: problems and changes", True),
+        ("insights", "💡 Поради, аномалії, здоров'я батареї", "💡 Tips, anomalies, battery health", True),
+        ("review", "🌙 Нічний огляд зарядки", "🌙 Nightly charging review", True),
+    ]
+
+    def _notify_prefs(self) -> dict:
+        if getattr(self, "_notify_p", None) is None:
+            d = safeio.read_json(self.cfg.state_file.with_name("notify_prefs.json"), {}) or {}
+            self._notify_p = {str(k): set(v) for k, v in d.items() if isinstance(v, list)}
+        return self._notify_p
+
+    def wants(self, chat: int, kind: str | None) -> bool:
+        if not kind:
+            return True
+        if kind == "air":
+            return self.air_wants(chat)
+        return kind not in self._notify_prefs().get(str(chat), set())
+
+    def set_notify(self, chat: int, kind: str, on: bool) -> None:
+        if kind == "air":
+            return self.set_air_pref(chat, on)
+        if kind not in {k for k, *_ in self.NOTIFY_KINDS}:
+            return
+        p = self._notify_prefs()
+        off = p.setdefault(str(chat), set())
+        (off.discard if on else off.add)(kind)
+        if not off:
+            p.pop(str(chat), None)
+        safeio.write_json(self.cfg.state_file.with_name("notify_prefs.json"), {k: sorted(v) for k, v in p.items()})
+        if chat not in self.state.chats:
+            self.state.chats.add(chat)
+            self.state.save()
+
+    def notify_kinds_for(self, chat: int, uid) -> list:
+        """The kinds this chat can switch, with their state: [(key, label, on)]."""
+        owner = chat > 0 and (uid in self.state.owners or chat in self.state.owners)
+        out = []
+        for key, uk, en, own in self.NOTIFY_KINDS:
+            if own and not owner:
+                continue
+            if key == "air" and not self.air:
+                continue
+            if key == "schedule" and not self.sched:
+                continue
+            if key == "stations" and not self.stations.enabled:
+                continue
+            if key == "charging" and not self.ramp:
+                continue
+            out.append((key, uk if self.cfg.lang == "uk" else en, self.wants(chat, key)))
+        return out
+
+    def notify_kb(self, chat: int, uid):
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+        rows = [[InlineKeyboardButton(("✅ " if on else "▫️ ") + label, callback_data=f"ns:{key}")]
+                for key, label, on in self.notify_kinds_for(chat, uid)]
+        rows.append([InlineKeyboardButton("✅ Усе" if self.cfg.lang == "uk" else "✅ All", callback_data="ns:*on"),
+                     InlineKeyboardButton("🔕 Лише важливе" if self.cfg.lang == "uk" else "🔕 Essentials only",
+                                          callback_data="ns:*min")])
+        return InlineKeyboardMarkup(rows)
+
+    def notify_text(self, chat: int) -> str:
+        uk = self.cfg.lang == "uk"
+        head = ("⚙️ <b>Сповіщення для " + ("цієї групи" if chat < 0 else "вас") + "</b>\n"
+                "Натисніть, щоб увімкнути ✅ чи вимкнути ▫️. Кнопки, панель і застосунок працюють як і раніше.") if uk else \
+               ("⚙️ <b>Notifications for " + ("this group" if chat < 0 else "you") + "</b>\n"
+                "Tap to switch on ✅ or off ▫️. Buttons, the panel and the app keep working.")
+        q = self.cfg.quiet_hours.replace("-", "–")
+        if q:
+            head += ("\n<i>Тиха нічна година " + q + ": без звуку.</i>") if uk else ("\n<i>Quiet hours " + q + ": no sound.</i>")
+        return head
+
+    ESSENTIAL_KINDS = {"grid", "battery", "charging"}
+
+    async def cmd_notify(self, update, context) -> None:
+        """/settings: which notifications this chat gets."""
+        if update.callback_query:
+            await update.callback_query.answer()
+        chat = update.effective_chat.id
+        uid = update.effective_user.id if update.effective_user else None
+        if not self.allowed(chat, uid):
+            return await self.deny(update)
+        await update.effective_message.reply_html(self.notify_text(chat), reply_markup=self.notify_kb(chat, uid))
+
+    async def on_notify_toggle(self, update, context) -> None:
+        q = update.callback_query
+        chat = update.effective_chat.id
+        uid = update.effective_user.id if update.effective_user else None
+        if not self.allowed(chat, uid):
+            return await self.deny(update)
+        if chat < 0 and uid not in self.state.owners:
+            return await q.answer(self.t["air_group_owner"], show_alert=True)
+        key = q.data.split(":", 1)[1]
+        kinds = [k for k, _, _ in self.notify_kinds_for(chat, uid)]
+        if key in ("*on", "*min"):
+            for k in kinds:
+                self.set_notify(chat, k, key == "*on" or k in self.ESSENTIAL_KINDS)
+            await q.answer("✅" if key == "*on" else "🔕")
+        elif key in kinds:
+            on = not self.wants(chat, key)
+            self.set_notify(chat, key, on)
+            await q.answer(("Увімкнено" if on else "Вимкнено") if self.cfg.lang == "uk" else ("On" if on else "Off"))
+        else:
+            return await q.answer()
+        try:
+            await q.edit_message_reply_markup(self.notify_kb(chat, uid))
+        except Exception:
+            pass
+
+    # ---- air-raid alerts --------------------------------------------------------------
+    # each chat can switch air-raid alerts off for itself; everyone gets them by default
+    # Telegram air-raid messages are opt-in (AIR_ALERT_DEFAULT=off): a chat gets them only after
+    # turning them on. The alert data itself still feeds the Mini App, menu bar app and Hub.
+    def _air_prefs(self) -> dict:
+        if getattr(self, "_air_p", None) is None:
+            d = safeio.read_json(self.cfg.state_file.with_name("air_prefs.json"), {}) or {}
+            self._air_p = {"on": set(d.get("on", [])), "off": set(d.get("off", []))}
+        return self._air_p
+
+    def air_subscribers(self) -> set[int]:
+        return {c for c in self.state.chats if self.air_wants(c)}
+
+    def set_air_pref(self, chat: int, on: bool) -> None:
+        p = self._air_prefs()
+        (p["on"].add if on else p["on"].discard)(chat)
+        (p["off"].discard if on else p["off"].add)(chat)
+        safeio.write_json(self.cfg.state_file.with_name("air_prefs.json"),
+                          {"on": sorted(p["on"]), "off": sorted(p["off"])})
+
+    def air_wants(self, chat: int) -> bool:
+        p = self._air_prefs()
+        if self.cfg.air_default_on:
+            return chat not in p["off"]
+        return chat in p["on"]
+
+    async def on_air_toggle(self, update, context) -> None:
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+        q = update.callback_query
+        chat = update.effective_chat.id
+        uid = update.effective_user.id if update.effective_user else None
+        if not self.allowed(chat, uid):
+            return await self.deny(update)
+        if chat < 0 and uid not in self.state.owners:
+            return await q.answer(self.t["air_group_owner"], show_alert=True)
+        on = not self.air_wants(chat)
+        if chat not in self.state.chats:
+            self.state.chats.add(chat)
+            self.state.save()
+        self.set_air_pref(chat, on)
+        await q.answer(self.t["air_pref_on" if on else "air_pref_off"], show_alert=True)
+        try:
+            await self.cmd_menu_edit(q, chat, uid)
+        except Exception:
+            pass
+
+    def air_btn(self, chat: int):
+        from telegram import InlineKeyboardButton
+        return InlineKeyboardButton(self.t["btn_air_on" if self.air_wants(chat) else "btn_air_off"], callback_data="air_toggle")
+
+    async def cmd_alerts(self, update, context) -> None:
+        """/alerts on|off for this chat."""
+        chat = update.effective_chat.id
+        uid = update.effective_user.id if update.effective_user else None
+        if not self.allowed(chat, uid):
+            return await self.deny(update)
+        arg = (context.args[0].lower() if context.args else "")
+        if arg in ("on", "off") and not (chat < 0 and uid not in self.state.owners):
+            self.set_air_pref(chat, arg == "on")
+        t = self.t
+        key = "air_pref_on" if self.air_wants(chat) else "air_pref_off"
+        await update.effective_message.reply_html(t[key] + ("" if self.air else "\n" + t["air_not_set"]))
+
+    async def cmd_menu_edit(self, q, chat, uid) -> None:
+        await q.edit_message_reply_markup(self.menu_kb(chat, uid))
+
+    def air_card_text(self) -> str | None:
+        if not self.air or not self.air.state.active:
+            return None
+        st = self.air.state
+        names = airalert.THREATS_UK if self.cfg.lang == "uk" else airalert.THREATS_EN
+        x = ", ".join(names.get(k, k) for k in st.threats)
+        return airalert.kind_text(st.kinds, self.cfg.lang) + (f": {x}" if x else "") + f" · {st.place}"
+
+    def air_line(self) -> str | None:
+        """One line for status texts and cards while an alert is on."""
+        if not self.air or not self.air.state.active:
+            return None
+        st, t = self.air.state, self.t
+        line = t["air_now"].format(k=airalert.kind_text(st.kinds, self.cfg.lang), p=html.escape(st.place),
+                                   s=self.clock(st.since) if st.since else "?")
+        if st.threats:
+            line += "\n" + airalert.threat_text(st.threats, self.cfg.lang)
+        return line
+
+    async def check_air(self, context) -> None:
+        if not self.air:
+            return
+        old = self.air.state
+        try:
+            new = await self.air.fetch(time.time())
+            self._air_fails = 0
+        except Exception as e:
+            self._air_fails += 1
+            if self._air_fails in (5, 60):
+                log.warning("Air alerts check failing: %s", e)
+            old.error = str(e)[:200]
+            return
+        if self.neptun:   # the reason: what is flying, from NEPTUN (never turns an alert on or off)
+            v = await self.neptun.fetch(time.time())
+            new.nearby = v.nearby
+            if new.active and not new.threats and v.types:
+                new.threats, new.threat_source = list(v.types), "neptun"
+        self.air.state = new
+        if old.source and new.source != old.source:
+            # a backup source took over (or the main one is back): sources differ in detail,
+            # so don't announce the difference as a new alert or an all-clear
+            log.info("Air alerts now from %s (was %s)", new.source, old.source)
+            if new.active != old.active:
+                self.write_live()
+            return
+        t, lang = self.t, self.cfg.lang
+        silent = self.cfg.air_silent
+        if new.active and not old.active:
+            text = t["air_on"].format(k=airalert.kind_text(new.kinds, lang), p=html.escape(new.place))
+            if new.threats:
+                text += "\n" + t["air_threat"].format(x=airalert.threat_text(new.threats, lang))
+                if new.threat_source == "neptun":
+                    text += "\n<i>" + airalert.NEPTUN_CREDIT[lang if lang in ("uk", "en") else "en"] + "</i>"
+            await self.broadcast(context, text, important=not silent, silent=silent, only=self.air_subscribers())
+        elif new.active and old.active:
+            added = [x for x in new.threats if x not in old.threats]
+            if new.threat_source == "neptun":
+                # tracks come and go every few seconds: announce only serious new kinds, at most every 10 min
+                added = [x for x in added if x not in ("recon_drones", "unknown")
+                         and x not in getattr(self, "_air_told", set())]
+                if added and time.time() - getattr(self, "_air_more_at", 0) < 600:
+                    added = []
+                if added:
+                    self._air_more_at = time.time()
+                    self._air_told = getattr(self, "_air_told", set()) | set(added)
+            if added:
+                await self.broadcast(context, t["air_more"].format(x=airalert.threat_text(added, lang)), important=not silent,
+                                     silent=silent, only=self.air_subscribers())
+        elif old.active and not new.active and old.checked:
+            self._air_told = set()
+            if old.since:
+                path = self.cfg.state_file.with_name("air_log.json")
+                lg = safeio.read_json(path, []) or []
+                lg.append({"start": old.since, "end": time.time(), "threats": list(old.threats), "kinds": list(old.kinds)})
+                safeio.write_json(path, lg[-400:])
+            dur = fmt_duration(time.time() - old.since, t) if old.since else ""
+            await self.broadcast(context, t["air_off"].format(p=html.escape(old.place), d=dur), important=not silent,
+                                 silent=silent, only=self.air_subscribers())
+        if new.active != old.active:
+            self.write_live()
+            await self.update_dashboards(context, force=True)
+
+    # ---- smart features --------------------------------------------------------------
+    def get_profile(self) -> smart.LoadProfile:
+        if self.profile is None or time.time() - self._profile_at > 3600:
+            self.profile = smart.LoadProfile(self.history.db, self.cfg.tz)
+            self._profile_at = time.time()
+        return self.profile
+
+    def planned_off(self, start: float, end: float) -> list[tuple[float, float]]:
+        """Scheduled outages overlapping [start, end] as epoch intervals."""
+        if not self.sched:
+            return []
+        out = []
+        d0 = datetime.fromtimestamp(start, self.cfg.tz).date()
+        for k in range(3):
+            day = d0 + timedelta(days=k)
+            base = datetime(day.year, day.month, day.day, tzinfo=self.cfg.tz).timestamp()
+            for a, b in self.sched.days.get(day.isoformat(), []) or []:
+                a_, b_ = base + a * 60, base + b * 60
+                if b_ > start and a_ < end:
+                    out.append((a_, b_))
+        return out
+
+    def soc_forecast(self, hours: float = 24, step: int = 900) -> dict | None:
+        """Expected battery % for the next hours: drains at the usual load during planned outages
+        (or while the grid stays off), charges at the usual speed when the grid is on."""
+        cached = getattr(self, "_fc", None)
+        if cached and time.time() - cached[0] < 120:
+            return cached[1]
+        if not self._cache:
+            return None
+        r = self._cache[1]
+        b, kwh = battery_info(r, self.cfg), battery_kwh(r, self.cfg)
+        if b.soc is None or not kwh:
+            return None
+        prof = self.get_profile()
+        now = time.time()
+        end = now + hours * 3600
+        off = self.planned_off(now, end)
+        assume_off_until = None
+        if self.state.grid == "off":
+            back = self.schedule_power_back()
+            assume_off_until = back or end            # no schedule: worst case, it stays off
+        kw_cap = (self._gl_state().get("kw") if self.cfg.charge_strategy == "grid_limit" else None) or self.cfg.grid_limit_kw or 4
+        soc, pts, empty_at, full_at = b.soc, [], None, None
+        t = now
+        while t <= end:
+            grid_off = (assume_off_until and t < assume_off_until) or any(a <= t < b_ for a, b_ in off)
+            pts.append([round(t), round(soc, 1), 0 if grid_off else 1])
+            load = (prof.watts(t, outage=bool(grid_off)) if prof.ready else None) or b.load or 500
+            dt_h = step / 3600
+            if grid_off:
+                soc -= load / 0.95 * dt_h / (kwh * 1000) * 100
+                if soc <= self.cfg.battery_empty and empty_at is None:
+                    empty_at = t
+                soc = max(self.cfg.battery_empty, soc)
+            else:
+                w = max(300.0, min(kw_cap * 1000 - load, (self.cfg.charge_max_amps or 70) * 53))
+                if soc >= 90:
+                    w = min(w, 70 * 53 * (0.5 if soc >= 95 else 0.8))
+                soc = min(100.0, soc + w * 0.95 * dt_h / (kwh * 1000) * 100)
+                if soc >= 99.9 and full_at is None and b.soc < 99.9:
+                    full_at = t
+            t += step
+        res = {"points": pts, "empty_at": empty_at, "full_at": full_at,
+               "assumed_off": bool(assume_off_until and not self.schedule_power_back()),
+               "min": min(p[1] for p in pts)}
+        self._fc = (time.time(), res)
+        return res
+
+    def next_outage(self) -> tuple[float, float] | None:
+        """The next scheduled outage (start, end) as epoch times, joining one that runs past midnight."""
+        if not self.sched:
+            return None
+        today, now_m, tomorrow = self._now_min()
+        base = lambda day: datetime.fromisoformat(day).replace(tzinfo=self.cfg.tz)
+        spans = []
+        for day in (today, tomorrow):
+            for a, b in self.sched.days.get(day, []):
+                spans.append([(base(day) + timedelta(minutes=a)).timestamp(), (base(day) + timedelta(minutes=b)).timestamp()])
+        spans.sort()
+        merged = []
+        for a, b in spans:
+            if merged and a <= merged[-1][1] + 60:
+                merged[-1][1] = max(merged[-1][1], b)
+            else:
+                merged.append([a, b])
+        now = time.time()
+        for a, b in merged:
+            if a > now:
+                return a, b
+        return None
+
+    def usable_wh(self, r: Reading) -> float | None:
+        b, kwh = battery_info(r, self.cfg), battery_kwh(r, self.cfg)
+        if b.soc is None or not kwh:
+            return None
+        return kwh * 1000 * max(0.0, b.soc - self.cfg.battery_empty) / 100
+
+    async def smart_tick(self, context) -> None:
+        if not self._cache:
+            return
+        r = self._cache[1]
+        now = time.time()
+        try:
+            if (self.cfg.downtime_notices and self._prev_live and now - self._prev_live > 900
+                    and not getattr(self, "_gap_told", False)):
+                self._gap_told = True
+                await self.notify_owners(context, self.t["gap"].format(a=self.clock(self._prev_live), b=self.clock(now),
+                                                                       d=fmt_duration(now - self._prev_live, self.t)), kind="insights")
+            prof = self.get_profile()
+            b = battery_info(r, self.cfg)
+            top = smart.unusual_load(prof, b.load, r.collected_at or now)
+            if top and now - self._anomaly_at.get("load", 0) > 3 * 3600:
+                self._anomaly_at["load"] = now
+                await self.notify_owners(context, self.t["anom_load"].format(p=self.fmt_w(b.load), u=self.fmt_w(top)), kind="insights")
+            await self.check_precharge(context, r, prof)
+            await self.check_appliance_hint(context, r)
+        except Exception as e:
+            log.warning("Smart checks failed: %s", e)
+
+    # ---- morning brief --------------------------------------------------------------------
+    def church_lines(self, now: float) -> list[str]:
+        """Today's church items from church.json (written by the Nest Hub service)."""
+        d = safeio.read_json(self.cfg.state_file.with_name("church.json"), {}) or {}
+        end_of_day = day_start(self.cfg.tz, -1)
+        out = []
+        for it in d.get("items") or []:
+            try:
+                st = float(it.get("start"))
+            except (TypeError, ValueError):
+                continue
+            if now - 3600 <= st < end_of_day:
+                place = f" · {it['place']}" if it.get("place") else ""
+                out.append(f"⛪️ {self.clock(st)} {html.escape(str(it.get('title') or ''))}{html.escape(place)}")
+        return out[:3]
+
+    def morning_brief(self) -> dict:
+        uk = self.cfg.lang == "uk"
+        now = time.time()
+        today = datetime.now(self.cfg.tz)
+        days_uk = ["понеділок", "вівторок", "середа", "четвер", "пʼятниця", "субота", "неділя"]
+        head = (f"☀️ <b>Доброго ранку!</b> {days_uk[today.weekday()].capitalize()}, {today:%d.%m}" if uk
+                else f"☀️ <b>Good morning!</b> {today:%A, %d %b}")
+        lines = []
+        if self.sched:
+            tday, _, _ = self._now_min()
+            lines.append(self.day_text(tday) if tday in self.sched.days else
+                         ("🗓 Графік на сьогодні ще не опубліковано" if uk else "🗓 Today's schedule isn't out yet"))
+            banner = self.emergency_banner()
+            if banner:
+                lines.append(banner)
+        r = self._cache[1] if self._cache else None
+        if r:
+            b = battery_info(r, self.cfg)
+            grid = ("💡 Світло є" if self.state.grid == "on" else "🔌 Світла немає") if uk else \
+                   ("💡 Grid on" if self.state.grid == "on" else "🔌 Grid off")
+            batt = f" · 🔋 {b.soc:.0f}%" if b.soc is not None else ""
+            lines.append(grid + batt)
+            rd = self.readiness(r)
+            if rd and rd.get("text"):
+                lines.append("⏱ " + rd["text"])
+        f = self.weather.forecast if self.weather else None
+        if f and f.days:
+            d0 = f.days[0]
+            lines.append(f"{weather.icon(d0.code)} {d0.tmin:.0f}…{d0.tmax:.0f}°, {weather.describe(d0.code, self.cfg.lang)}")
+            risk = self._risk_line(f, 0)
+            if risk:
+                lines.append(risk)
+        lines += self.church_lines(now)
+        if self.air and self.air.state.active:
+            lines.append(self.air_line() or "")
+        lines = [x for x in lines if x]
+        return {"text": head + "\n\n" + "\n".join(lines), "lines": [re.sub(r"<[^>]+>", "", x) for x in lines],
+                "title": re.sub(r"<[^>]+>", "", head), "at": now}
+
+    async def send_morning_brief(self, context) -> None:
+        if self.weather:
+            await self.weather.get()
+        brief = self.morning_brief()
+        self._brief = brief
+        self.write_live()
+        await self.broadcast(context, brief["text"], silent=True, kind="brief")
+
+    # ---- schedule accuracy ----------------------------------------------------------------
+    def schedule_accuracy(self, days: int = 7) -> dict | None:
+        if not self.sched:
+            return None
+        from history import _off_spans, _planned_spans
+        now = time.time()
+        start = day_start(self.cfg.tz, days)
+        planned = [x for x in _planned_spans(self.sched.days, self.cfg.tz, start, now) if x[1] <= now]
+        actual = _off_spans(self.history, start, now)
+        acc = smart.schedule_accuracy(planned, actual, days)
+        d = acc.as_dict()
+        uk = self.cfg.lang == "uk"
+        if acc.ready and acc.match_pct is not None:
+            txt = (f"Графік справдився на {acc.match_pct}%" if uk else f"The schedule held {acc.match_pct}% of the time")
+            if acc.start_delay_min is not None and abs(acc.start_delay_min) >= 3:
+                late = acc.start_delay_min > 0
+                txt += ((f"; вимикають у середньому на {abs(acc.start_delay_min):.0f} хв {'пізніше' if late else 'раніше'}")
+                        if uk else (f"; cuts come {abs(acc.start_delay_min):.0f} min {'late' if late else 'early'} on average"))
+            if acc.extra_h >= 0.5:
+                txt += (f"; поза графіком {acc.extra_h:.1f} год" if uk else f"; {acc.extra_h:.1f} h off outside the plan")
+            d["text"] = txt
+        return d
+
+    def outage_prediction(self, days: int = 14) -> dict | None:
+        """Planned cuts for the next 36 h with a learned confidence and the usual delay (cached 5 min)."""
+        if not self.sched:
+            return None
+        c = getattr(self, "_opred", None)
+        if c and time.time() - c[0] < 300:
+            return c[1]
+        from history import _off_spans, _planned_spans
+        now = time.time()
+        start = day_start(self.cfg.tz, days)
+        try:
+            planned = [x for x in _planned_spans(self.sched.days, self.cfg.tz, start, now) if x[1] <= now]
+            actual = _off_spans(self.history, start, now)
+            up = [x for x in self.planned_off(now, now + 36 * 3600) if x[1] > now]
+            res = smart.outage_forecast(planned, actual, up, now, self.cfg.tz, days)
+        except Exception as e:
+            log.warning("Outage prediction failed: %s", e)
+            return None
+        self._opred = (now, res)
+        return res
+
+    def attack_insight(self) -> dict | None:
+        c = getattr(self, "_atk", None)
+        if c and time.time() - c[0] < 1800:
+            return c[1]
+        alerts = safeio.read_json(self.cfg.state_file.with_name("air_log.json"), []) or []
+        if not alerts:
+            return None
+        from history import _off_spans
+        now = time.time()
+        try:
+            res = smart.attack_pattern(alerts, _off_spans(self.history, now - 60 * 86400, now), self.cfg.tz, now)
+        except Exception as e:
+            log.warning("Attack pattern: %s", e)
+            return None
+        self._atk = (now, res)
+        return res
+
+    def attack_line(self) -> str | None:
+        a = self.attack_insight()
+        if not a or not a["ready"] or a["pct"] is None:
+            return None
+        uk = self.cfg.lang == "uk"
+        lag = f", зазвичай через {a['lag_h'][0]:g}–{a['lag_h'][1]:g} год" if uk and a["lag_h"] else \
+              (f", usually {a['lag_h'][0]:g}-{a['lag_h'][1]:g} h later" if a["lag_h"] else "")
+        base = (f" (звичайно {a['baseline_pct']}%)" if uk else f" (usually {a['baseline_pct']}%)") if a["baseline_pct"] is not None else ""
+        return ((f"• після довгих нічних тривог світло зникало в {a['followed']} з {a['nights']} випадків{lag}{base}") if uk else
+                (f"• after long night alerts the power went out {a['followed']} of {a['nights']} times{lag}{base}"))
+
+    def prediction_text(self, limit: int = 3) -> str | None:
+        p = self.outage_prediction()
+        atk = self.attack_line()
+        wx = None
+        if self.weather and self.weather.forecast:
+            f = self.weather.forecast
+            low = f.min_temp(time.time(), time.time() + 36 * 3600)
+            if low is not None and low <= -10:
+                wx = (f"• мороз до {low:.0f} °C: більше навантаження на мережу і дім" if self.cfg.lang == "uk"
+                      else f"• frost down to {low:.0f} °C: more load on the grid and the house")
+        if (not p or (not p["cuts"] and not p["unplanned"])) and not atk and not wx:
+            return None
+        p = p or {"cuts": [], "unplanned": [], "history": 0}
+        uk = self.cfg.lang == "uk"
+        lines = []
+        for c in p["cuts"][:limit]:
+            shift = ""
+            if p["history"] >= 3 and abs(p.get("start_delay_min") or 0) >= 5:
+                shift = (f", зазвичай о {self.clock(c['pred_start'])}" if uk else f", usually at {self.clock(c['pred_start'])}")
+            lines.append(f"• {self.clock(c['start'])}–{self.clock(c['end'])}: " +
+                         (f"ймовірність {c['confidence']}%{shift}" if uk else f"{c['confidence']}% likely{shift}"))
+        for x in p["unplanned"][:2]:
+            lines.append(("• поза графіком близько " if uk else "• outside the plan around ")
+                         + f"{x['hour']:02d}:00: {x['risk']}%")
+        lines += [x for x in (atk, wx) if x]
+        head = "🔮 <b>Прогноз відключень</b>" if uk else "🔮 <b>Outage forecast</b>"
+        note = ((f"\n<i>з {p['history']} відключень за графіком за 2 тижні</i>" if uk else
+                 f"\n<i>from {p['history']} planned cuts in 2 weeks</i>") if p["history"] else
+                ("\n<i>ще вчуся: мало історії</i>" if uk else "\n<i>still learning: little history</i>"))
+        return head + "\n" + "\n".join(lines) + note
+
+    # ---- appliance hints ----------------------------------------------------------------
+    def appliance_hint(self, r) -> dict | None:
+        """'go': strong grid, full battery, no outage soon: a good time for the boiler or washer.
+        'wait': an outage is near, the grid is weak, or the house runs on battery."""
+        if not r:
+            return None
+        uk = self.cfg.lang == "uk"
+        b = battery_info(r, self.cfg)
+        vs = list(grid_voltages(r, self.cfg.voltage_keys).values())
+        v = max(vs) if vs else None
+        now = time.time()
+        out = self.next_outage()
+        soon = out and out[0] - now <= 90 * 60
+        strong_v = max(200.0, self.ramp.bands[-1][0] if self.ramp and self.ramp.bands else 200.0)
+        weak_v = self.cfg.low_voltage_alert or 165
+        if self.state.grid == "off":
+            return {"kind": "wait", "reason": "battery",
+                    "text": "Працюємо від батареї: бойлер і пральку краще відкласти" if uk
+                    else "Running on battery: better hold off the boiler and washer"}
+        if soon:
+            return {"kind": "wait", "reason": "outage", "at": out[0],
+                    "text": (f"Відключення о {self.clock(out[0])}: бойлер і пральку краще відкласти" if uk
+                             else f"Outage at {self.clock(out[0])}: better hold off the boiler and washer")}
+        if v is not None and v < weak_v:
+            return {"kind": "wait", "reason": "weak",
+                    "text": (f"Мережа слабка ({v:.0f} В): бойлер і пральку краще відкласти" if uk
+                             else f"Weak grid ({v:.0f} V): better hold off the boiler and washer")}
+        if v is not None and v >= strong_v and (b.soc or 0) >= 95:
+            return {"kind": "go", "reason": "strong",
+                    "text": (f"Зараз добре вмикати бойлер чи пральку: мережа {v:.0f} В, батарея {b.soc:.0f}%" if uk
+                             else f"Good time for the boiler or washer: grid {v:.0f} V, battery {b.soc:.0f}%")}
+        return {"kind": "neutral", "reason": None, "text": None}
+
+    async def check_appliance_hint(self, context, r) -> None:
+        h = self.appliance_hint(r)
+        self._hint = h
+        if not h or not self.cfg.appliance_hints or self.quiet_now():
+            return
+        key = (h["kind"], h["reason"], round((h.get("at") or 0) / 300))   # same outage = same key
+        if h["kind"] == "neutral" or key == getattr(self, "_hint_told", None):
+            return
+        last = getattr(self, "_hint_at", 0)
+        if h["kind"] == "go" and time.time() - last < 3 * 3600:     # at most every 3 h for 'go'
+            return
+        if h["kind"] == "wait" and h["reason"] != "outage":          # weak grid / battery: the panel shows it
+            return
+        self._hint_told, self._hint_at = key, time.time()
+        await self.notify_owners(context, ("🧺 " if h["kind"] == "go" else "⏳ ") + html.escape(h["text"]), silent=True, kind="insights")
+
+    async def check_precharge(self, context, r: Reading, prof) -> None:
+        if self.cfg.precharge == "off" or not self.ramp or self.state.grid != "on":
+            return
+        now = time.time()
+        if self._precharge and now >= self._precharge["until"]:
+            self.end_precharge()
+        out = self.next_outage()
+        b = battery_info(r, self.cfg)
+        cold = self.weather.forecast.min_temp(*out) if (out and self.weather and self.weather.forecast) else None
+        extra = weather.cold_margin(cold)
+        adv = smart.precharge_advice(prof, b.soc, battery_kwh(r, self.cfg), self.cfg.battery_empty, out,
+                                     margin=1.15 * extra)
+        if not adv or adv.start in self._precharge_offered or self._precharge:
+            return
+        self._precharge_offered = {x for x in self._precharge_offered if x > now - 86400}  # stays small
+        self._precharge_offered.add(adv.start)
+        t = self.t
+        text = t["pc_offer"].format(s=self.clock(adv.start), e=self.clock(adv.end), need=f"{adv.need_kwh:.1f}",
+                                    have=f"{adv.have_kwh:.1f}", soc=f"{adv.target_soc:.0f}", h=fmt_duration(adv.hours_to_start * 3600, t))
+        if extra > 1:
+            text += "\n" + t["wx_cold"].format(t=f"{cold:.0f}", m=f"{(extra - 1) * 100:.0f}")
+        if self.cfg.charge_mode == "on":
+            # the bot drives charging itself (user, 2026-12-12): no advice message, just act if allowed
+            if self.cfg.precharge == "auto":
+                self.start_precharge(adv.start, adv.target_soc)
+            log.info("Pre-charge advice not sent: charge control is on (%s)", adv.target_soc)
+            return
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+        kb = InlineKeyboardMarkup([[InlineKeyboardButton(t["pc_yes"], callback_data=f"pc:{int(adv.start)}:{int(adv.target_soc)}"),
+                                    InlineKeyboardButton(t["pc_no"], callback_data="pc_no")]])
+        await self.notify_owners(context, text, kb, kind="insights")   # manual charging: the advice is useful
+
+    def start_precharge(self, until: float, target: float) -> None:
+        self._precharge = {"until": until, "target": target, "hold": self.ramp.hold_seconds, "gap": self.ramp.min_gap_seconds}
+        self.ramp.hold_seconds, self.ramp.min_gap_seconds = 0, 60   # climb every reading, voltage steps still apply
+        log.info("Pre-charge on until %s, target %s%%", self.clock(until), target)
+
+    def end_precharge(self) -> None:
+        if self._precharge:
+            self.ramp.hold_seconds, self.ramp.min_gap_seconds = self._precharge["hold"], self._precharge["gap"]
+            self._precharge = None
+
+    async def on_precharge(self, update, context) -> None:
+        q = update.callback_query
+        if q.from_user.id not in self.state.owners:
+            return await q.answer()
+        await q.answer()
+        if q.data == "pc_no":
+            return await q.edit_message_reply_markup(None)
+        _, until, target = q.data.split(":")
+        if self.cfg.charge_mode != "on":
+            return await q.message.reply_html(self.t["auto_not_live"])
+        self.start_precharge(float(until), float(target))
+        await q.edit_message_reply_markup(None)
+        await q.message.reply_html(self.t["pc_started"])
+
+    async def suggest_tuning(self, context, manual_update=None) -> None:
+        if not self.ramp or self.cfg.tune == "off":
+            return
+        first = self.ramp.bands[0][0] if self.ramp.bands else 150   # never start lower than you chose
+        res = smart.tune_bands(self.history.db, self.cfg.charge_max_amps, max(self.cfg.on_voltage, first))
+        t = self.t
+        if not res.ready:
+            if manual_update:
+                await manual_update.effective_message.reply_html(t["tune_wait"].format(d=f"{res.days:.1f}"))
+            return
+        same = res.bands == self.cfg.charge_bands and res.hold_minutes == int(self.cfg.charge_hold_minutes)
+        text = t["tune_text"].format(p10=f"{res.p10:.0f}", p50=f"{res.p50:.0f}", p90=f"{res.p90:.0f}",
+                                     now=self.cfg.charge_bands.replace(",", " · ").replace(":", "→"),
+                                     new=res.bands.replace(",", " · ").replace(":", "→"),
+                                     hold=res.hold_minutes,
+                                     drop=(t["tune_drop"].format(v=f"{res.early_drop:.0f}") if res.early_drop else ""))
+        if same:
+            if manual_update:
+                await manual_update.effective_message.reply_html(text + "\n" + t["tune_same"])
+            return
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+        self._tune_pending = res
+        if not manual_update and res.bands == getattr(self, "_dismissed_bands", None):
+            return
+        self.save_suggestion(res)
+        kb = InlineKeyboardMarkup([[InlineKeyboardButton(t["tune_yes"], callback_data="tune:yes"),
+                                    InlineKeyboardButton(t["tune_no"], callback_data="tune:no")]])
+        if manual_update:
+            await manual_update.effective_message.reply_html(text, reply_markup=kb)
+        else:
+            await self.notify_owners(context, text, kb, kind=None)
+
+    async def cmd_tune(self, update, context) -> None:
+        if update.callback_query:
+            await update.callback_query.answer()
+        if update.effective_user.id not in self.state.owners:
+            return await self.deny(update)
+        await self.suggest_tuning(context, manual_update=update)
+
+    async def on_tune(self, update, context) -> None:
+        q = update.callback_query
+        if q.from_user.id not in self.state.owners:
+            return await q.answer()
+        await q.answer()
+        res = getattr(self, "_tune_pending", None)
+        await q.edit_message_reply_markup(None)
+        if q.data != "tune:yes" or not res:
+            return
+        self.apply_bands(res.bands, res.hold_minutes)
+        await q.message.reply_html(self.t["tune_done"])
+
+    def week_text(self) -> str:
+        t = self.t
+        w = smart.week_insights(self.history, self.cfg.tz, self.cfg.grid_limit_kw, self.cfg.low_voltage_alert or 160)
+        lines = [t["wk_title"]]
+        trend = ""
+        if w.prev_off_hours is not None:
+            diff = w.off_hours - w.prev_off_hours
+            trend = t["wk_more" if diff > 0.5 else "wk_less" if diff < -0.5 else "wk_same"].format(d=f"{abs(diff):.1f}")
+        lines.append(t["wk_out"].format(n=w.outages, h=f"{w.off_hours:.1f}", tr=trend))
+        if w.house_kwh is not None:
+            lines.append(t["wk_house"].format(k=f"{w.house_kwh:.0f}", d=f"{w.house_kwh / 7:.1f}"))
+        if w.grid_kwh is not None:
+            lines.append(t["wk_grid"].format(k=f"{w.grid_kwh:.0f}"))
+        if w.charged_kwh is not None:
+            lines.append(t["wk_charged"].format(k=f"{w.charged_kwh:.0f}"))
+        if w.peak_grid_kw is not None and self.cfg.grid_limit_kw:
+            key = "wk_peak_ok" if w.over_limit_minutes < 5 else "wk_peak_over"
+            lines.append(t[key].format(p=f"{w.peak_grid_kw:.1f}", l=f"{self.cfg.grid_limit_kw:g}", m=f"{w.over_limit_minutes:.0f}"))
+        if w.v_avg is not None:
+            lines.append(t["wk_volt"].format(v=f"{w.v_avg:.0f}", h=f"{w.low_v_hours:.1f}"))
+        if w.best_day and w.worst_day and w.best_day != w.worst_day:
+            lines.append(t["wk_days"].format(b=day_label(w.best_day, self.cfg.lang), w=day_label(w.worst_day, self.cfg.lang)))
+        acc = self.schedule_accuracy()
+        if acc and acc.get("text"):
+            lines.append("🗓 " + html.escape(acc["text"]))
+        caps = smart.battery_capacity_estimates(self.history.db)
+        if len(caps) >= 3:
+            est = statistics.median(caps)
+            rated = (self._cache and battery_kwh(self._cache[1], self.cfg)) or None
+            if rated:
+                pct = est / rated * 100
+                lines.append(t["wk_batt"].format(k=f"{est:.1f}", p=f"{pct:.0f}") + (" " + t["wk_batt_low"] if pct < 80 else ""))
+        prof = self.get_profile()
+        if prof.ready and prof.hour_any:
+            peak_h = max(prof.hour_any, key=prof.hour_any.get)
+            lines.append(t["wk_peak_hour"].format(h=f"{peak_h:02d}", p=self.fmt_w(prof.hour_any[peak_h])))
+        return "\n".join(lines)
+
+    async def weekly_report(self, context) -> None:
+        if datetime.now(self.cfg.tz).strftime("%a") != (self.cfg.weekly_report.split() or ["Sun"])[0][:3]:
+            return
+        png = None
+        try:
+            days = await asyncio.to_thread(smart.week_days, self.history, self.cfg.tz)
+            png = await asyncio.to_thread(week_png, days, self.cfg.lang)
+        except Exception as e:
+            log.warning("Weekly chart failed: %s", e)
+        text = self.week_text()
+        if png and len(text) > 1000:          # a photo caption holds 1024 characters: picture first, then the text
+            await self.broadcast(context, self.t["wk_title"], card=png, kind="summary", silent=True)
+            png = None
+        await self.broadcast(context, text, card=png, kind="summary", silent=True)
+
+    async def cmd_week(self, update, context) -> None:
+        if update.callback_query:
+            await update.callback_query.answer()
+        if not self.allowed(update.effective_chat.id, update.effective_user.id if update.effective_user else None):
+            return await self.deny(update)
+        try:
+            days = await asyncio.to_thread(smart.week_days, self.history, self.cfg.tz)
+            png = await asyncio.to_thread(week_png, days, self.cfg.lang)
+            if png:
+                await update.effective_message.reply_photo(png)
+        except Exception as e:
+            log.warning("Weekly chart failed: %s", e)
+        await update.effective_message.reply_html(self.week_text(), reply_markup=self.keyboard(update.effective_chat.id))
+
+    # ---- questions in plain language (DeepSeek) -----------------------------------------
+    def ask_context(self) -> dict:
+        d = {k: v for k, v in self.live_dict().items() if k != "values"}
+        now = time.time()
+        d["now_local"] = datetime.now(self.cfg.tz).strftime("%Y-%m-%d %H:%M %a")
+        if self.sched:
+            today, _, tomorrow = self._now_min()
+            d["schedule_off_minutes"] = {k: self.sched.days.get(k) for k in (today, tomorrow)}
+            d["emergency"] = self.emergency_banner()
+            nxt = self.next_outage()
+            d["next_outage"] = [self.clock(nxt[0]), self.clock(nxt[1])] if nxt else None
+            back = self.schedule_power_back()
+            d["power_back_by_schedule"] = self.clock(back) if back else None
+        prof = self.get_profile()
+        if self._cache:
+            wh = self.usable_wh(self._cache[1])
+            d["usable_battery_kwh"] = round(wh / 1000, 2) if wh else None
+            rt = prof.runtime(wh, now) if wh else None
+            d["battery_lasts_usual_load"] = fmt_duration(rt, self.t) if rt else None
+            d["battery_empty_at_usual_load"] = self.clock(now + rt) if rt else None
+        d["usual_load_by_hour_w"] = {h: round(w) for h, w in sorted(prof.hour_any.items())}
+        p = self.history.period(now - 7 * 86400, now)
+        d["week"] = {"outages": p.outages, "off_hours": round(p.off_seconds / 3600, 1)}
+        return d
+
+    QUICK = (
+        ("last", ("протрима", "вистач", "на скільки", "скільки ще", "скільки батаре", "how long", "last")),
+        ("light", ("коли світло", "коли дадуть", "коли увімкн", "коли включ", "коли буде світло", "коли поверн",
+                   "світло є", "є світло", "чи є світло", "свет", "when power", "power back", "is there power")),
+        ("full", ("зарядит", "до 100", "коли повн", "when full", "time to full")),
+        ("soc", ("заряд", "відсот", "батаре", "battery", "soc")),
+        ("sched", ("графік", "відключен", "schedule", "outage")),
+    )
+
+    def learned_runtime(self, r: Reading) -> float | None:
+        """Seconds the battery lasts from now at the learned load for each coming hour (outage-time load)."""
+        b, kwh = battery_info(r, self.cfg), battery_kwh(r, self.cfg)
+        if b.soc is None or not kwh:
+            return None
+        try:
+            prof = self.get_profile()
+            if not prof.ready:
+                return None
+            usable = kwh * 1000 * max(0.0, b.soc - self.cfg.battery_empty) / 100
+            return prof.runtime(usable / self.temp_factor(), time.time())
+        except Exception as e:
+            log.warning("Learned runtime failed: %s", e)
+            return None
+
+    def record_temps(self) -> None:
+        """Past hourly temperatures from the weather forecast, kept 90 days, to learn the cold's cost."""
+        f = self.weather.forecast if self.weather else None
+        if not f or not f.hours:
+            return
+        path = self.cfg.state_file.with_name("temps.json")
+        d = safeio.read_json(path, {}) or {}
+        now = time.time()
+        for ts, temp in f.hours:
+            if ts <= now and temp is not None:
+                d[str(int(ts))] = temp
+        cut = now - 90 * 86400
+        d = {k: v for k, v in d.items() if float(k) >= cut}
+        safeio.write_json(path, d)
+
+    def temp_factor(self) -> float:
+        """Energy multiplier for the next 12 h vs. an average day: learned (temps.json + daily house kWh),
+        or 1.0 until there is enough data. Cached 1 h."""
+        c = getattr(self, "_tf", None)
+        if c and time.time() - c[0] < 3600:
+            return c[1]
+        fac = 1.0
+        try:
+            f = self.weather.forecast if self.weather else None
+            temps = safeio.read_json(self.cfg.state_file.with_name("temps.json"), {}) or {}
+            if f and temps:
+                by_day: dict[str, list[float]] = {}
+                for k, v in temps.items():
+                    by_day.setdefault(datetime.fromtimestamp(float(k), self.cfg.tz).strftime("%Y-%m-%d"), []).append(v)
+                days = []
+                for w in smart.week_days(self.history, self.cfg.tz, days=30):
+                    t = by_day.get(w["day"])
+                    if t and len(t) >= 18 and w.get("covered", 0) > 20 * 3600:
+                        days.append((sum(t) / len(t), w.get("house_kwh")))
+                slope = smart.temp_slope(days)
+                ahead = [x for ts, x in f.hours if time.time() <= ts <= time.time() + 12 * 3600 and x is not None]
+                if slope and ahead and days:
+                    mean_t = sum(t for t, _ in days) / len(days)
+                    fac = max(0.85, min(1.4, 1 + slope * (mean_t - sum(ahead) / len(ahead))))
+                    self._tf_info = {"slope_pct_per_c": round(slope * 100, 1), "factor": round(fac, 2), "days": len(days)}
+        except Exception as e:
+            log.warning("Temperature factor: %s", e)
+        self._tf = (time.time(), fac)
+        return fac
+
+    def quick_answer(self, q: str) -> str | None:
+        """Common questions answered at once from live data, no AI needed (user 2026-12-14)."""
+        low = (q or "").lower().strip()
+        if not low or len(low) > 120 or not self._cache:
+            return None
+        topic = next((k for k, words in self.QUICK if any(w in low for w in words)), None)
+        if not topic:
+            return None
+        r = self._cache[1]
+        uk = self.cfg.lang == "uk"
+        b = battery_info(r, self.cfg)
+        st = self.state
+        since = f" з {self.clock(st.since)}" if uk and st.since else (f" since {self.clock(st.since)}" if st.since else "")
+        grid = (("💡 Світло є" if uk else "💡 Power is on") if st.grid == "on" else
+                ("🔌 Світла немає" if uk else "🔌 Power is off") if st.grid == "off" else "❔") + since
+        soc = f"{b.soc:.0f}%" if b.soc is not None else "?"
+        if topic == "last":
+            learned = self.learned_runtime(r)
+            if learned:
+                end_at = time.time() + learned
+                text = (f"🔋 {soc}: за вашим звичним споживанням (з урахуванням дня тижня й години) протримаємось "
+                        f"до <b>{self.clock(end_at)}</b> (≈ {fmt_duration(learned, self.t)})." if uk else
+                        f"🔋 {soc}: at your usual use for this day and hour it lasts until <b>{self.clock(end_at)}</b> "
+                        f"(≈ {fmt_duration(learned, self.t)}).")
+                if b.hours_left is not None and b.load:
+                    text += ("\n" + (f"Якщо як зараз ({self.fmt_w(b.load)}): ≈ {fmt_duration(b.hours_left * 3600, self.t)}." if uk else
+                                     f"At the current {self.fmt_w(b.load)}: ≈ {fmt_duration(b.hours_left * 3600, self.t)}."))
+                if st.grid == "off":
+                    back = self.schedule_power_back()
+                    if back:
+                        text += "\n" + (("✅ Вистачить до світла за графіком (" if uk else "✅ Enough until power returns by the schedule (")
+                                        + self.clock(back) + ")" if end_at >= back - 600 else
+                                        ("⚠️ Світло за графіком о " if uk else "⚠️ Power returns by the schedule at ") + self.clock(back))
+                else:
+                    text += "\n" + grid
+                return text
+            if b.hours_left is None:
+                return f"🔋 {soc}. " + ("Не можу порахувати: немає даних про навантаження." if uk else "Can't tell: no load data.")
+            d = fmt_duration(b.hours_left * 3600, self.t)
+            load = self.fmt_w(b.load) if b.load else "?"
+            text = (f"🔋 {soc}: при теперішньому навантаженні ({load}) вистачить на ≈ <b>{d}</b>"
+                    f" (до {self.clock(time.time() + b.hours_left * 3600)})." if uk else
+                    f"🔋 {soc}: at the current load ({load}) it lasts ≈ <b>{d}</b> (until {self.clock(time.time() + b.hours_left * 3600)}).")
+            if st.grid == "off":
+                vs = self.battery_vs_schedule(b)
+                if vs:
+                    text += "\n" + vs
+            else:
+                text += "\n" + grid
+            return text
+        if topic == "light":
+            lines = [f"<b>{grid}</b>"]
+            if st.grid == "off":
+                back = self.schedule_power_back()
+                if back:
+                    lines.append(("За графіком світло має бути о " if uk else "By the schedule power returns at ") + self.clock(back))
+                elif self.emergency_banner():
+                    lines.append(self.emergency_banner())
+                else:
+                    lines.append("Графік не каже, коли повернуть." if uk else "The schedule doesn't say when it returns.")
+            else:
+                nxt = self.schedule_next()
+                if nxt:
+                    lines.append(nxt)
+            return "\n".join(lines)
+        if topic == "full":
+            if b.soc is not None and b.soc >= 99.5:
+                return "🔋 " + ("Батарея вже повна (100%)." if uk else "The battery is already full (100%).")
+            eta = self.charge_eta(r)
+            if eta:
+                return f"🔋 {soc} → 100% ≈ <b>{html.escape(eta['short'])}</b>" + (f" ({self.clock(eta['at'])})" if eta.get("at") else "")
+            return f"🔋 {soc}. " + ("Зараз не заряджається." if uk else "Not charging right now.") + "\n" + grid
+        if topic == "soc":
+            return "\n".join([grid] + self.battery_lines(r, with_left=True))
+        if topic == "sched" and self.sched:
+            return self.schedule_text()
+        return None
+
+    async def on_question(self, update, context) -> None:
+        chat = update.effective_chat.id
+        uid = update.effective_user.id if update.effective_user else None
+        if chat < 0:
+            return
+        if not self.allowed(chat, uid):
+            return await self.deny(update)
+        t = self.t
+        typed = (update.effective_message.text or "").strip()
+        if typed in {v for lang in TEXTS.values() for k, v in lang.items() if k.startswith("btn") and isinstance(v, str)}:
+            return                                  # a keyboard button: its own handler already answered
+        quick = self.quick_answer(typed)
+        if quick:
+            return await update.effective_message.reply_html(quick, reply_markup=self.keyboard(chat))
+        if not self.cfg.deepseek_key:
+            return await update.effective_message.reply_html(t["ask_nokey"], reply_markup=self.keyboard(chat))
+        try:
+            await context.bot.send_chat_action(chat, "typing")
+        except Exception:
+            pass
+        q = (update.effective_message.text or "")[:500]
+        try:
+            ans = await self.ask_llm(q)
+        except Exception as e:
+            log.warning("Question failed: %s", e)
+            ans = t["ask_fail"]
+        await update.effective_message.reply_html(ans, reply_markup=self.keyboard(chat))
+
+    # ---- nightly charging review (an occasional "agent" run; suggestions apply only on the owner's tap) ----
+    REVIEW_KEYS = ("GRID_LIMIT_KW", "CHARGE_UP_VOLTS", "CHARGE_FLOOR_VOLTS", "CHARGE_HARD_VOLTS",
+                   "CHARGE_MAX_AMPS", "CHARGE_HOLD_MINUTES", "CHARGE_MIN_AMPS")
+
+    def review_facts(self, hours: float = 24) -> dict:
+        now = time.time()
+        start = now - hours * 3600
+        rows = self.history.charge_series(start, now)          # ts, voltage, amps, battery W, grid W
+        on = [x for x in rows if x[1] and x[1] >= self.cfg.on_voltage]
+        volts = sorted(x[1] for x in on)
+        amps = [x[2] for x in on if x[2]]
+        charging = [-x[3] for x in on if x[3] is not None and x[3] < -30]
+        lim = self.cfg.grid_limit_kw * 1000
+        socs = [x[2] for x in self.history.samples(start, now) if x[2] is not None]
+        ev = [e for e in self.history.events(start, now) if e[0] >= start]
+        trips = [x for x in (safeio.read_json(self.cfg.state_file.with_name("trips.json"), []) or [])
+                 if isinstance(x, dict) and x.get("at", 0) >= start]
+        sags = [x for x in (self.ramp.sags if self.ramp else []) if x and x[0] >= start]
+        pct = lambda p: round(volts[min(len(volts) - 1, int(len(volts) * p))], 1) if volts else None
+        return {
+            "hours": hours, "readings_on_grid": len(on),
+            "grid_on_hours": round(sum(min(b_[0] - a_[0], 600) for a_, b_ in zip(on, on[1:])) / 3600, 1),
+            "outages": sum(1 for e in ev if e[1] == "off"),
+            "voltage_on_grid": {"min": volts[0] if volts else None, "p10": pct(0.1), "median": pct(0.5), "max": volts[-1] if volts else None},
+            "charge_amps": {"max": max(amps) if amps else None, "median": sorted(amps)[len(amps) // 2] if amps else None},
+            "charge_kw_avg": round(sum(charging) / len(charging) / 1000, 2) if charging else None,
+            "soc": {"start": socs[0] if socs else None, "end": socs[-1] if socs else None,
+                    "min": min(socs) if socs else None, "max": max(socs) if socs else None},
+            "grid_cap_hits": sum(1 for x in on if lim and x[4] and x[4] >= lim * 0.97),
+            "inverter_trips": [{"at": self.clock(x["at"]), "v": x.get("v"), "amps_before": x.get("amps_before")} for x in trips],
+            "voltage_sags_after_our_step": len(sags),
+            "volts_per_amp_learned": round(self.ramp.volts_per_amp, 3) if self.ramp else None,
+            "settings": {k: settings.current(self, k) for k in self.REVIEW_KEYS},
+            "rules": "climb +5 A above CHARGE_UP_VOLTS; hold to CHARGE_FLOOR_VOLTS; -5 A per reading below it; "
+                     "straight to minimum below CHARGE_HARD_VOLTS; inverter self-trip restarts two steps lower; "
+                     "grid draw capped at GRID_LIMIT_KW; outage resets to CHARGE_MIN_AMPS",
+        }
+
+    def review_local_text(self, f: dict) -> str:
+        uk = self.cfg.lang == "uk"
+        v, a, s = f["voltage_on_grid"], f["charge_amps"], f["soc"]
+        parts = []
+        if uk:
+            parts.append(f"Світло було ≈ {f['grid_on_hours']} год, відключень: {f['outages']}.")
+            if v["median"]:
+                parts.append(f"Напруга під час зарядки: зазвичай {v['median']:.0f} В (мін {v['min']:.0f}).")
+            if a["max"]:
+                parts.append(f"Струм до {a['max']} А, в середньому {f['charge_kw_avg'] or 0} кВт.")
+            if s["start"] is not None:
+                parts.append(f"Батарея: {s['start']:.0f}% → {s['end']:.0f}% (мін {s['min']:.0f}%).")
+            if f["inverter_trips"]:
+                parts.append(f"Інвертор сам від'єднувався: {len(f['inverter_trips'])} раз(и).")
+            if f["grid_cap_hits"]:
+                parts.append(f"Ліміт {self.cfg.grid_limit_kw:g} кВт обмежував зарядку {f['grid_cap_hits']} раз(и).")
+        else:
+            parts.append(f"Grid was on ≈ {f['grid_on_hours']} h, outages: {f['outages']}.")
+            if a["max"]:
+                parts.append(f"Current up to {a['max']} A, average {f['charge_kw_avg'] or 0} kW.")
+            if f["inverter_trips"]:
+                parts.append(f"Inverter self-trips: {len(f['inverter_trips'])}.")
+        return " ".join(parts)
+
+    async def review_llm(self, facts: dict) -> dict | None:
+        lang = "Ukrainian" if self.cfg.lang == "uk" else "English"
+        system = ("You review one day of grid charging for a home battery (Deye hybrid inverter, weak Ukrainian grid, "
+                  "wartime outages). Use ONLY the JSON facts. Reply as JSON: {\"summary\": string (2-4 short plain "
+                  "sentences in " + lang + ", with numbers), \"suggestions\": [ {\"key\": one of " +
+                  json.dumps(list(self.REVIEW_KEYS)) + ", \"value\": number, \"why\": short " + lang + " sentence} ]}. "
+                  "At most 2 suggestions, only when the facts clearly support them (e.g. repeated inverter trips or "
+                  "sags => gentler; long holds with healthy voltage => a bit faster). Small changes only. Safety first: "
+                  "never raise CHARGE_MAX_AMPS above its current value; keep FLOOR <= UP and HARD < FLOOR. "
+                  "Empty list when nothing should change.")
+        body = {"model": self.cfg.deepseek_model, "temperature": 0.2, "max_tokens": 500, "stream": False,
+                "response_format": {"type": "json_object"},
+                "messages": [{"role": "system", "content": system},
+                             {"role": "user", "content": json.dumps(facts, ensure_ascii=False, default=str)}]}
+        r = await self.http.post("https://api.deepseek.com/chat/completions", json=body, timeout=60,
+                                 headers={"Authorization": f"Bearer {self.cfg.deepseek_key}"})
+        r.raise_for_status()
+        out = json.loads(r.json()["choices"][0]["message"]["content"])
+        return out if isinstance(out, dict) else None
+
+    def clean_suggestions(self, raw, keys=None) -> list:
+        keys = keys or self.REVIEW_KEYS
+        good = []
+        for x in (raw or [])[:2]:
+            try:
+                k = x["key"]
+                if k not in keys:
+                    continue
+                v = settings.validate(k, x["value"])
+                if k in ("CHARGE_MAX_AMPS", "GRID_LIMIT_KW") and v > settings.current(self, k):
+                    continue                     # never above the owner's cap (battery spec, grid contract)
+                if k == "GRID_UP_VOLTS" and not 180 <= v <= 215:
+                    continue
+                if v == settings.current(self, k):
+                    continue
+                merged = {kk: settings.current(self, kk) for kk in self.RAMP_KEYS}
+                merged[k] = v
+                settings.check_combo(merged)
+                good.append({"key": k, "value": v, "why": str(x.get("why", ""))[:200],
+                             "old": settings.current(self, k)})
+            except (KeyError, TypeError, ValueError):
+                continue
+        return good
+
+    # ---- weekly tuning (user 2026-12-14): suggestions go to the Mac widget: approve, decline or edit ----
+    WEEKLY_KEYS_GRID = ("GRID_UP_VOLTS", "GRID_LOW_VOLTS", "GRID_LIMIT_KW", "GRID_SOFT_KW", "CHARGE_MAX_AMPS")
+
+    async def weekly_tuning(self, context=None, force: bool = False) -> dict | None:
+        """Once a week: the week's facts -> at most 2 small, validated changes -> tuning_suggestion.json
+        {"kind": "settings", "id", "changes", "items", "why"}. Nothing changes until the owner approves in the
+        widget (settings.request with these changes) or here; charge_bands.dismiss declines."""
+        if not force and datetime.now(self.cfg.tz).strftime("%a") != "Sun":
+            return None
+        grid = self.cfg.charge_strategy in ("grid_limit", "grid_dry")
+        keys = self.WEEKLY_KEYS_GRID if grid else self.REVIEW_KEYS
+        facts = self.review_facts(hours=168)
+        facts["mode"] = "steady grid limit (inverter peak shaving moves slowly)" if grid else "voltage steps"
+        facts["settings"] = {k: settings.current(self, k) for k in keys}
+        gl = self._gl_state() if grid else {}
+        facts["grid_limit"] = {"kw_now": gl.get("kw"), "changes": len(gl.get("log") or []),
+                               "trips_kw": [x.get("kw") for x in (gl.get("trips") or [])][-10:]}
+        if not self.cfg.deepseek_key:
+            return None
+        saved = self.REVIEW_KEYS
+        try:
+            self.REVIEW_KEYS = keys                   # the prompt lists only the keys that steer charging now
+            out = await self.review_llm(facts)
+        except Exception as e:
+            log.warning("Weekly tuning failed: %s", e)
+            return None
+        finally:
+            self.REVIEW_KEYS = saved
+        items = self.clean_suggestions((out or {}).get("suggestions"), keys)
+        if not items:
+            log.info("Weekly tuning: nothing to change")
+            return None
+        d = {"kind": "settings", "id": "wk" + str(int(time.time())), "created_at": time.time(),
+             "changes": {x["key"]: x["value"] for x in items}, "items": items,
+             "why": str((out or {}).get("summary") or "")[:600],
+             "bands": None, "current": self.cfg.charge_bands}
+        safeio.write_json(self._suggestion_file(), d)
+        log.info("Weekly tuning suggestion for the widget: %s", d["changes"])
+        if context is not None:
+            uk = self.cfg.lang == "uk"
+            await self.notify_owners(context, ("🧪 Тижнева пропозиція налаштувань чекає у віджеті на Mac: " if uk else
+                                               "🧪 This week's settings suggestion is waiting in the Mac widget: ")
+                                     + html.escape(", ".join(f"{x['key']} {x['old']} → {x['value']}" for x in items)),
+                                     silent=True, kind=None)
+        return d
+
+    def clear_settings_suggestion(self, applied: dict) -> None:
+        d = safeio.read_json(self._suggestion_file(), None)
+        if d and d.get("kind") == "settings" and all(k in applied for k in (d.get("changes") or {})):
+            self._suggestion_file().unlink(missing_ok=True)
+
+    async def nightly_review(self, context, chat: int | None = None) -> dict:
+        facts = self.review_facts()
+        summary, sugg, src = self.review_local_text(facts), [], "local"
+        if self.cfg.deepseek_key:
+            try:
+                out = await self.review_llm(facts)
+                if out and out.get("summary"):
+                    summary, src = str(out["summary"])[:900], "deepseek"
+                sugg = self.clean_suggestions((out or {}).get("suggestions"))
+            except Exception as e:
+                log.warning("Nightly review LLM failed, sending local summary: %s", e)
+        uk = self.cfg.lang == "uk"
+        review = {"at": time.time(), "summary": summary, "suggestions": sugg, "source": src, "facts": facts}
+        safeio.write_json(self.cfg.state_file.with_name("review.json"), review)
+        self._review = review
+        text = ("🌙 <b>Огляд зарядки за добу</b>\n" if uk else "🌙 <b>Charging review, last 24 h</b>\n") + html.escape(summary)
+        kb = None
+        if sugg:
+            from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+            names = {it[0]: it[4 if uk else 5] for it in settings.ITEMS}
+            text += "\n\n" + ("Пропоную:" if uk else "Suggestions:")
+            rows = []
+            for i, x in enumerate(sugg):
+                text += f"\n{i + 1}. {html.escape(names.get(x['key'], x['key']))}: {x['old']} → <b>{x['value']}</b> — {html.escape(x['why'])}"
+                rows.append([InlineKeyboardButton((f"✅ Застосувати {i + 1}" if uk else f"✅ Apply {i + 1}"), callback_data=f"rv:{i}")])
+            rows.append([InlineKeyboardButton("Не треба" if uk else "No, thanks", callback_data="rv:no")])
+            kb = InlineKeyboardMarkup(rows)
+        if src == "local" and not self.cfg.deepseek_key:
+            text += "\n<i>" + ("Поради з’являться, коли буде ключ DeepSeek." if uk else "Suggestions need a DeepSeek key.") + "</i>"
+        if chat is not None:
+            await context.bot.send_message(chat, text, parse_mode="HTML", reply_markup=kb)
+        else:
+            targets = [c for c in self.state.chats if c > 0 and c in self.state.owners and self.wants(c, "review")]
+            for c in targets:
+                try:
+                    await context.bot.send_message(c, text, parse_mode="HTML", reply_markup=kb, disable_notification=True)
+                except Exception as e:
+                    log.warning("Review to %s failed: %s", c, e)
+        log.info("Nightly review sent (%s, %d suggestions)", src, len(sugg))
+        return review
+
+    async def cmd_review(self, update, context) -> None:
+        uid = update.effective_user.id if update.effective_user else None
+        if uid not in self.state.owners:
+            return await self.deny(update)
+        await self.nightly_review(context, chat=update.effective_chat.id)
+
+    async def on_review(self, update, context) -> None:
+        q = update.callback_query
+        if q.from_user.id not in self.state.owners:
+            return await q.answer()
+        rv = getattr(self, "_review", None) or safeio.read_json(self.cfg.state_file.with_name("review.json"), {}) or {}
+        which = q.data.split(":", 1)[1]
+        uk = self.cfg.lang == "uk"
+        if which == "no" or time.time() - float(rv.get("at") or 0) > 3 * 86400:
+            await q.answer("Добре" if uk else "OK")
+            return await q.edit_message_reply_markup(None)
+        i = int(which)
+        sugg = rv.get("suggestions") or []
+        if i >= len(sugg) or sugg[i].get("applied"):
+            return await q.answer()
+        res = await self.apply_settings(context, {sugg[i]["key"]: sugg[i]["value"]}, source="review")
+        await q.answer(("Застосовано" if uk else "Applied") if res["ok"] else (res.get("error") or "")[:190], show_alert=not res["ok"])
+        if res["ok"]:
+            sugg[i]["applied"] = time.time()
+            safeio.write_json(self.cfg.state_file.with_name("review.json"), rv)
+
+    async def ask_llm(self, question: str) -> str:
+        import httpx
+        lang = "українською" if self.cfg.lang == "uk" else "in English"
+        system = ("You are the assistant inside a home-energy Telegram bot (Deye hybrid inverter, battery, grid outages "
+                  "in Ukraine). Answer " + lang + " in 1-4 short sentences, plainly, using ONLY the JSON data given. "
+                  "Times are local. Battery power: negative = charging. Loads are in W. If the data cannot answer, say so. "
+                  "Never invent numbers. Plain text only, no markdown.")
+        body = {"model": self.cfg.deepseek_model, "temperature": 0.2, "max_tokens": 300, "stream": False,
+                "messages": [{"role": "system", "content": system},
+                             {"role": "user", "content": "DATA:\n" + json.dumps(self.ask_context(), ensure_ascii=False, default=str)
+                              + "\n\nQUESTION: " + question}]}
+        r = await self.http.post("https://api.deepseek.com/chat/completions", json=body, timeout=40,
+                                 headers={"Authorization": f"Bearer {self.cfg.deepseek_key}"})
+        r.raise_for_status()
+        text = r.json()["choices"][0]["message"]["content"].strip()
+        return "🤖 " + html.escape(text)
+
+    def _code_mtime(self) -> float:
+        here = Path(__file__).parent
+        return max((p.stat().st_mtime for p in here.glob("*.py")), default=0.0)
+
+    def check_code_update(self, context) -> None:
+        """When new code lands in the folder, stop cleanly; launchd (KeepAlive) starts the new version."""
+        if self._code_seen is None:
+            self._code_seen = self._code_mtime()
+            return
+        m = self._code_mtime()
+        if m > self._code_seen and time.time() - m > 20:  # let a copy of several files finish
+            log.info("New code in the folder, restarting to load it")
+            self._code_seen = m
+            app = getattr(context, "application", None)
+            if app is not None and hasattr(app, "stop_running"):
+                app.stop_running()
+
+    def quiet_now(self) -> bool:
+        """Night hours: messages arrive without a sound, charge steps are not sent at all."""
+        try:
+            a, b = self.cfg.quiet_hours.split("-")
+            to_m = lambda x: int(x.split(":")[0]) * 60 + int(x.split(":")[1])
+            a, b = to_m(a), to_m(b)
+        except (ValueError, IndexError):
+            return False
+        now = datetime.now(self.cfg.tz)
+        m = now.hour * 60 + now.minute
+        return (a <= m < b) if a < b else (m >= a or m < b)
+
+    async def send(self, context, chat: int, text: str, important: bool = False, **kw) -> None:
+        """send_message with retries for flood limits and network blips."""
+        if not important and self.quiet_now():
+            kw.setdefault("disable_notification", True)
+        for attempt in range(4):
+            try:
+                return await context.bot.send_message(chat, text, parse_mode="HTML", **kw)
+            except Exception as e:
+                retry_after = getattr(e, "retry_after", None)
+                name = type(e).__name__
+                if retry_after is None and name not in ("NetworkError", "TimedOut"):
+                    raise
+                if attempt == 3:
+                    raise
+                delay = retry_after.total_seconds() if hasattr(retry_after, "total_seconds") else (retry_after or 2 ** attempt * 3)
+                await asyncio.sleep(min(float(delay), 60))
+
+    async def broadcast(self, context, text: str, important: bool = False, card: bytes | None = None,
+                        only: set | None = None, silent: bool = False, kind: str | None = None) -> None:
+        if kind in self.NIGHT_HOLD and not important and self.quiet_now():
+            self.hold_for_morning(text, kind, only)
+            return {}
+        extra = {"disable_notification": True} if silent else {}
+        photo = card              # bytes for the first chat, then Telegram's file_id
+        sent = {}                 # chat -> (message_id, is_photo), so a flicker can edit it in place
+        for chat in list(self.state.chats):
+            if only is not None and chat not in only:
+                continue
+            if not self.wants(chat, kind):
+                continue
+            try:
+                if card and len(text) <= 1000:
+                    try:
+                        m = await context.bot.send_photo(chat, photo, caption=text, parse_mode="HTML",
+                                                         reply_markup=self.keyboard(chat),
+                                                         disable_notification=silent or (not important and self.quiet_now()))
+                        photo = _photo_id(m) or photo
+                        if getattr(m, "message_id", None):
+                            sent[chat] = (m.message_id, True)
+                        continue
+                    except Exception as e:
+                        if getattr(e, "new_chat_id", None) or type(e).__name__ == "Forbidden":
+                            raise
+                        log.warning("Card to %s failed, sending text: %s", chat, e)
+                m = await self.send(context, chat, text, important=important, reply_markup=self.keyboard(chat), **extra)
+                if getattr(m, "message_id", None):
+                    sent[chat] = (m.message_id, False)
+            except Exception as e:
+                new_id = getattr(e, "new_chat_id", None)  # group upgraded to supergroup
+                if new_id:
+                    self.state.chats.discard(chat)
+                    self.state.chats.add(new_id)
+                    self.state.save()
+                    await self.send(context, new_id, text, important=important, reply_markup=self.keyboard(new_id), **extra)
+                elif type(e).__name__ == "Forbidden":  # user blocked the bot or it was removed from the group
+                    log.info("Chat %s blocked the bot, removing it", chat)
+                    self.state.chats.discard(chat)
+                    self.state.save()
+                else:
+                    log.warning("Could not message %s: %s", chat, e)
+        return sent
+
+    # ---- quiet hours: minor news waits for the morning, as one message (user 2026-12-14) ----------------
+    NIGHT_HOLD = {"voltage", "stations", "data", "news", "insights"}
+
+    def _night_file(self):
+        return self.cfg.state_file.with_name("night_queue.json")
+
+    def hold_for_morning(self, text: str, kind: str | None, only) -> None:
+        q = safeio.read_json(self._night_file(), []) or []
+        if any(x.get("text") == text for x in q):
+            return
+        q.append({"at": time.time(), "text": text, "kind": kind, "only": sorted(only) if only is not None else None})
+        safeio.write_json(self._night_file(), q[-30:])
+
+    async def release_night(self, context) -> None:
+        """After quiet hours: everything held overnight goes out as one silent message per chat."""
+        if self.quiet_now():
+            return
+        q = safeio.read_json(self._night_file(), []) or []
+        if not q:
+            return
+        safeio.write_json(self._night_file(), [])
+        uk = self.cfg.lang == "uk"
+        head = "🌙 <b>Поки ви спали</b>" if uk else "🌙 <b>While you were asleep</b>"
+        for chat in list(self.state.chats):
+            items = [x for x in q if (x.get("only") is None or chat in x["only"]) and self.wants(chat, x.get("kind"))]
+            if not items:
+                continue
+            body = "\n\n".join(f"<i>{self.clock(x['at'])}</i> · {x['text']}" for x in items[-10:])
+            try:
+                await self.send(context, chat, (head + "\n\n" + body)[:4000], reply_markup=self.keyboard(chat),
+                                disable_notification=True)
+            except Exception as e:
+                log.warning("Night digest to %s failed: %s", chat, e)
+
+    # ---- flicker grouping (user 2026-12-14: the unstable grid floods the chat) ----------------------
+    FLICKER_WINDOW = 600      # another on/off within 10 min edits the last message instead of a new one
+
+    async def grid_message(self, context, changed: str, at: float, msg: str, card) -> None:
+        """Grid on/off: a new message, or, when the grid flickers, the last one edited in place
+        («3 перебої за 8 хв · зараз світло є»). At night it arrives without sound."""
+        f = getattr(self, "_flicker", None)
+        uk = self.cfg.lang == "uk"
+        night = self.quiet_now()
+        if f and at - f["last"] < self.FLICKER_WINDOW and f.get("sent"):
+            f["count"] += 1
+            f["last"], f["state"] = at, changed
+            mins = max(1, round((at - f["first"]) / 60))
+            head = ((f"⚡ {f['count']} перебої за {mins} хв · зараз {'світло є' if changed == 'on' else 'світла немає'}")
+                    if uk else
+                    f"⚡ {f['count']} interruptions in {mins} min · now {'power on' if changed == 'on' else 'power off'}")
+            text = head + "\n" + msg
+            for chat, (mid, is_photo) in list(f["sent"].items()):
+                try:
+                    if is_photo:
+                        await context.bot.edit_message_caption(chat, mid, caption=text[:1000], parse_mode="HTML",
+                                                               reply_markup=self.keyboard(chat) if chat < 0 else None)
+                    else:
+                        await context.bot.edit_message_text(text, chat, mid, parse_mode="HTML")
+                except Exception as e:
+                    log.info("Flicker edit for %s failed (%s): sending anew", chat, e)
+                    f["sent"].pop(chat, None)
+            if f["sent"]:
+                log.info("Grid flicker #%s grouped into the last message", f["count"])
+                return
+        sent = await self.broadcast(context, msg, important=not night, card=card, kind="grid", silent=night)
+        self._flicker = {"first": at, "last": at, "count": 1, "state": changed, "notified": changed,
+                         "sent": sent or {}}
+
+    async def flicker_settle(self, context, now: float) -> None:
+        """After a grouped flicker: if it ended in a different state than the one that rang, ring once more."""
+        f = getattr(self, "_flicker", None)
+        if not f or f["count"] < 2 or now - f["last"] < self.FLICKER_WINDOW or f.get("settled"):
+            return
+        f["settled"] = True
+        if self.state.grid != f["notified"] and self.state.grid in ("on", "off"):
+            uk = self.cfg.lang == "uk"
+            since = self.clock(self.state.since) if self.state.since else ""
+            text = (("💡 Після перебоїв світло є" if self.state.grid == "on" else "🔌 Після перебоїв світла немає")
+                    + (f" з {since}" if since else "")) if uk else \
+                   (("💡 After the flickers: power is on" if self.state.grid == "on" else "🔌 After the flickers: power is off")
+                    + (f" since {since}" if since else ""))
+            await self.broadcast(context, text, important=not self.quiet_now(), kind="grid", silent=self.quiet_now())
+
+    # ---- telegram handlers --------------------------------------------------
+    def keyboard(self, chat_id: int):
+        """Private chats get a reply-keyboard button. Groups get an inline
+        button, because Telegram does not pass plain group messages to bots."""
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup
+        t = self.t
+        if chat_id > 0:
+            family = self.state.owners and chat_id not in self.state.owners   # simple view: no charts or tech
+            row2 = ([KeyboardButton(t["btn_sched"])] if self.sched else []) + \
+                   ([] if family else [KeyboardButton(t["btn_chart"])]) + [KeyboardButton(t["btn_more"])]
+            return ReplyKeyboardMarkup([[KeyboardButton(t["btn"]), KeyboardButton(t["btn_batt"])], row2],
+                                       resize_keyboard=True, is_persistent=True,
+                                       input_field_placeholder=t["placeholder"])
+        row = [InlineKeyboardButton(t["btn"], callback_data="voltage"),
+               InlineKeyboardButton(t["btn_batt"], callback_data="battery"),
+               InlineKeyboardButton(t["btn_stats"], callback_data="stats")]
+        row2 = [InlineKeyboardButton(t["btn_chart"], callback_data="chart")]
+        if self.sched:
+            row2.append(InlineKeyboardButton(t["btn_sched"], callback_data="schedule"))
+        return InlineKeyboardMarkup([row, row2])
+
+    def allowed(self, chat_id: int, user_id: int | None = None) -> bool:
+        if user_id is not None and str(user_id) in self.state.approved:
+            return True
+        if self.cfg.allowed_chats:
+            return (chat_id in self.cfg.allowed_chats or chat_id in self.state.chats
+                    or (user_id is not None and user_id in self.cfg.allowed_chats))
+        # No list set: the first person who sends /start becomes the owner,
+        # and the owner can add the bot to group chats with /start there.
+        if not self.state.owner_claimed:
+            return True
+        return chat_id in self.state.chats or (user_id is not None and user_id in self.state.owners)
+
+    async def deny(self, update) -> None:
+        """Strangers: in a private chat the owner gets an Allow/Deny request right away;
+        in a group, the owner has to send /start there first."""
+        chat = update.effective_chat.id
+        user = update.effective_user
+        if update.callback_query:
+            try:
+                await update.callback_query.answer()
+            except Exception:
+                pass
+        if chat > 0 and user is not None and self.state.owners and self._tg_bot is not None:
+            return await self.request_access(update, Obj_ctx(self._tg_bot))
+        log.info("Refused chat %s user %s", chat, getattr(user, "id", None))
+        key = "denied_group" if chat < 0 else "denied"
+        await update.effective_message.reply_html(self.t[key].format(id=chat))
+
+    def _invites(self) -> dict:
+        try:
+            return json.loads(self.cfg.state_file.with_name("invites.json").read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def _save_invites(self, inv: dict) -> None:
+        safeio.write_json(self.cfg.state_file.with_name("invites.json"), inv)
+
+    async def cmd_invite(self, update, context) -> None:
+        """Owner only: a one-time link; whoever opens it gets access straight away."""
+        import secrets
+        uid = update.effective_user.id if update.effective_user else None
+        if uid not in self.state.owners:
+            return await self.deny(update)
+        link = self.new_invite(context.bot.username)
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+        from urllib.parse import quote
+        share = "https://t.me/share/url?url=" + quote(link) + "&text=" + quote(self.t["invite_share"])
+        kb = InlineKeyboardMarkup([[InlineKeyboardButton(self.t["btn_share"], url=share)]])
+        await update.effective_message.reply_html(self.t["invite"].format(link=link), reply_markup=kb)
+
+    # ---- read-only family links ------------------------------------------------------------
+    def _family(self) -> dict:
+        return (safeio.read_json(self.cfg.state_file.with_name("family.json"), {}) or {}).get("links", {})
+
+    def family_name(self, token: str) -> str | None:
+        if not token or len(token) > 64:
+            return None
+        for k, v in self._family().items():
+            if hmac.compare_digest(k, token):
+                return v.get("name") or "family"
+        return None
+
+    def family_url(self, token: str) -> str | None:
+        return f"{self.miniapp.url}?family={token}" if self.miniapp and self.miniapp.url else None
+
+    async def cmd_family(self, update, context) -> None:
+        """/family [name]: a read-only link to the app (no controls, no Telegram needed). /family off: revoke all."""
+        if update.callback_query:
+            await update.callback_query.answer()
+        uid = update.effective_user.id if update.effective_user else None
+        if uid not in self.state.owners:
+            return await self.deny(update)
+        uk = self.cfg.lang == "uk"
+        args = getattr(context, "args", None) or []
+        links = self._family()
+        if args and args[0].lower() in ("off", "stop", "вимк"):
+            safeio.write_json(self.cfg.state_file.with_name("family.json"), {"links": {}})
+            return await update.effective_message.reply_html("👪 Усі сімейні посилання вимкнено." if uk
+                                                             else "👪 All family links are off.")
+        name = " ".join(args)[:40] or ("Сім'я" if uk else "Family")
+        import secrets
+        token = secrets.token_urlsafe(18)
+        links[token] = {"name": name, "created": time.time()}
+        safeio.write_json(self.cfg.state_file.with_name("family.json"), {"links": links})
+        url = self.family_url(token)
+        if not url:
+            return await update.effective_message.reply_html("Mini App ще не запущено." if uk else "The Mini App isn't up yet.")
+        await update.effective_message.reply_html(
+            (f"👪 <b>Посилання для {html.escape(name)}</b> (лише перегляд, без керування, відкривається в браузері):\n"
+             f"{html.escape(url)}\n\n<i>Адреса змінюється, коли Mac перезапускає тунель; я пришлю нову. "
+             f"Вимкнути всі: /family off</i>") if uk else
+            (f"👪 <b>Link for {html.escape(name)}</b> (view only, no controls, opens in a browser):\n{html.escape(url)}\n\n"
+             f"<i>The address changes when the Mac restarts the tunnel; I'll send the new one. Revoke all: /family off</i>"),
+            disable_web_page_preview=True)
+
+    async def family_links_moved(self, tg_bot) -> None:
+        links = self._family()
+        if not links:
+            return
+        uk = self.cfg.lang == "uk"
+        text = ("👪 Нова адреса сімейних посилань (стара більше не працює):\n" if uk
+                else "👪 New address for the family links (the old one stopped working):\n")
+        text += "\n".join(f"{html.escape(v.get('name', ''))}: {html.escape(self.family_url(k) or '')}" for k, v in links.items())
+        await self.notify_owners(Obj_ctx(tg_bot), text, silent=True, kind=None)
+
+    def new_invite(self, bot_username: str) -> str:
+        import secrets
+        inv = {k: v for k, v in self._invites().items() if v > time.time()}
+        code = "inv" + secrets.token_urlsafe(9).replace("-", "").replace("_", "")
+        inv[code] = time.time() + 7 * 86400
+        self._save_invites(inv)
+        return f"https://t.me/{bot_username}?start={code}"
+
+    async def cmd_start(self, update, context) -> None:
+        chat = update.effective_chat.id
+        user = update.effective_user.id if update.effective_user else None
+        code = context.args[0] if getattr(context, "args", None) else ""
+        if code.startswith("inv") and user is not None and chat > 0:
+            inv = self._invites()
+            if inv.get(code, 0) > time.time():
+                del inv[code]
+                self._save_invites(inv)
+                name = self._name(update.effective_user)
+                self.state.approved[str(user)] = name
+                self.state.save()
+                await self.notify_owners(context, self.t["invite_used"].format(name=name), kind=None)
+        if not self.allowed(chat, user):
+            if chat > 0 and user is not None and self.state.owners:
+                return await self.request_access(update, context)
+            return await self.deny(update)
+        self.state.chats.add(chat)
+        if user is not None and not self.state.owner_claimed:
+            self.state.owners.add(user)
+        self.state.owner_claimed = True
+        self.state.save()
+        await update.effective_message.reply_html(self.t["start"], reply_markup=self.keyboard(chat))
+        await self.cmd_voltage(update, context)
+
+    async def cmd_stop(self, update, context) -> None:
+        if update.effective_chat.id not in self.state.chats:
+            return
+        self.state.chats.discard(update.effective_chat.id)
+        self.state.save()
+        await update.effective_message.reply_html(self.t["stop"])
+
+    async def cmd_voltage(self, update, context) -> None:
+        if update.callback_query:
+            await update.callback_query.answer()
+        if not self.allowed(update.effective_chat.id, update.effective_user.id if update.effective_user else None):
+            return await self.deny(update)
+        kb = self.keyboard(update.effective_chat.id)
+        try:
+            r = await self.fetch(max_cache=30)
+            text = self.voltage_report(r)
+        except Exception as e:
+            log.warning("Voltage request failed: %s", e)
+            return await update.effective_message.reply_html(self.t["error"].format(e=e), reply_markup=kb)
+        png = await self.render_card(r) if len(text) <= 1000 else None
+        if png:
+            return await update.effective_message.reply_photo(png, caption=text, parse_mode="HTML", reply_markup=kb)
+        await update.effective_message.reply_html(text, reply_markup=kb)
+
+    def battery_forecast(self, r: Reading) -> str:
+        """How long the battery lasts: at the current load, at the last 3 h
+        average, and against the outage schedule; or time to full when charging."""
+        t, cfg, now = self.t, self.cfg, time.time()
+        b, kwh = battery_info(r, cfg), battery_kwh(r, cfg)
+        if b.soc is None or not kwh:
+            return t["bf_unknown"]
+        usable = kwh * max(0.0, b.soc - cfg.battery_empty) / 100
+        out = [t["bf_title"].format(soc=f"{b.soc:.0f}", kwh=f"{usable:.1f}", tot=f"{kwh:.1f}", e=cfg.battery_empty)]
+        def line(key, watts):
+            if not watts or watts < 30:
+                return
+            h = usable * 1000 / watts
+            out.append(t[key].format(p=self.fmt_w(watts), d=fmt_duration(h * 3600, t), at=self.clock(now + h * 3600)))
+        if b.load:
+            line("bf_now", b.load / 0.95)
+        loads = [row[3] for row in self.history.samples(now - 3 * 3600, now) if row[3]]
+        if len(loads) >= 3:
+            line("bf_avg", sum(loads) / len(loads) / 0.95)
+        if loads:
+            line("bf_peak", max(loads) / 0.95)
+        prof = self.get_profile()
+        rt = prof.runtime(usable * 1000, now) if prof.ready else None
+        if rt:
+            out.append(t["bf_usual"].format(d=fmt_duration(rt, t), at=self.clock(now + rt)))
+        eta = self.charge_eta(r)
+        if eta:
+            out.insert(1, eta["text"])
+        verdict = self.battery_vs_schedule(b) if self.state.grid == "off" else None
+        if verdict:
+            out.append(verdict)
+        elif self.sched:
+            nxt = self.schedule_next()
+            if nxt:
+                out.append(nxt)
+        out.append(t["data_time"].format(t=self.clock(r.collected_at), d=fmt_duration(r.age() or 0, t)) if r.collected_at else "")
+        return "\n".join(x for x in out if x)
+
+    async def stations_tick(self, context) -> None:
+        """EcoFlow / Anker power stations: refresh, then alert on low charge or a lost connection."""
+        if not self.stations.enabled or not self.stations.due():
+            return
+        try:
+            await self.stations.refresh()
+            for text, important in self.stations.check_alerts():
+                await self.broadcast(context, text, important=important, kind="stations")
+        except Exception as e:  # never let the stations break the inverter alerts
+            log.warning("Stations update failed: %s", e)
+
+    async def cmd_stations(self, update, context) -> None:
+        if update.callback_query:
+            await update.callback_query.answer()
+        if not self.allowed(update.effective_chat.id, update.effective_user.id if update.effective_user else None):
+            return await self.deny(update)
+        if self.stations.enabled and time.time() - (self.stations.updated or 0) > 30:
+            try:
+                await self.stations.refresh()
+            except Exception as e:
+                log.warning("Stations refresh failed: %s", e)
+        await update.effective_message.reply_html(self.stations.text(),
+                                                  reply_markup=self.keyboard(update.effective_chat.id))
+
+    async def cmd_battery(self, update, context) -> None:
+        if update.callback_query:
+            await update.callback_query.answer()
+        if not self.allowed(update.effective_chat.id, update.effective_user.id if update.effective_user else None):
+            return await self.deny(update)
+        try:
+            text = self.battery_forecast(await self.fetch(max_cache=30))
+        except Exception as e:
+            log.warning("Battery request failed: %s", e)
+            text = self.t["error"].format(e=e)
+        await update.effective_message.reply_html(text, reply_markup=self.keyboard(update.effective_chat.id))
+
+    @staticmethod
+    def _cb(fn):
+        async def run(update, context):
+            await update.callback_query.answer()
+            context.args = []
+            await fn(update, context)
+        return run
+
+    WHATSNEW = "2026-12-12-premium"
+
+    async def announce_upgrade(self, context) -> None:
+        """Once per release: show every chat what's new, with the new card and keyboard."""
+        path = self.cfg.state_file.with_name("whatsnew.json")
+        try:
+            if json.loads(path.read_text()).get("v") == self.WHATSNEW:
+                return
+        except (OSError, ValueError):
+            pass
+        safeio.write_json(path, {"v": self.WHATSNEW, "at": time.time()})
+        if not self.state.chats or not self._cache:
+            return
+        png = await self.render_card(self._cache[1])
+        await self.broadcast(context, self.t["whatsnew"], card=png, kind="news")
+
+    def menu_kb(self, chat: int, uid):
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+        t = self.t
+        rows = [[InlineKeyboardButton(t["btn_dash"], callback_data="dash_new"),
+                 InlineKeyboardButton(t["btn_stats"], callback_data="stats")]]
+        if self.miniapp and self.miniapp.url and chat > 0:
+            from telegram import WebAppInfo
+            rows.insert(0, [InlineKeyboardButton(t["btn_app"], web_app=WebAppInfo(url=self.miniapp.url))])
+        rows.append([InlineKeyboardButton("⚙️ Сповіщення" if self.cfg.lang == "uk" else "⚙️ Notifications",
+                                          callback_data="notify")] + ([self.air_btn(chat)] if self.air else []))
+        rows.append([InlineKeyboardButton(t["btn_week"], callback_data="week")]
+                    + ([InlineKeyboardButton(t["btn_weather"], callback_data="weather")] if self.weather else [])
+                    + ([InlineKeyboardButton(self.stations.t["btn"], callback_data="stations")]
+                       if self.stations.enabled else []))
+        if len(rows[-1]) > 2:
+            rows.append([rows[-1].pop()])
+        if self.ramp and uid in self.state.owners:      # family members get the simple menu
+            rows.append([InlineKeyboardButton(t["btn_charge"], callback_data="charge")]
+                        + ([InlineKeyboardButton(t["btn_tune"], callback_data="tune")] if uid in self.state.owners else []))
+        if uid in self.state.owners:
+            rows.append([InlineKeyboardButton(t["btn_invite"], callback_data="invite"),
+                         InlineKeyboardButton(t["btn_users"], callback_data="users")])
+            if self.miniapp and self.miniapp.url:
+                rows.append([InlineKeyboardButton("👪 Сімейне посилання" if self.cfg.lang == "uk" else "👪 Family link",
+                                                  callback_data="family")])
+        return InlineKeyboardMarkup(rows)
+
+    async def cmd_menu(self, update, context) -> None:
+        """⋯ More: everything that is not on the main keyboard."""
+        if update.callback_query:
+            await update.callback_query.answer()
+        uid = update.effective_user.id if update.effective_user else None
+        if not self.allowed(update.effective_chat.id, uid):
+            return await self.deny(update)
+        await update.effective_message.reply_html(self.t["menu"].format(q=self.cfg.quiet_hours.replace("-", "–")),
+                                                  reply_markup=self.menu_kb(update.effective_chat.id, uid))
+
+    async def cmd_keys(self, update, context) -> None:
+        if not self.allowed(update.effective_chat.id, update.effective_user.id if update.effective_user else None):
+            return await self.deny(update)
+        try:
+            r = await self.fetch(max_cache=30)
+        except Exception as e:
+            return await update.effective_message.reply_html(self.t["error"].format(e=e))
+        keys = [f"{k} = {v} {u}".strip() for k, (v, u) in sorted(r.values.items())
+                if any(s in k.lower() for s in ("grid", "volt", "freq"))]
+        used = ", ".join(self.cfg.voltage_keys or r.grid_voltage_keys()) or "—"
+        text = self.t["keys"].format(sn=r.device_sn, k="\n".join(keys) or "—", used=used)
+        await update.effective_message.reply_text(text[:4000])
+
+    def run(self) -> None:
+        from telegram import BotCommand, Update
+        from telegram.ext import Application, CallbackQueryHandler, CommandHandler, MessageHandler, filters
+
+        async def post_init(app):
+            self._tg_bot = app.bot
+            await app.bot.set_my_commands([
+                BotCommand("now", "Зараз: світло, напруга, батарея / Now"),
+                BotCommand("battery", "На скільки вистачить батареї / Battery time left"),
+                BotCommand("schedule", "Графік відключень / Outage schedule"),
+                BotCommand("panel", "Жива панель, закріплена в чаті / Live pinned panel"),
+                *([BotCommand("stations", "Зарядні станції EcoFlow / Anker")] if self.stations.enabled else []),
+                *([BotCommand("weather", "Погода і ризики для мережі / Weather")] if self.weather else []),
+                *([BotCommand("alerts", "Тривоги: on / off для цього чату")] if self.air else []),
+                BotCommand("settings", "Які сповіщення надсилати / Notifications"),
+                BotCommand("menu", "Усе інше / Everything else"),
+            ])
+            if FAILOVER:
+                log.warning("Failover standby: alerts only, no inverter writes")
+                asyncio.get_running_loop().create_task(failover_hello(self, app.bot))
+            import gc
+            gc.collect()
+            gc.freeze()   # startup objects live forever: keep them out of every later GC pass
+            if self.air:
+                log.info("Air alerts from: %s (silent=%s)", ", ".join(self.air.sources), self.cfg.air_silent)
+            if self.cfg.healthcheck_url:
+                log.info("Watchdog pings on")
+            if self.cfg.deepseek_key:
+                log.info("DeepSeek key set (no test call on start: every restart would cost a paid request)")
+
+            async def _warm_charts():
+                await asyncio.sleep(15)                       # after the first poll, off the event loop
+                try:
+                    def _imp():
+                        import matplotlib
+                        matplotlib.use("Agg")
+                        import matplotlib.pyplot  # noqa: F401
+                    t0 = time.monotonic()
+                    await asyncio.to_thread(_imp)
+                    log.info("Charts warmed in %.1f s", time.monotonic() - t0)
+                except Exception as e:
+                    log.warning("Chart warm-up failed: %s", e)
+            asyncio.get_running_loop().create_task(_warm_charts())
+            if self.cfg.miniapp:
+                try:
+                    from webapp import MiniApp
+                    self.miniapp = MiniApp(self, self.cfg.miniapp_port)
+                    await self.miniapp.start(app)
+                except Exception as e:
+                    log.warning("Mini App not started: %s", e)
+                    self.miniapp = None
+
+        async def post_shutdown(app):
+            if self.miniapp:
+                await self.miniapp.stop()
+            await self.deye.close()
+            await self.http.aclose()
+            await self.stations.close()
+            self.history.close()
+
+        app = (Application.builder().token(self.cfg.telegram_token)
+               .post_init(post_init).post_shutdown(post_shutdown).build())
+        app.add_handler(CommandHandler("start", self.cmd_start))
+        app.add_handler(CommandHandler("stop", self.cmd_stop))
+        app.add_handler(CommandHandler(["voltage", "v", "status", "now"], self.cmd_voltage))
+        app.add_handler(CommandHandler("keys", self.cmd_keys))
+        app.add_handler(CommandHandler("stats", self.cmd_stats))
+        app.add_handler(CommandHandler("chart", self.cmd_chart))
+        app.add_handler(CommandHandler("charge", self.cmd_charge))
+        app.add_handler(CommandHandler("auto", self.cmd_auto))
+        app.add_handler(CommandHandler("restart_charge", self.cmd_ramp_reset))
+        app.add_handler(CallbackQueryHandler(self.on_ramp_reset, pattern="^ramp_reset$"))
+        app.add_handler(CommandHandler(["invite", "add"], self.cmd_invite))
+        app.add_handler(CommandHandler(["panel", "dashboard"], self.cmd_dashboard))
+        app.add_handler(CommandHandler("menu", self.cmd_menu))
+        app.add_handler(CommandHandler("week", self.cmd_week))
+        app.add_handler(CommandHandler(["stations", "st"], self.cmd_stations))
+        app.add_handler(CallbackQueryHandler(self.cmd_stations, pattern="^stations$"))
+        app.add_handler(CommandHandler("tune", self.cmd_tune))
+        app.add_handler(CallbackQueryHandler(self.cmd_week, pattern="^week$"))
+        app.add_handler(CallbackQueryHandler(self.on_air_toggle, pattern="^air_toggle$"))
+        app.add_handler(CallbackQueryHandler(self.cmd_notify, pattern="^notify$"))
+        app.add_handler(CallbackQueryHandler(self.on_review, pattern=r"^rv:(\d+|no)$"))
+        app.add_handler(CallbackQueryHandler(self.on_nudge, pattern=r"^nudge:(yes|no)$"))
+        app.add_handler(CommandHandler("nudge", self.cmd_nudge))
+        app.add_handler(CommandHandler("history", self.cmd_history))
+        app.add_handler(CallbackQueryHandler(self.on_history, pattern=r"^hist:\d+$"))
+        app.add_handler(CommandHandler("review", self.cmd_review))
+        app.add_handler(CallbackQueryHandler(self.on_notify_toggle, pattern=r"^ns:\*?\w+$"))
+        app.add_handler(CommandHandler(["settings", "notify"], self.cmd_notify))
+        app.add_handler(CommandHandler("alerts", self.cmd_alerts))
+        app.add_handler(CommandHandler("weather", self.cmd_weather))
+        app.add_handler(CommandHandler("family", self.cmd_family))
+        app.add_handler(CallbackQueryHandler(self.on_wartime, pattern="^war:(yes|no)$"))
+        app.add_handler(CallbackQueryHandler(self.cmd_family, pattern="^family$"))
+        app.add_handler(CallbackQueryHandler(self.cmd_weather, pattern="^weather$"))
+        app.add_handler(CallbackQueryHandler(self.cmd_tune, pattern="^tune$"))
+        app.add_handler(CallbackQueryHandler(self.on_tune, pattern="^tune:(yes|no)$"))
+        app.add_handler(CallbackQueryHandler(self.on_precharge, pattern=r"^pc(:\d+:\d+|_no)$"))
+        app.add_handler(CallbackQueryHandler(self.cmd_dashboard, pattern="^dash_new$"))
+        app.add_handler(CallbackQueryHandler(self.on_dash_refresh, pattern="^dash_refresh$"))
+        app.add_handler(CallbackQueryHandler(self._cb(self.cmd_charge), pattern="^charge$"))
+        app.add_handler(CallbackQueryHandler(self._cb(self.cmd_invite), pattern="^invite$"))
+        app.add_handler(CallbackQueryHandler(self._cb(self.cmd_users), pattern="^users$"))
+        app.add_handler(CallbackQueryHandler(self.on_revoke, pattern=r"^revoke:-?\d+$"))
+        app.add_handler(MessageHandler(filters.Text([TEXTS["uk"]["btn_more"], TEXTS["en"]["btn_more"]]), self.cmd_menu))
+        app.add_handler(CallbackQueryHandler(self.on_restore, pattern=r"^restore"))
+        app.add_handler(CallbackQueryHandler(self.on_pause1h, pattern=r"^pause1h$"))
+        app.add_handler(CommandHandler(["schedule", "grafik"], self.cmd_schedule))
+        app.add_handler(CommandHandler("users", self.cmd_users))
+        app.add_handler(CommandHandler("health", self.cmd_health))
+        app.add_handler(CommandHandler("revoke", self.cmd_revoke))
+        app.add_handler(CallbackQueryHandler(self.cmd_schedule, pattern="^schedule$"))
+        app.add_handler(CallbackQueryHandler(self.on_access_answer, pattern=r"^(approve|deny):\d+$"))
+        app.add_handler(MessageHandler(filters.Text([TEXTS["uk"]["btn_sched"], TEXTS["en"]["btn_sched"]]), self.cmd_schedule))
+        if self.sched:
+            app.job_queue.run_repeating(self.check_schedule, interval=self.cfg.schedule_check_minutes * 60, first=15)
+        app.add_handler(CallbackQueryHandler(self.cmd_voltage, pattern="^voltage$"))
+        app.add_handler(CallbackQueryHandler(self.cmd_battery, pattern="^battery$"))
+        app.add_handler(CommandHandler(["battery", "b"], self.cmd_battery))
+        app.add_handler(MessageHandler(filters.Text([TEXTS["uk"]["btn_batt"], TEXTS["en"]["btn_batt"]]), self.cmd_battery))
+        app.add_handler(CallbackQueryHandler(self.cmd_stats, pattern="^stats$"))
+        app.add_handler(CallbackQueryHandler(self.cmd_chart, pattern="^chart$"))
+        app.add_handler(MessageHandler(filters.Text([TEXTS["uk"]["btn_stats"], TEXTS["en"]["btn_stats"]]), self.cmd_stats))
+        app.add_handler(MessageHandler(filters.Text([TEXTS["uk"]["btn_chart"], TEXTS["en"]["btn_chart"]]), self.cmd_chart))
+        if self.cfg.daily_summary:
+            hh, mm = (int(x) for x in self.cfg.daily_summary.split(":"))
+            app.job_queue.run_daily(self.daily_summary, time=dtime(hh, mm, tzinfo=self.cfg.tz))
+        app.add_handler(MessageHandler(filters.Text([TEXTS["uk"]["btn"], TEXTS["en"]["btn"]]), self.cmd_voltage))
+        async def on_error(update, context):
+            if FAILOVER and type(context.error).__name__ == "Conflict":
+                # another bot polls the same token: the server is back. Standby steps aside at once.
+                hits = [x for x in getattr(self, "_conflicts", []) if time.time() - x < 120] + [time.time()]
+                self._conflicts = hits
+                if len(hits) >= 2:
+                    log.warning("Failover: the server bot is polling again, standing down")
+                    safeio.write_json(self.cfg.state_file.with_name("failover_yield.json"), {"at": time.time()})
+                    context.application.stop_running()
+                return
+            log.error("Handler error: %s", context.error, exc_info=context.error)
+            try:
+                if update is not None and getattr(update, "effective_message", None):
+                    await update.effective_message.reply_text(f"❗ {context.error}"[:300])
+            except Exception:
+                pass
+
+        app.add_error_handler(on_error)
+        # anything else typed in a private chat is a question
+        app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & filters.ChatType.PRIVATE, self.on_question), group=1)
+        if self.ramp and self.cfg.tune != "off":
+            app.job_queue.run_daily(lambda c: self.suggest_tuning(c), time=dtime(9, 0, tzinfo=self.cfg.tz))
+        if self.cfg.weekly_report:
+            try:
+                hh, mm = (int(x) for x in self.cfg.weekly_report.split()[-1].split(":"))
+                app.job_queue.run_daily(self.weekly_report, time=dtime(hh, mm, tzinfo=self.cfg.tz))
+            except ValueError:
+                log.warning("Bad WEEKLY_REPORT %r", self.cfg.weekly_report)
+        app.job_queue.run_repeating(self.poll, interval=self.cfg.poll_seconds, first=1)   # fresh data right after a restart
+        if self.air:
+            app.job_queue.run_repeating(self.check_air, interval=max(15, self.cfg.air_check_seconds), first=8)
+        app.job_queue.run_repeating(self.log_proc, interval=600, first=60)
+        app.job_queue.run_repeating(self.check_health, interval=6 * 3600, first=120)
+        app.job_queue.run_once(lambda c: self.suggest_wartime(c), when=150)
+        app.job_queue.run_once(self.ensure_owner_panels, when=90)
+        app.job_queue.run_repeating(self.local_tick, interval=10, first=20)
+        if not FAILOVER:
+            app.job_queue.run_repeating(self.check_grid_news, interval=300, first=45)
+        if not FAILOVER:
+            app.job_queue.run_daily(lambda c: self.weekly_tuning(c), time=dtime(10, 30, tzinfo=self.cfg.tz))
+        if self.cfg.backup_time:
+            hh, mm = (int(x) for x in self.cfg.backup_time.split(":"))
+            app.job_queue.run_daily(self.nightly_backup, time=dtime(hh, mm, tzinfo=self.cfg.tz))
+        if self.cfg.morning_brief:
+            hh, mm = (int(x) for x in self.cfg.morning_brief.split(":"))
+            app.job_queue.run_daily(self.send_morning_brief, time=dtime(hh, mm, tzinfo=self.cfg.tz))
+        if self.cfg.review_time and self.ramp:
+            hh, mm = (int(x) for x in self.cfg.review_time.split(":"))
+            app.job_queue.run_daily(self.nightly_review, time=dtime(hh, mm, tzinfo=self.cfg.tz))
+        if self.weather:
+            app.job_queue.run_repeating(self.refresh_weather, interval=3 * 3600, first=20)
+        if self.cfg.healthcheck_url:
+            app.job_queue.run_repeating(self.ping_watchdog, interval=60, first=30)
+        log.info("Bot started, polling Deye every %ss", self.cfg.poll_seconds)
+        app.run_polling(allowed_updates=Update.ALL_TYPES, bootstrap_retries=-1, drop_pending_updates=False)
+
+
+async def check(cfg: Config) -> None:
+    """--check: verify Deye credentials and print what the bot will use."""
+    deye = DeyeClient(cfg.app_id, cfg.app_secret, cfg.login, cfg.password, cfg.base_url)
+    try:
+        await deye.authenticate()
+        print("✓ Deye login OK")
+        inverters = await deye.find_inverters()
+        for inv in inverters:
+            print(f"  inverter {inv['sn']}  station: {inv['station']}")
+        sn = cfg.device_sn or (inverters[0]["sn"] if inverters else "")
+        if not sn:
+            print("✗ No inverter found. Set DEYE_DEVICE_SN in .env.")
+            return
+        r = await deye.latest(sn)
+        print(f"✓ Inverter {sn}: online={r.online}, data age={fmt_duration(r.age() or 0, TEXTS['en'])}")
+        for k, (v, u) in sorted(r.values.items()):
+            print(f"    {k} = {v} {u}")
+        b = battery_info(r, cfg)
+        print(f"→ battery: SOC={b.soc} %, power={b.power} W (negative = charging), load={b.load} W, "
+              f"hours left at this load={b.hours_left and round(b.hours_left, 1)}")
+        keys = cfg.voltage_keys or r.grid_voltage_keys()
+        print(f"→ grid voltage keys used: {keys or 'NONE (set GRID_VOLTAGE_KEYS)'}")
+        volts = grid_voltages(r, cfg.voltage_keys)
+        if volts:
+            v = max(volts.values())
+            state = classify(v, None, cfg.on_voltage, cfg.off_voltage) or "in between thresholds"
+            print(f"→ grid now: {v} V = {state}")
+    finally:
+        await deye.close()
+
+
+async def failover_hello(bot: "GridBot", tg_bot) -> None:
+    uk = bot.cfg.lang == "uk"
+    await bot.notify_owners(Obj_ctx(tg_bot), ("🛟 Сервер не відповідає, тому я тимчасово працюю з Mac: сповіщення про світло й батарею "
+                                             "йдуть як завжди, але інвертор я не чіпаю. Коли сервер повернеться, він сам перейме роботу."
+                                             if uk else
+                                             "🛟 The server is not answering, so I'm running from the Mac for now: power and battery alerts "
+                                             "work as usual, but I don't touch the inverter. The server takes over again when it's back."),
+                            silent=True, kind=None)
+
+
+def main() -> None:
+    handlers: list[logging.Handler] = [logging.StreamHandler()]
+    log_file = os.getenv("LOG_FILE", "").strip()
+    if log_file:
+        from logging.handlers import RotatingFileHandler
+        handlers = [RotatingFileHandler(log_file, maxBytes=2_000_000, backupCount=3, encoding="utf-8")]
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", handlers=handlers)
+    for noisy in ("httpx", "apscheduler", "matplotlib", "telegram.ext.Application"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+    if "--check" in sys.argv:
+        asyncio.run(check(Config.from_env(need_telegram=False)))
+        return
+    GridBot(Config.from_env()).run()
+
+
+if __name__ == "__main__":
+    main()

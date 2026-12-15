@@ -1,0 +1,14 @@
+<resources>
+    <string name="l9_as_of" formatted="false">"станом на "</string>
+    <string name="l9_feels" formatted="false">", відчувається як "</string>
+    <string name="l9_rain" formatted="false">", ймовірність опадів "</string>
+    <string name="l9_church" formatted="false">"Церква"</string>
+    <string name="l9_church_loading" formatted="false">"Завантажую сторінку церкви…"</string>
+    <string name="l9_church_error" formatted="false">"Сторінка церкви зараз не відкривається. Перевірте інтернет і спробуйте ще раз."</string>
+    <string name="l9_schedule" formatted="false">"Розклад"</string>
+    <string name="l9_checkin" formatted="false">"Реєстрація"</string>
+    <string name="l9_church_hint" formatted="false">"OK — заповнити · Назад — до вкладок"</string>
+    <string name="l9_no_events" formatted="false">"Найближчих подій немає"</string>
+    <string name="l9_start_tab" formatted="false">"Вкладка при запуску"</string>
+    <string name="l9_start_tab_help" formatted="false">"Вкладка, з якої Luma починає: після пробудження ТВ, кнопки «Дім» і перезапуску."</string>
+</resources>

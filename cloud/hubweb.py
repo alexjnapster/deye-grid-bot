@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Server: the screens' page (deye-hubweb). Runs the same hubcast.py as the Mac (copy in cloud/hub/, pushed by
+the mirror) with --no-cast, but its cameras come from the Mac: hubcast on the Mac grabs the frames on the home
+Wi-Fi and cloud/mirror.py sends the latest one per camera up over SSH into cloud/hub/cams/ while a screen is
+looking. So the Nest Hub shows the server page (keeps updating while the Mac sleeps) and the camera tiles appear
+only while the Mac is reachable; with no fresh frame they are left out, never an empty box.
+
+    cams/cams.json   [{"i": 0, "name": "Кухня", "at": 1797127131.3}, ...]   written by the Mac mirror
+    cams/<i>.jpg     the latest frame of camera i (only the latest; removed after 10 minutes)
+    cams/wanted.json {"at": ...}   written here while a screen asks for the page; the mirror brings it home,
+                                   which tells the Mac to keep sending frames (and to stop when nobody looks)
+Frames are served only through hubcast's own /cam/<i>.jpg (key required), never cached publicly.
+"""
+from __future__ import annotations
+import json, os, sys, threading, time
+from pathlib import Path
+
+HUB = Path(__file__).resolve().parent / "hub"
+sys.path.insert(0, str(HUB))
+import hubcast  # noqa: E402
+
+CAMS = Path(os.getenv("HUB_CAMS_DIR", str(HUB / "cams")))
+FRESH, KEEP = 60, 600   # a frame older than FRESH s is not shown; files older than KEEP s are deleted
+
+
+def _read_json(p: Path, default):
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+class _Frames:
+    """dict-like: get(i) -> (jpeg bytes, at) for a fresh frame, else None (hubcast serves f[0])."""
+
+    def __init__(self):
+        self._cache: dict[int, tuple[int, bytes]] = {}
+
+    def get(self, i: int, default=None):
+        p = CAMS / f"{int(i)}.jpg"
+        try:
+            st = p.stat()
+        except OSError:
+            return default
+        if time.time() - st.st_mtime > FRESH:
+            return default
+        c = self._cache.get(i)
+        if not c or c[0] != st.st_mtime_ns:
+            try:
+                c = (st.st_mtime_ns, p.read_bytes())
+            except OSError:
+                return default
+            self._cache[i] = c
+        return c[1], st.st_mtime
+
+    def __bool__(self):
+        return True
+
+    def __len__(self):
+        return len(list(CAMS.glob("*.jpg")))
+
+
+class RemoteCams:
+    """Stands in for hubcast.Cameras on the server (same attributes hubcast uses)."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.frames = _Frames()
+        self.errors: dict = {}
+        self.wanted_until = 0.0
+        self.ffmpeg = None
+
+    def info(self) -> list:
+        now = time.time()
+        out = []
+        for c in _read_json(CAMS / "cams.json", []):
+            try:
+                i = int(c["i"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            f = self.frames.get(i)
+            if f and now - f[1] < FRESH:
+                out.append({"i": i, "name": str(c.get("name") or f"Камера {i + 1}")[:40], "at": f[1], "error": None,
+                            "motion": bool(c.get("motion"))})
+        return out
+
+    def run(self) -> None:
+        CAMS.mkdir(parents=True, exist_ok=True)
+        told = 0.0
+        while True:
+            now = time.time()
+            if now < self.wanted_until and now - told >= 10:
+                tmp = CAMS / ".wanted.tmp"
+                tmp.write_text(json.dumps({"at": now}))
+                os.replace(tmp, CAMS / "wanted.json")
+                told = now
+            for p in CAMS.glob("*.jpg"):
+                try:
+                    if now - p.stat().st_mtime > KEEP:
+                        p.unlink()
+                except OSError:
+                    pass
+            time.sleep(5)
+
+
+def _watch_fast(self) -> None:
+    """Linux has no kqueue, so hubcast would look only once a second: look every 0.2 s instead (two stat() calls,
+    ~free), so the page's stream follows a new live.json within ~0.2 s."""
+    names = ("live.json", "schedule.json")
+
+    def stamp():
+        out = []
+        for n in names:
+            try:
+                out.append((self.cfg.data / n).stat().st_mtime_ns)
+            except OSError:
+                out.append(0)
+        return out
+    last = stamp()
+    hubcast.log.info("watching %s for new data (every 0.2 s)", self.cfg.data)
+    while True:
+        time.sleep(0.2)
+        try:
+            cur = stamp()
+            if cur != last:
+                last = cur
+                self.bump()
+        except Exception as e:
+            hubcast.log.warning("watch: %s", e)
+            time.sleep(2)
+
+
+hubcast.Cameras = RemoteCams
+hubcast.Hub.watch = _watch_fast
+
+if __name__ == "__main__":
+    hubcast.main()

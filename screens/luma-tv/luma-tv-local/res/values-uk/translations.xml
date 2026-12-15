@@ -1,0 +1,274 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="ui_70f8bb9a8a53" formatted="false">"Головна"</string>
+    <string name="ui_d9a36850b7f3" formatted="false">"Додатки"</string>
+    <string name="ui_c7f73bb54d92" formatted="false">"Налаштування"</string>
+    <string name="ui_f7ff9e8b7bb2" formatted="false">"Вітаю"</string>
+    <string name="ui_f52ab57fa51d" formatted="false">"Вітаю, "</string>
+    <string name="ui_0f7689264bc6" formatted="false">"Доброго ранку"</string>
+    <string name="ui_13fd0a3ec7c3" formatted="false">"Добрий день"</string>
+    <string name="ui_6a4f54efe3b4" formatted="false">"Добрий вечір"</string>
+    <string name="ui_7402851cf8a6" formatted="false">"Доброї ночі"</string>
+    <string name="ui_7ed61c954863" formatted="false">"Усі додатки"</string>
+    <string name="ui_039239823537" formatted="false">"Усе, що встановлено на цьому пристрої."</string>
+    <string name="ui_562a473dfa59" formatted="false">"Шукаємо додатки…"</string>
+    <string name="ui_9da5206cca56" formatted="false">"Головний екран порожній. Виберіть додатки на вкладці «Додатки»."</string>
+    <string name="ui_ab42293e29e1" formatted="false">"Ваше ім’я"</string>
+    <string name="ui_709a23220f2c" formatted="false">"Ім’я"</string>
+    <string name="ui_7ef995019101" formatted="false">"Ім’я буде у вітанні. Поле можна залишити порожнім."</string>
+    <string name="ui_efc007a393f6" formatted="false">"Зберегти"</string>
+    <string name="ui_ef21dbaa416b" formatted="false">"Очистити"</string>
+    <string name="ui_e9b450d14bc2" formatted="false">"Готово"</string>
+    <string name="ui_61cc55aa0453" formatted="false">"Додати"</string>
+    <string name="ui_78b7c9f6d6d7" formatted="false">"Вибрати"</string>
+    <string name="ui_cf9b77061f7b" formatted="false">"Відкрити"</string>
+    <string name="ui_79d37e2805a6" formatted="false">"Відкрити "</string>
+    <string name="ui_4f43f04385ef" formatted="false">"На перше місце"</string>
+    <string name="ui_525df57dc361" formatted="false">"Перемістити ліворуч"</string>
+    <string name="ui_3a43e56f34de" formatted="false">"Перемістити праворуч"</string>
+    <string name="ui_d4da1afc04fa" formatted="false">"На головний екран"</string>
+    <string name="ui_10acd3b445b7" formatted="false">"Приховати з головного"</string>
+    <string name="ui_64dec0b01a54" formatted="false">"Про додаток"</string>
+    <string name="ui_4922b16ea6a4" formatted="false">". OK — відкрити. Утримуйте OK, щоб упорядкувати."</string>
+    <string name="ui_b746e9e8de9f" formatted="false">"Цей додаток не встановлено."</string>
+    <string name="ui_06ba9a822475" formatted="false">"Не вдається відкрити на цьому пристрої."</string>
+    <string name="ui_0cea448266a1" formatted="false">"Не вдалося відкрити додаток. Можливо, він оновлюється."</string>
+    <string name="ui_41def7a0febe" formatted="false">"Вигляд"</string>
+    <string name="ui_04d042192ef3" formatted="false">"Полегшений режим"</string>
+    <string name="ui_f6b9c6ac7f0c" formatted="false">"Однотонне тло, без анімацій, погоди й афіш. Після вимкнення повернуться ваші шпалери та віджети."</string>
+    <string name="ui_466891e2b804" formatted="false">"Шпалери"</string>
+    <string name="ui_8ffaa88a67d2" formatted="false">"Вісім варіантів тла. «Срібло» світле вдень і темне після заходу сонця."</string>
+    <string name="ui_b5d93e1fd291" formatted="false">"Ім’я у вітанні. Воно зберігається лише на цьому пристрої."</string>
+    <string name="ui_04f6b3ea183e" formatted="false">"Годинник"</string>
+    <string name="ui_35376a392a62" formatted="false">"Показує час угорі праворуч на кожній сторінці."</string>
+    <string name="ui_ea73da832ce9" formatted="false">"Рух і звук"</string>
+    <string name="ui_d06d157382ad" formatted="false">"Плавні анімації"</string>
+    <string name="ui_7208e38f9996" formatted="false">"Плавне виділення та переходи. Вимкніть для спокійнішого й простішого інтерфейсу."</string>
+    <string name="ui_4f0f6b590fa3" formatted="false">"Анімовані шпалери"</string>
+    <string name="ui_9ff85f1065a5" formatted="false">"Повільний рух хмар і води. Зупиняється, коли відкрито інший додаток."</string>
+    <string name="ui_192b8f1f18ec" formatted="false">"Звуки навігації"</string>
+    <string name="ui_c08d831c0f8c" formatted="false">"Тихі звуки під час навігації та відкриття додатків."</string>
+    <string name="ui_174f77df6e1b" formatted="false">"Віджети головного"</string>
+    <string name="ui_1bb0a5478736" formatted="false">"Виберіть віджети над додатками: "</string>
+    <string name="ui_ab0273a0d3c0" formatted="false">"розумний дім, "</string>
+    <string name="ui_a97b31e9648e" formatted="false">"продовження перегляду, погода, "</string>
+    <string name="ui_b0ef0dc2ade0" formatted="false">"входи, "</string>
+    <string name="ui_b64e5d993c26" formatted="false">"музика й керування. Ліворуч і праворуч — гортання сторінок."</string>
+    <string name="ui_0a9062a9cb51" formatted="false">"Температура"</string>
+    <string name="ui_37b896be3e0f" formatted="false">"Одиниці температури. Прогноз для міста "</string>
+    <string name="ui_576a133337d7" formatted="false">" за часовим поясом пристрою."</string>
+    <string name="ui_ac9041e76816" formatted="false">"Автоматично"</string>
+    <string name="ui_c277d0e1f2e2" formatted="false">"Цельсій"</string>
+    <string name="ui_db748435cfaf" formatted="false">"Фаренгейт"</string>
+    <string name="ui_1bfefd963be5" formatted="false">"Додатки сценаріїв"</string>
+    <string name="ui_c4af4253e624" formatted="false">"Запуск додатка зі сценарієм. Наприклад, приглушення світла й відкриття Netflix."</string>
+    <string name="ui_b6716b62ed5b" formatted="false">"Головний екран"</string>
+    <string name="ui_603651a55b94" formatted="false">"Кнопка «Дім»"</string>
+    <string name="ui_ada14ff7bee9" formatted="false">"Стандартний"</string>
+    <string name="ui_2022f2cb5b68" formatted="false">"Відкриває Luma кнопкою «Дім», зберігаючи Google TV і Cast. Не читає вміст екрана. Тут можна повернути Google TV."</string>
+    <string name="ui_e78b5ff90d7c" formatted="false">"Залишити поточне"</string>
+    <string name="ui_95c067eac805" formatted="false">"Повернути Google TV"</string>
+    <string name="ui_6d3988844390" formatted="false">"Увімкнути кнопку «Дім»"</string>
+    <string name="ui_bc0792d8dc81" formatted="false">"Система"</string>
+    <string name="ui_ea757c97489c" formatted="false">"Параметри пристрою"</string>
+    <string name="ui_6ee9d3dcb0aa" formatted="false">"Мережа, зображення, звук та облікові записи."</string>
+    <string name="ui_7d064f47eefc" formatted="false">"Підтримати автора"</string>
+    <string name="ui_6abe99bef981" formatted="false">"Luma безкоштовна й без реклами. Можна підтримати її автора."</string>
+    <string name="ui_49e45289b260" formatted="false">"Про Luma"</string>
+    <string name="ui_03283ea975df" formatted="false">"Версія "</string>
+    <string name="ui_8a388cb347d6" formatted="false">" · автор "</string>
+    <string name="ui_375acce6b2e2" formatted="false">"Автор: "</string>
+    <string name="ui_22a35fbebff4" formatted="false">"Вихідний код"</string>
+    <string name="ui_bf5b46fb5a42" formatted="false">"Зручний головний екран Android TV. Налаштування зберігаються на пристрої. Утримуйте OK на додатку, щоб упорядкувати екран."</string>
+    <string name="ui_c8b3b9421200" formatted="false">"Можна підтримати автора Luma криптовалютою. Скануйте код у гаманці й використовуйте лише мережу, зазначену на картці."</string>
+    <string name="ui_8bfbf682cb3b" formatted="false">"BTC · адреса SegWit"</string>
+    <string name="ui_0723c57bb00b" formatted="false">"Одна адреса: Ethereum, Base, BNB Chain, Arbitrum"</string>
+    <string name="ui_a9b473b52d71" formatted="false">"Toncoin та USDT у TON · без memo"</string>
+    <string name="ui_afc2b627b06f" formatted="false">"Фіорд"</string>
+    <string name="ui_4db13aa08e06" formatted="false">"Сутінки"</string>
+    <string name="ui_220c98deb148" formatted="false">"Графіт"</string>
+    <string name="ui_fa3eb94a0a2b" formatted="false">"Чумацький Шлях"</string>
+    <string name="ui_f2cd55ecf0fe" formatted="false">"Спокійне море"</string>
+    <string name="ui_d5888e51e815" formatted="false">"Світанок"</string>
+    <string name="ui_b9ccbc4571cb" formatted="false">"Шовк"</string>
+    <string name="ui_8697f432058b" formatted="false">"Срібло"</string>
+    <string name="ui_ca4b8fd56511" formatted="false">"OK — вибрати · Назад — залишити поточні"</string>
+    <string name="ui_89373a2ec11a" formatted="false">"Продовжити перегляд"</string>
+    <string name="ui_8fca30f77496" formatted="false">"Продовжити перегляд"</string>
+    <string name="ui_e899565930e7" formatted="false">"Тут з’являться розпочаті фільми й відео."</string>
+    <string name="ui_57ec961c8d5f" formatted="false">"Надати доступ"</string>
+    <string name="ui_607fcd9a96b6" formatted="false">"Дозвольте Luma читати список перегляду, яким додатки діляться з Android TV."</string>
+    <string name="ui_cc5bc923e882" formatted="false">"Нещодавно відкриті"</string>
+    <string name="ui_2d699d09bd26" formatted="false">"Відкрито "</string>
+    <string name="ui_a69f482dfa32" formatted="false">"Щойно"</string>
+    <string name="ui_da24830f1f70" formatted="false">"Учора"</string>
+    <string name="ui_58a13b4d8461" formatted="false">"Епізод "</string>
+    <string name="ui_882f1a46548e" formatted="false">"Наступний епізод"</string>
+    <string name="ui_6403f2b7eb2a" formatted="false">"Нове"</string>
+    <string name="ui_48a616d996e2" formatted="false">"Список перегляду"</string>
+    <string name="ui_c36551215cb2" formatted="false">"у "</string>
+    <string name="ui_addebd33a642" formatted="false">"Залишилося %d хв"</string>
+    <string name="ui_e528e44a7fca" formatted="false">"Залишилося %d год"</string>
+    <string name="ui_6a68f6bc9595" formatted="false">"Залишилося %d год %d хв"</string>
+    <string name="ui_1476e3bb5bb5" formatted="false">"%d хв тому"</string>
+    <string name="ui_58da3110e0aa" formatted="false">"%d год тому"</string>
+    <string name="ui_929f2f79b04e" formatted="false">"%d дн. тому"</string>
+    <string name="ui_73013774c8be" formatted="false">"С%s · Е%s"</string>
+    <string name="ui_284af3e8882b" formatted="false">"Погода"</string>
+    <string name="ui_da2e05414706" formatted="false">"Київ"</string>
+    <string name="ui_e3b82040565b" formatted="false">"Зараз"</string>
+    <string name="ui_24345a14377f" formatted="false">"Сьогодні"</string>
+    <string name="ui_719ea396ad92" formatted="false">"Ясно"</string>
+    <string name="ui_e164eb1de4d3" formatted="false">"Переважно ясно"</string>
+    <string name="ui_ebf9b78344e7" formatted="false">"Мінлива хмарність"</string>
+    <string name="ui_44961bce9ce8" formatted="false">"Хмарно"</string>
+    <string name="ui_bae15ef895e9" formatted="false">"Туман"</string>
+    <string name="ui_74f0cd3774ff" formatted="false">"Мряка"</string>
+    <string name="ui_0a858c95bc97" formatted="false">"Дощ"</string>
+    <string name="ui_0fe8df1421b7" formatted="false">"Крижаний дощ"</string>
+    <string name="ui_9c8238f65551" formatted="false">"Сніг"</string>
+    <string name="ui_47f9510e30bf" formatted="false">"Зливи"</string>
+    <string name="ui_f81f8708a473" formatted="false">"Снігові заряди"</string>
+    <string name="ui_320002f33702" formatted="false">"Гроза"</string>
+    <string name="ui_33ce417454bf" formatted="false">"Завантаження…"</string>
+    <string name="ui_ab4bae70eddb" formatted="false">"Завантажуємо прогноз…"</string>
+    <string name="ui_96eddbba5fae" formatted="false">"Виберіть часовий пояс у параметрах пристрою"</string>
+    <string name="ui_49e7fc08c7bc" formatted="false">"Прогноз зараз недоступний"</string>
+    <string name="ui_a9db9860dad1" formatted="false">"↑"</string>
+    <string name="ui_774a36d6e330" formatted="false">"   ↓"</string>
+    <string name="ui_59ed0d2245a7" formatted="false">". Максимум "</string>
+    <string name="ui_a987e39b782e" formatted="false">", мінімум "</string>
+    <string name="ui_c2091bcd1bb8" formatted="false">" · OK — "</string>
+    <string name="ui_b4bd357c847f" formatted="false">"прогноз на дні"</string>
+    <string name="ui_b58114d94676" formatted="false">"прогноз на години"</string>
+    <string name="ui_36a38b74c6d1" formatted="false">". OK — спробувати знову."</string>
+    <string name="ui_0844730531b0" formatted="false">"Зараз грає"</string>
+    <string name="ui_586fa7a8e5c4" formatted="false">"ЗАРАЗ ГРАЄ"</string>
+    <string name="ui_13ae374e9d0e" formatted="false">"Нічого не грає"</string>
+    <string name="ui_763dea5d7382" formatted="false">"Поточне відтворення"</string>
+    <string name="ui_d85f9f861964" formatted="false">"Тут буде музика з цього пристрою."</string>
+    <string name="ui_8f834f16cb44" formatted="false">"Надайте Luma доступ до сповіщень."</string>
+    <string name="ui_3113513e7a86" formatted="false">"Увімкніть музику й керуйте нею з головного екрана."</string>
+    <string name="ui_4899aace31f7" formatted="false">"Доступ до сповіщень потрібен для музичних елементів керування. Luma не читає текст сповіщень."</string>
+    <string name="ui_d7799ceb672a" formatted="false">" й увімкніть музику. Тут з’являться елементи керування."</string>
+    <string name="ui_5d12bd53552c" formatted="false">"Відтворити"</string>
+    <string name="ui_781961bc81c2" formatted="false">"Пауза"</string>
+    <string name="ui_3963ec4cebaa" formatted="false">"Попередній трек"</string>
+    <string name="ui_74babe11adc9" formatted="false">"Наступний трек"</string>
+    <string name="ui_ea1d3df298ca" formatted="false">"Керування"</string>
+    <string name="ui_e9a35d13e24f" formatted="false">"Зображення і звук"</string>
+    <string name="ui_f3b50cd53cc4" formatted="false">"Аксесуари"</string>
+    <string name="ui_b6a4ff8b66fe" formatted="false">"Пульти й Bluetooth"</string>
+    <string name="ui_a483f3f5a467" formatted="false">"Підключіть пульт, колонку, навушники або геймпад через Bluetooth."</string>
+    <string name="ui_a7c74384f3ee" formatted="false">"Додатки й сховище"</string>
+    <string name="ui_0a45a584e2bd" formatted="false">"Усі параметри пристрою: додатки, сховище, дата, мова тощо."</string>
+    <string name="ui_c2f9b7b4897f" formatted="false">"Підключено"</string>
+    <string name="ui_ea54ab1dceef" formatted="false">"Підключення кабелем. OK — параметри мережі."</string>
+    <string name="ui_4b907f7628ef" formatted="false">"Підключено до "</string>
+    <string name="ui_0eb68afbe30b" formatted="false">"Підключено. "</string>
+    <string name="ui_8bfada821419" formatted="false">"Слабкий"</string>
+    <string name="ui_64b985898db9" formatted="false">"Помірний"</string>
+    <string name="ui_61dedcf053ff" formatted="false">"Добрий"</string>
+    <string name="ui_1aafbf548bd1" formatted="false">"Відмінний"</string>
+    <string name="ui_a7c495eac88b" formatted="false">" сигнал"</string>
+    <string name="ui_930888ee28cc" formatted="false">"Немає інтернету"</string>
+    <string name="ui_94c6ec82174c" formatted="false">", немає інтернету"</string>
+    <string name="ui_0b02c8530d26" formatted="false">". OK — параметри Wi-Fi."</string>
+    <string name="ui_8b02f3de3906" formatted="false">"Не підключено"</string>
+    <string name="ui_05810bba9658" formatted="false">"Пристрій не в мережі. OK — підключення до Wi-Fi."</string>
+    <string name="ui_e5f8b762c250" formatted="false">"Параметри мережі"</string>
+    <string name="ui_d5ff5d1f6c88" formatted="false">"OK — параметри мережі."</string>
+    <string name="ui_6b6126a41d99" formatted="false">"Виведення: "</string>
+    <string name="ui_7df702c1e2a7" formatted="false">" за "</string>
+    <string name="ui_717dec9a0015" formatted="false">" Гц"</string>
+    <string name="ui_ff2f637dd756" formatted="false">". OK — параметри зображення й звуку: роздільність, HDR, аудіовихід і гучність."</string>
+    <string name="ui_68d0caa38c14" formatted="false">"Зображення та аудіо"</string>
+    <string name="ui_1fa056d45b46" formatted="false">"OK — параметри зображення й звуку."</string>
+    <string name="ui_bbcf64a3a280" formatted="false">"Входи"</string>
+    <string name="ui_ded151a9a1c4" formatted="false">"Телеканали"</string>
+    <string name="ui_264bfd04c0cc" formatted="false">"Ефірні й кабельні канали"</string>
+    <string name="ui_e0049a66519c" formatted="false">"Увімкнено"</string>
+    <string name="ui_e3de5ab0ca4c" formatted="false">"Вимкнено"</string>
+    <string name="ui_88a2d0bb889e" formatted="false">"Режим очікування"</string>
+    <string name="ui_30d8fc351f99" formatted="false">"Нічого не підключено"</string>
+    <string name="ui_fd5f58798c36" formatted="false">" · OK — перейти до "</string>
+    <string name="ui_9709ef087f9b" formatted="false">"Пристрій HDMI"</string>
+    <string name="ui_a96638ce4475" formatted="false">"Аудіосистема"</string>
+    <string name="ui_de2735e13905" formatted="false">"Телеприставка"</string>
+    <string name="ui_57fadf106c1e" formatted="false">"Програвач Blu-ray"</string>
+    <string name="ui_2b77fc8e1d46" formatted="false">"Цифровий приймач"</string>
+    <string name="ui_12762b708a48" formatted="false">"Розумний дім"</string>
+    <string name="ui_d445eba35e1e" formatted="false">"Сценарії та 3D-модель оселі з House Control TV."</string>
+    <string name="ui_5672a7a09763" formatted="false">"Недавні додатки й продовження перегляду."</string>
+    <string name="ui_18943e68a303" formatted="false">"Погода зараз, на найближчі години та дні."</string>
+    <string name="ui_b8a67f01f5d9" formatted="false">"Музика: відтворення, пауза, треки."</string>
+    <string name="ui_b1c0e222ae05" formatted="false">"Підключені пристрої й телеканали. Перемикайте джерело одним натисканням."</string>
+    <string name="ui_3b065eda211f" formatted="false">"Wi-Fi, зображення, звук, аксесуари та параметри."</string>
+    <string name="ui_03e89418ffdf" formatted="false">"Ваш головний екран"</string>
+    <string name="ui_a531bfa69334" formatted="false">"Лише вітання та ваші додатки."</string>
+    <string name="ui_ceb6dd9cf54d" formatted="false">"OK — увімкнути чи вимкнути. Утримуйте OK — перемістити."</string>
+    <string name="ui_75080f869c6f" formatted="false">"Угору й униз — перемістити. OK — закріпити."</string>
+    <string name="ui_62ce88d82211" formatted="false">"Chromecast не має входів HDMI."</string>
+    <string name="ui_c298334684fa" formatted="false">"Установіть House Control TV, щоб додати оселю."</string>
+    <string name="ui_72412fa70f8b" formatted="false">"Ваша оселя"</string>
+    <string name="ui_2f9c7d49eff6" formatted="false">"Демонстраційна оселя"</string>
+    <string name="ui_b4371216b06b" formatted="false">"З’єднання з House Control…"</string>
+    <string name="ui_ea62efd5084e" formatted="false">"Відкрити 3D-модель оселі"</string>
+    <string name="ui_02e61a75df0f" formatted="false">"Відкрити House Control"</string>
+    <string name="ui_a418323104fc" formatted="false">"Відкрийте House Control, щоб додати оселю."</string>
+    <string name="ui_3b25107b9020" formatted="false">"Відкрити House Control для підключення"</string>
+    <string name="ui_af962235cfc4" formatted="false">"Оновіть House Control для віджетів оселі."</string>
+    <string name="ui_967a5dc974b4" formatted="false">"Підключіть Smart Life у House Control"</string>
+    <string name="ui_91ff52615c3e" formatted="false">"Оновлення зі Smart Life…"</string>
+    <string name="ui_0d8c688744e3" formatted="false">"Усе світло вимкнено"</string>
+    <string name="ui_607f2de6ce59" formatted="false">" із "</string>
+    <string name="ui_433f6dd65150" formatted="false">" світильників увімкнено"</string>
+    <string name="ui_c4ddeec443d5" formatted="false">"Деякі пристрої не відповіли"</string>
+    <string name="ui_60d84f8fc405" formatted="false">" · повторне підключення"</string>
+    <string name="ui_19bb79bc07d4" formatted="false">" · демо"</string>
+    <string name="ui_8d870702012a" formatted="false">"Яскраво"</string>
+    <string name="ui_b458ef4bc1b4" formatted="false">"Затишок"</string>
+    <string name="ui_0e65bd96a647" formatted="false">"Кіно"</string>
+    <string name="ui_1097b553dcf8" formatted="false">"Ніч"</string>
+    <string name="ui_4fae89296662" formatted="false">"Нікого вдома"</string>
+    <string name="ui_0bd59b84df09" formatted="false">"Вмикаємо: "</string>
+    <string name="ui_84bb7053c82b" formatted="false">"Не вдалося ввімкнути сценарій. Відкрийте House Control."</string>
+    <string name="ui_5a028f9ffab0" formatted="false">"Установіть House Control, щоб підключити оселю."</string>
+    <string name="ui_06ebe9b179b6" formatted="false">"Сценарії надає House Control TV. Установіть його для керування освітленням."</string>
+    <string name="ui_58a8e6d02401" formatted="false">"Відкрийте головний екран, щоб завантажити сценарії з House Control."</string>
+    <string name="ui_491f9241c838" formatted="false">"Додаток після сценарію"</string>
+    <string name="ui_7712bd5aac13" formatted="false">"Не запускати додаток"</string>
+    <string name="ui_5c0dbfaf382f" formatted="false">"Після: "</string>
+    <string name="ui_6eef6648406c" formatted="false">"Немає"</string>
+    <string name="ui_4b0a96c78e97" formatted="false">"Додаток цього сценарію не встановлено."</string>
+    <string name="ui_0967ba7f7146" formatted="false">" · відкриває "</string>
+    <string name="ui_50d23b13f7fc" formatted="false">"Усе світло на повну яскравість"</string>
+    <string name="ui_0539ea78706b" formatted="false">"Тепле приглушене вечірнє світло"</string>
+    <string name="ui_67b30ef5e72c" formatted="false">"Приглушене світло й тепле підсвічування"</string>
+    <string name="ui_1a6620de2a3e" formatted="false">"Лише приліжкові світильники"</string>
+    <string name="ui_eff2fe9dc71c" formatted="false">"Усе вимкнено, поки вас немає"</string>
+    <string name="ui_a43141c3d146" formatted="false">"Потрібна атмосфера одним натисканням"</string>
+    <string name="ui_dc13ca95e20c" formatted="false">"ДИВІТЬСЯ ПО-СВОЄМУ"</string>
+    <string name="ui_8a0148f8259f" formatted="false">"ЧАС ДЛЯ ГАРНОЇ ІСТОРІЇ"</string>
+    <string name="ui_45becabeaa4d" formatted="false">"МУЗИКА ВАШОГО ВЕЧОРА"</string>
+    <string name="ui_1a2b4e68ff2b" formatted="false">"ІДЕЇ, ВАРТІ УВАГИ"</string>
+    <string name="ui_e8730abeb57d" formatted="false">"ВІКНО У ВАШ СВІТ"</string>
+    <string name="ui_6c2df743460b" formatted="false">"ВАШ ПРОСТІР"</string>
+    <string name="ui_527bbe239155" formatted="false">"Улюблені автори. Нові відкриття. Великий екран."</string>
+    <string name="ui_01f4963a7c7e" formatted="false">"Гарні історії для приємних вечорів."</string>
+    <string name="ui_acae6f6457d2" formatted="false">"Знайдіть свою музику й настрій."</string>
+    <string name="ui_ef390e2be2e0" formatted="false">"Улюблені виконавці під ваш настрій."</string>
+    <string name="ui_443ab183d514" formatted="false">"Новий погляд може змінити все."</string>
+    <string name="ui_c3b64574317f" formatted="false">"Інтернет із вашого дивана."</string>
+    <string name="ui_3b1567f47ddf" formatted="false">"Історії для будь-якого віку в одному місці."</string>
+    <string name="ui_0dc992a9b5ed" formatted="false">"Ваша музика й подкасти на великому екрані."</string>
+    <string name="ui_79bda4bc9e80" formatted="false">"Фільми й серіали для приємного вечора."</string>
+    <string name="ui_6b365623bbfa" formatted="false">"Ваші додатки завжди поруч."</string>
+    <string name="ui_243af26f1153" formatted="false">"Увімкнено: %d"</string>
+    <string name="ui_ac71db84b37a" formatted="false">" — сценарій"</string>
+    <string name="ui_14e5256a4508" formatted="false">"Дніпро"</string>
+    <string name="ui_144f35b7c5d7" formatted="false">"Температура в градусах Цельсія або Фаренгейта. Автоматично — за регіоном пристрою. Місто прогнозу: "</string>
+    <string name="greeting">Вітаю</string>
+    <string name="home_bridge_label">Кнопка «Дім» Luma</string>
+    <string name="safe_home_description">Відкриває Luma замість головного екрана Google TV, зберігаючи служби Cast. Стежить лише за зміною вікон. Не читає вміст екрана й не перехоплює кнопки пульта. Вимкніть цю службу, щоб повернути Google TV.</string>
+</resources>

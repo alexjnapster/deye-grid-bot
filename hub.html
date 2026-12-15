@@ -1,0 +1,1716 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1024, height=600, initial-scale=1">
+<title>Дім · Енергія</title>
+<script>
+// TV (?tv=1): fill any screen size; the Hub keeps its fixed 1024×600 layout
+if (/[?&]tv=1/.test(location.search)) {
+  document.querySelector('meta[name=viewport]').setAttribute('content', 'width=device-width, initial-scale=1');
+  document.documentElement.classList.add('fit');
+}
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,300..800&display=swap" rel="stylesheet">
+<style>
+:root {
+  --ink: #f7f8fa; --ink2: rgba(247,248,250,.72); --ink3: rgba(247,248,250,.46);
+  --glass: rgba(255,255,255,.075); --glass2: rgba(255,255,255,.11); --edge: rgba(255,255,255,.16);
+  --green: #34e08a; --green2: #12b886; --red: #ff4d5e; --amber: #ffb340; --blue: #5aa9ff; --violet: #a78bfa; --cyan: #5ee7f5;
+  --a1: #12407a; --a2: #1a2f6e; --a3: #0b2a3a;          /* aurora tint: grid on, calm blue */
+  --spring: cubic-bezier(.22, 1.2, .36, 1); --ease: cubic-bezier(.2, .8, .2, 1);
+  /* motion system: every animation uses these. Transform/opacity only; paused at night and behind a page. */
+  --m-fast: .3s; --m-med: .6s; --m-slow: 1.2s; --m-ambient: 9s; --m-stagger: .07s;
+  --r: 30px;
+}
+body.off   { --a1: #8a4b0c; --a2: #3b1d6e; --a3: #2a1208; }
+/* An alert no longer recolours the whole screen: the slim band says it, plus a faint crimson edge at the top. */
+body.alert::after { content: ""; position: fixed; inset: 0; z-index: 1; pointer-events: none;   /* a crimson frame around the whole screen (static: no cost) */
+  background: none;
+  box-shadow: inset 0 0 46px 4px rgba(225,30,58,.42), inset 0 0 10px 0 rgba(240,50,72,.30); }
+body.stale { --a1: #3a3f4a; --a2: #24283a; --a3: #14161c; }
+* { box-sizing: border-box; margin: 0; }
+html.fit, html.fit body { width: 100vw; height: 100vh; overflow: hidden; overscroll-behavior: none; }
+html, body { width: 1024px; height: 600px; overflow: hidden; background: #05070a; color: var(--ink);
+  font-family: Inter, "Google Sans", "Google Sans Text", Roboto, system-ui, sans-serif;
+  font-feature-settings: "tnum" 1, "lnum" 1, "cv11" 1, "ss01" 1; font-variant-numeric: tabular-nums lining-nums; -webkit-font-smoothing: antialiased; letter-spacing: -.01em; }
+
+/* ---------- living aurora (transform-only animation, cheap on the Hub GPU) ---------- */
+.aurora { position: fixed; inset: -20%; z-index: 0; pointer-events: none; transition: opacity 2s; }
+.aurora i { position: absolute; width: 70%; height: 80%; border-radius: 50%; opacity: .9;
+  transition: background 3s var(--ease); will-change: transform; }
+.aurora i:nth-child(1) { left: -5%; top: -10%; background: radial-gradient(closest-side, var(--a1), transparent 72%); animation: drift1 48s ease-in-out infinite alternate; }
+.aurora i:nth-child(2) { right: -10%; top: 5%; background: radial-gradient(closest-side, var(--a2), transparent 70%); animation: drift2 62s ease-in-out infinite alternate; }
+.aurora i:nth-child(3) { left: 25%; bottom: -25%; background: radial-gradient(closest-side, var(--a3), transparent 70%); animation: drift3 54s ease-in-out infinite alternate; }
+@keyframes drift1 { to { transform: translate(18%, 12%) scale(1.15) } }
+@keyframes drift2 { to { transform: translate(-16%, 14%) scale(.9) } }
+@keyframes drift3 { to { transform: translate(-12%, -16%) scale(1.2) } }
+.grain { position: fixed; inset: 0; z-index: 1; pointer-events: none; opacity: .06; mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); }
+
+/* ---------- layout ---------- */
+#app { position: relative; z-index: 2; width: 1024px; height: 600px; padding: 16px 18px 18px;
+  display: grid; gap: 12px; grid-template-rows: 70px 262px 1fr;
+  grid-template-columns: repeat(12, 1fr);
+  grid-template-areas:
+    "hd hd hd hd hd hd hd hd hd hd hd hd"
+    "pw pw pw pw pw pw pw sc sc sc sc sc"
+    "wx wx wx wx ch ch ch ch cm cm cm cm";
+  transition: transform 4s var(--ease); }
+body.nocams #app { grid-template-areas:
+    "hd hd hd hd hd hd hd hd hd hd hd hd"
+    "pw pw pw pw pw pw pw sc sc sc sc sc"
+    "wx wx wx wx wx wx ch ch ch ch ch ch"; }
+
+
+/* ================= TV (?tv=1): tab bar + Details page ================= */
+[hidden] { display: none !important; }
+#tv { position: absolute; width: 1024px; height: 648px; z-index: 2; }
+#tv #pages { position: absolute; left: 0; top: 48px; width: 1024px; height: 600px; }
+#tv #pages > .page { position: absolute; inset: 0; transition: opacity .9s var(--ease), transform .9s var(--spring), filter .9s var(--ease); }
+#tv #pages > .page.off { opacity: 0; transform: scale(.985) translateY(8px); filter: blur(6px); pointer-events: none; }
+body.lite #tv #pages > .page.off { filter: none; }
+#tv #app { transition: opacity .9s var(--ease), transform .9s var(--spring); }
+.tvbar { position: absolute; left: 18px; right: 18px; top: 8px; height: 38px; display: flex; align-items: center; gap: 10px; z-index: 3; }
+.tabs { display: flex; gap: 4px; padding: 4px; border-radius: 999px; position: relative;
+  background: linear-gradient(160deg, rgba(255,255,255,.12), rgba(255,255,255,.04)); box-shadow: inset 0 1px 0 rgba(255,255,255,.22), inset 0 0 0 1px rgba(255,255,255,.08);
+  -webkit-backdrop-filter: blur(20px) saturate(160%); backdrop-filter: blur(20px) saturate(160%); }
+.tab { position: relative; padding: 6px 18px; border-radius: 999px; font-size: 13.5px; font-weight: 650; letter-spacing: .01em; color: var(--ink3);
+  overflow: hidden; transition: color .6s var(--ease), background .6s var(--ease); }
+.tab.on { color: var(--ink); background: rgba(255,255,255,.12); box-shadow: inset 0 1px 0 rgba(255,255,255,.25); }
+.tab .prog { position: absolute; left: 14px; right: 14px; bottom: 3px; height: 2px; border-radius: 2px; background: rgba(255,255,255,.12); overflow: hidden; opacity: 0; }
+.tab.on .prog { opacity: 1; }
+.tab .prog i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--cyan), var(--green)); }
+.tvbar .hold { font-size: 12px; font-weight: 600; color: var(--ink3); display: flex; align-items: center; gap: 6px; }
+.tvbar .hold::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 8px var(--amber); }
+.tvbar .sp { flex: 1; }
+.tvbar .mini { font-size: 13px; font-weight: 600; color: var(--ink2); font-variant-numeric: tabular-nums; }
+body.night .tvbar, body.night #details, body.night #church { display: none; }
+
+#details { display: grid; gap: 12px; padding: 4px 18px 18px; grid-template-columns: repeat(12, 1fr); grid-template-rows: 300px 1fr;
+  grid-template-areas: "dc dc dc dc dc dc dc dc ds ds ds ds" "dw dw dw do do do de de de dg dg dg"; }
+#details .glass { padding: 16px 18px; }
+.dc { grid-area: dc; } .ds { grid-area: ds; } .dw { grid-area: dw; } .do { grid-area: do; } .de { grid-area: de; } .dg { grid-area: dg; }
+.chart { position: relative; height: 222px; margin-top: 10px; }
+.chart svg { position: absolute; inset: 0 0 18px 34px; width: calc(100% - 34px); height: calc(100% - 18px); overflow: visible; }
+.chart .ax { position: absolute; left: 0; font-size: 10.5px; font-weight: 600; color: var(--ink3); transform: translateY(-50%); }
+.chart .tx { position: absolute; bottom: 0; font-size: 10.5px; font-weight: 600; color: var(--ink3); transform: translateX(-50%); }
+.legend { display: flex; gap: 14px; font-size: 12px; font-weight: 600; color: var(--ink2); }
+.legend i { display: inline-block; width: 10px; height: 3px; border-radius: 2px; margin-right: 6px; vertical-align: 3px; }
+.big { font-size: 40px; font-weight: 760; letter-spacing: -.04em; line-height: 1; font-variant-numeric: tabular-nums; }
+.big small { font-size: 16px; font-weight: 600; color: var(--ink2); letter-spacing: 0; margin-left: 3px; }
+.kv { display: grid; grid-template-columns: 1fr auto; row-gap: 9px; margin-top: 12px; font-size: 14px; color: var(--ink2); font-weight: 500; }
+.kv b { color: var(--ink); font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }
+.olist { list-style: none; padding: 0; margin-top: 10px; display: grid; gap: 7px; font-size: 13.5px; }
+.olist li { display: flex; justify-content: space-between; gap: 8px; color: var(--ink2); }
+.olist li b { color: var(--ink); font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.olist li span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.olist li.now b { color: var(--amber); }
+.olist li.now span::after { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-left: 8px; vertical-align: 1px;
+  background: var(--amber); box-shadow: 0 0 8px var(--amber); animation: blink 2s steps(1) infinite; }
+#church { display: grid; gap: 12px; padding: 4px 18px 18px; grid-template-columns: 7fr 5fr; }
+#church .ev { padding: 14px 16px; border-radius: 20px; background: rgba(255,255,255,.06); box-shadow: inset 0 0 0 1px rgba(255,255,255,.08); margin-top: 10px; }
+#church .ev .w { font-size: 12.5px; font-weight: 700; letter-spacing: .08em; color: var(--cyan); text-transform: uppercase; }
+#church .ev .t { font-size: 22px; font-weight: 720; letter-spacing: -.02em; margin-top: 4px; }
+#church .ev .c { font-size: 14px; color: var(--ink2); margin-top: 4px; }
+#church .ev.first { background: linear-gradient(135deg, rgba(90,169,255,.18), rgba(167,139,250,.14)); }
+#church .soon { display: grid; place-items: center; text-align: center; color: var(--ink3); font-size: 15px; line-height: 1.5; }
+.lvl { display: flex; gap: 5px; margin: 14px 0 4px; }
+.lvl i { flex: 1; height: 10px; border-radius: 5px; background: rgba(255,255,255,.09); }
+.lvl i.on { background: linear-gradient(90deg, var(--cyan), var(--green)); box-shadow: 0 0 10px rgba(52,224,138,.4); }
+.dsch .day { margin-top: 14px; } .dsch .bar { height: 26px; border-radius: 13px; }
+.stn { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+
+/* ---------- liquid glass ---------- */
+.glass { position: relative; border-radius: var(--r); padding: 16px 18px; overflow: hidden; isolation: isolate;
+  background: linear-gradient(160deg, rgba(255,255,255,.12), rgba(255,255,255,.035) 46%, rgba(255,255,255,.06));
+  -webkit-backdrop-filter: blur(14px) saturate(160%); backdrop-filter: blur(14px) saturate(160%);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.28), inset 0 -1px 0 rgba(255,255,255,.05),
+              inset 0 0 0 1px rgba(255,255,255,.07), 0 24px 48px -24px rgba(0,0,0,.6);
+  animation: rise .9s var(--spring) both; }
+.glass::before { /* specular rim, brighter top-left like light on a lens */
+  content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1px; pointer-events: none;
+  background: linear-gradient(140deg, rgba(255,255,255,.30), rgba(255,255,255,0) 30%, rgba(255,255,255,0) 70%, rgba(255,255,255,.10));
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; }
+.glass::after { /* soft caustic */
+  content: ""; position: absolute; width: 60%; height: 70%; left: -10%; top: -40%; z-index: -1; pointer-events: none;
+  background: radial-gradient(closest-side, rgba(255,255,255,.10), transparent); }
+body.lite .glass { -webkit-backdrop-filter: none; backdrop-filter: none; background: rgba(28,32,40,.72); }
+/* Pre-rendered glass (default): no live blur. The aurora behind is already soft, so a tinted, layered pane
+   (top sheen, edge light, a faint inner glow) reads as the same liquid glass but costs nothing per frame. */
+body.pre .glass { -webkit-backdrop-filter: none; backdrop-filter: none;
+  background:
+    radial-gradient(120% 80% at 0% 0%, rgba(255,255,255,.10), rgba(255,255,255,0) 55%),
+    radial-gradient(90% 70% at 100% 110%, rgba(140,180,255,.07), rgba(140,180,255,0) 60%),
+    linear-gradient(160deg, rgba(255,255,255,.10), rgba(255,255,255,.03) 46%, rgba(255,255,255,.05)),
+    rgba(16,20,30,.46);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.30), inset 0 -1px 0 rgba(255,255,255,.06),
+              inset 0 0 0 1px rgba(255,255,255,.08), inset 0 0 40px rgba(255,255,255,.025), 0 18px 36px -22px rgba(0,0,0,.55); }
+body.pre .band { -webkit-backdrop-filter: none; backdrop-filter: none; }
+body.pre .grain { mix-blend-mode: normal; opacity: .035; }
+/* calm: if the Hub can't hold 30 fps with a drifting aurora, the aurora stands still (same colours, no motion) */
+body.still .fx i, body.still .orb::after, body.still .clock .t .colon { animation-play-state: paused; }
+body.calm .aurora i { animation-play-state: paused; will-change: auto; }
+body.pre .cm .cap .chip { -webkit-backdrop-filter: none; backdrop-filter: none; background: rgba(10,12,16,.62); }
+body.lite .aurora i { animation: none; }
+@keyframes rise { from { opacity: 0; transform: translateY(14px) scale(.985) } to { opacity: 1; transform: none } }
+.pw { grid-area: pw; animation-delay: .05s } .sc { grid-area: sc; animation-delay: .1s }
+.wx { grid-area: wx; animation-delay: .15s } .ch { grid-area: ch; animation-delay: .2s } .cm { grid-area: cm; animation-delay: .25s; padding: 0 }
+
+.eyebrow { font-size: 14px; font-weight: 650; letter-spacing: .08em; text-transform: uppercase; color: var(--ink3); display: flex; gap: 8px; align-items: center; }
+.eyebrow b { color: var(--ink2); font-weight: 650; }
+.muted { color: var(--ink2); } .faint { color: var(--ink3); }
+
+/* ---------- header ---------- */
+.hd { grid-area: hd; display: flex; align-items: center; justify-content: space-between; padding: 0 6px; }
+.clock { display: flex; align-items: center; gap: 16px; }
+.clock .t { font-size: 66px; font-weight: 750; letter-spacing: -.055em; line-height: 1; }
+.clock .t .colon { opacity: .55; animation: breath 2.4s steps(6, jump-none) infinite; margin: 0 -2px; display: inline-block; }
+@keyframes blink { 50% { opacity: .2 } }
+.clock .d { font-size: 17px; font-weight: 550; color: var(--ink2); line-height: 1.2; }
+.clock .d small { display: block; font-size: 13px; color: var(--ink3); font-weight: 500; }
+.capsule { display: flex; align-items: center; gap: 10px; height: 46px; padding: 0 18px 0 14px; border-radius: 999px;
+  font-size: 15px; font-weight: 600; transition: all .8s var(--spring); }
+.capsule.calm { background: none; color: rgba(255,255,255,.6); box-shadow: none; font-weight: 550; }
+.capsule.calm .ic path { stroke: rgba(126,240,181,.75); }
+.capsule.alarm { background: linear-gradient(135deg, #ff3b55, #c3123a); color: #fff; padding-right: 22px;
+  box-shadow: 0 0 0 1px rgba(255,255,255,.25) inset, 0 12px 40px -8px rgba(255,59,85,.75); }
+.capsule.alarm small { font-weight: 500; opacity: .85; }
+.capsule.alarm > span { max-width: 440px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@keyframes throb { 50% { box-shadow: 0 0 0 1px rgba(255,255,255,.35) inset, 0 12px 60px 0 rgba(255,59,85,.95); } }
+.capsule .ic { width: 22px; height: 22px; }
+.offline { position: fixed; left: 50%; bottom: 10px; z-index: 5; transform: translate(-50%, 20px); opacity: 0; pointer-events: none;
+  padding: 6px 14px; border-radius: 999px; font-size: 12.5px; font-weight: 600; color: var(--ink2); letter-spacing: .01em;
+  background: rgba(20,22,28,.72); box-shadow: inset 0 0 0 1px rgba(255,255,255,.12); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
+  transition: opacity .8s var(--ease), transform .8s var(--spring); }
+.offline::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--amber); margin-right: 8px; vertical-align: 1px; }
+body.offline-on .offline { opacity: 1; transform: translate(-50%, 0); }
+.nowx { display: flex; align-items: center; gap: 10px; }
+.nowx .temp { font-size: 46px; font-weight: 700; letter-spacing: -.05em; line-height: 1; }
+.nowx .meta { font-size: 13px; color: var(--ink2); line-height: 1.3; text-align: right; }
+
+/* ---------- power ---------- */
+.pw .top { display: flex; justify-content: space-between; align-items: flex-start; }
+.state { display: flex; align-items: center; gap: 12px; }
+.orb { width: 16px; height: 16px; border-radius: 50%; background: var(--green); flex: none; position: relative;
+  box-shadow: 0 0 18px 2px color-mix(in srgb, var(--green) 70%, transparent); transition: background .8s, box-shadow .8s; }
+.orb::after { content: ""; position: absolute; inset: -7px; border-radius: 50%; border: 2px solid currentColor; color: var(--green); opacity: 0; animation: none; --was: ping 2.6s var(--ease) infinite; }
+@keyframes ping { 0% { transform: scale(.5); opacity: .7 } 100% { transform: scale(1.6); opacity: 0 } }
+body.off .orb { background: var(--amber); box-shadow: 0 0 18px 2px rgba(255,179,64,.6); } body.off .orb::after { color: var(--amber); }
+body.stale .orb { background: #8a8f99; box-shadow: none; } body.stale .orb::after { display: none; }
+.state h1 { font-size: 30px; font-weight: 760; letter-spacing: -.035em; line-height: 1.05; }
+.state p { white-space: nowrap; font-size: 14px; color: var(--ink2); margin-top: 3px; font-weight: 500; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border-radius: 999px; font-size: 13px; font-weight: 600;
+  background: var(--glass2); box-shadow: inset 0 0 0 1px rgba(255,255,255,.1); color: var(--ink2); white-space: nowrap; }
+.chip.warn { background: rgba(255,77,94,.18); color: #ffb3bb; }
+.wx .cur .desc small .tmr { display: block; margin-top: 4px; letter-spacing: .01em; } .wx .cur .desc small .tmr b { font-weight: 650; color: var(--ink1, #fff); }
+.quiet .chip { font-size: 14px; padding: 4px 9px; background: rgba(255,255,255,.05); box-shadow: inset 0 0 0 1px rgba(255,255,255,.06); color: var(--ink3); font-weight: 600; }
+.quiet .chip.warn { color: #ffb3bb; background: rgba(255,77,94,.14); }
+.pw .body { display: grid; grid-template-columns: 1fr 164px; gap: 6px; align-items: center; height: 176px; margin-top: 2px; }
+.pw { display: flex; flex-direction: column; } .pw > .body { flex: 1 1 auto; height: auto; min-height: 176px; }
+.flow { width: 100%; height: 172px; overflow: visible; }
+.flow .wire { fill: none; stroke: rgba(255,255,255,.12); stroke-width: 3; stroke-linecap: round; }
+.flow .spark { fill: none; stroke-width: 3.2; stroke-linecap: round; stroke-dasharray: 1 13; opacity: 0; transition: opacity .8s; }
+.flow .spark.on { opacity: .75; }
+@keyframes run { to { stroke-dashoffset: -28 } }
+.flow .node { fill: rgba(255,255,255,.09); stroke: rgba(255,255,255,.22); stroke-width: 1; }
+.flow .v { font-size: 20px; font-weight: 720; fill: var(--ink); letter-spacing: -.02em; }
+.flow .l { font-size: 13px; font-weight: 600; fill: var(--ink3); letter-spacing: .06em; text-transform: uppercase; }
+.soc { position: relative; width: 170px; height: 170px; }
+.soc svg { width: 170px; height: 170px; transform: rotate(-90deg); overflow: visible; }
+.soc .trk { fill: none; stroke: rgba(255,255,255,.09); stroke-width: 13; }
+.soc .arc { fill: none; stroke-width: 13; stroke-linecap: round; stroke: url(#socg); filter: drop-shadow(0 0 8px rgba(52,224,138,.45));
+  transition: stroke-dasharray 1.4s var(--spring); }
+.soc .in { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+.soc .pct { font-size: 52px; font-weight: 780; letter-spacing: -.05em; line-height: 1; }
+.soc .pct sup { font-size: 20px; font-weight: 650; vertical-align: 18px; margin-left: 1px; color: var(--ink2); }
+.soc .left small.fast { display: block; font-size: 11px; font-weight: 550; color: var(--ink3); margin-top: 2px; }
+.soc .left { font-size: 14px; color: var(--ink2); font-weight: 600; margin-top: 4px; text-align: center; line-height: 1.25; }
+.soc .left b { font-size: 17px; }
+.stations { display: flex; gap: 6px; position: absolute; right: 18px; bottom: 12px; }
+
+/* ---------- schedule ---------- */
+.sc .next { font-size: 21px; font-weight: 720; letter-spacing: -.025em; margin: 8px 0 12px; line-height: 1.15; }
+.day { margin-top: 8px; } .day .lbl { display: flex; justify-content: space-between; font-size: 12.5px; color: var(--ink3); font-weight: 600; margin-bottom: 5px; }
+.bar { position: relative; height: 20px; border-radius: 10px; overflow: hidden;
+  background: rgba(255,255,255,.10); box-shadow: inset 0 1px 0 rgba(255,255,255,.08); }
+.bar.unknown { background: rgba(255,255,255,.08); }
+.bar i { position: absolute; top: 0; bottom: 0; background: rgba(8,10,14,.78); box-shadow: inset 0 0 0 1px rgba(255,255,255,.06); border-radius: 6px; }
+.bar .now { position: absolute; top: 0; bottom: 0; width: 2px; border-radius: 1px; background: rgba(255,255,255,.95); }
+.ticks { display: flex; justify-content: space-between; font-size: 12px; color: var(--ink3); margin-top: 3px; font-weight: 500; }
+.spark24 { width: 100%; height: 40px; margin-top: 8px; display: block; overflow: visible; }
+.sparkL { display: flex; justify-content: space-between; font-size: 10.5px; font-weight: 650; letter-spacing: .07em; color: var(--ink3); margin-top: 14px; }
+.emerg { margin-top: 10px; padding: 8px 12px; border-radius: 14px; background: rgba(255,77,94,.16); color: #ffc2c8; font-size: 13px; font-weight: 600; display: none; }
+
+/* ---------- weather ---------- */
+.wx .cur { display: flex; align-items: center; gap: 12px; margin-top: 6px; }
+.wx .cur .big { font-size: 44px; font-weight: 740; letter-spacing: -.05em; line-height: 1; }
+.wx .cur .desc { font-size: 18px; font-weight: 650; line-height: 1.3; } .wx .cur .desc small { display: block; color: var(--ink2); font-weight: 550; font-size: 14px; }
+.wx, .ch { display: flex; flex-direction: column; }
+.hours { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; flex: 1; }
+.hours div { display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 13.5px; color: var(--ink3); font-weight: 600; min-width: 48px; }
+.hours div b { color: var(--ink); font-size: 22px; font-weight: 720; letter-spacing: -.02em; }
+.hours div em { font-style: normal; color: #7fc0ff; font-size: 14px; font-weight: 650; height: 14px; display: inline-flex; align-items: center; gap: 3px; }
+.days3 { display: none; gap: 8px; margin-top: 10px; }
+body.nocams .days3 { display: flex; } body.nocams .wx .hours { width: 58%; }
+body.nocams .wx { display: grid; grid-template-columns: 1fr; }
+
+/* ---------- church ---------- */
+.ch .ev0 { margin-top: 8px; padding: 11px 13px; border-radius: 14px; background: linear-gradient(135deg, rgba(167,139,250,.22), rgba(90,169,255,.12));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.2), inset 0 0 0 1px rgba(255,255,255,.07); }
+.ch .ev0 .when { font-size: 12.5px; color: #d8ccff; font-weight: 650; letter-spacing: .02em; }
+.ch .ev0 .ttl { font-size: 20px; font-weight: 720; letter-spacing: -.02em; line-height: 1.2; margin-top: 2px;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.ch .ev0 .cd { font-size: 12.5px; color: var(--ink2); margin-top: 3px; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* live and countdown states: a static soft dot (no blinking), warm amber for the last 15 minutes, a hairline progress bar */
+.tn { font-variant-numeric: tabular-nums; }
+.ldot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #ff6b6b; box-shadow: 0 0 0 3px rgba(255,107,107,.18), 0 0 10px rgba(255,107,107,.55); margin-right: 7px; vertical-align: 1px; }
+.ch .ev0.is-live { background: linear-gradient(135deg, rgba(255,107,107,.20), rgba(167,139,250,.14)); }
+.ch .ev0 .when.live, #church .ev .w.live { color: #ffb4b4; }
+.ch .ev0.is-soon, #church .ev.is-soon { background: linear-gradient(135deg, rgba(255,179,64,.24), rgba(255,122,89,.12)); }
+.ch .ev0 .when.soon, #church .ev .w.soon { color: #ffd08a; }
+.ch .ev0 .when.soon b, #church .ev .w.soon b { font-size: 1.5em; font-weight: 760; color: #fff; letter-spacing: -.01em; margin-left: 4px; vertical-align: -1px; }
+.chbar { height: 3px; border-radius: 2px; background: rgba(255,255,255,.12); margin-top: 8px; overflow: hidden; }
+.chbar i { display: block; height: 100%; background: linear-gradient(90deg, #ff8a8a, #ffd1d1); transform-origin: left; transition: transform 1.2s var(--ease); }
+#church .ev.is-live { background: linear-gradient(135deg, rgba(255,107,107,.20), rgba(167,139,250,.14)); }
+.ch ul { list-style: none; padding: 0; margin-top: auto; padding-top: 8px; display: flex; flex-direction: column; gap: 2px; }
+.ch li { display: flex; gap: 10px; align-items: baseline; font-size: 15px; padding: 4px 0; font-weight: 600; white-space: nowrap; overflow: hidden; border-top: 1px solid rgba(255,255,255,.06); }
+.ch li:first-child { border-top: 0; }
+.ch li span { color: var(--ink3); width: 92px; flex: none; font-size: 12.5px; }
+.ch li b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+
+/* ---------- cameras ---------- */
+.cm .frame { position: absolute; left: 0; right: 0; bottom: 0; top: -13%; background-size: cover; background-position: center top; opacity: 0; transition: opacity 1.2s var(--ease); }
+.cm .frame.show { opacity: 1; }   /* fresh frames every 1.5–3 s crossfade in: the live picture is the motion */
+
+body.dusk .cm::after { background: linear-gradient(180deg, rgba(6,8,14,.34), rgba(6,8,14,.46) 70%, rgba(6,8,14,.62)); }
+@keyframes kb { from { transform: scale(1); } to { transform: scale(1.06) translate(-1%, .5%); } }
+body.night .cm .frame, body.viewing .cm .frame, body.lite .cm .frame { animation: none; }
+.cm::after { content: ""; position: absolute; left: 0; top: 0; right: 0; bottom: 0; width: auto; height: auto; z-index: 1; pointer-events: none; border-radius: inherit;
+  background: linear-gradient(180deg, rgba(6,8,14,.16), rgba(6,8,14,.30) 70%, rgba(6,8,14,.5)); }
+.cm .cap { position: absolute; left: 10px; bottom: 10px; z-index: 2; }
+.cm .cap .chip { background: rgba(10,12,16,.45); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); color: #fff; }
+.cm .live { position: absolute; right: 12px; top: 12px; z-index: 2; width: 8px; height: 8px; border-radius: 50%; background: var(--green); box-shadow: 0 0 10px var(--green); }
+.cm .empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--ink3); font-size: 13px; text-align: center; padding: 20px; }
+.cm .dots { position: absolute; right: 12px; bottom: 14px; z-index: 2; display: flex; gap: 5px; }
+.cm .dots i { width: 6px; height: 6px; border-radius: 50%; background: rgba(255,255,255,.35); transition: all .5s; }
+.cm .dots i.on { background: #fff; width: 16px; border-radius: 3px; }
+
+/* ---------- ambient night mode ---------- */
+body.night { --ink: #ffd9b0; --ink2: rgba(255,217,176,.62); --ink3: rgba(255,217,176,.38); --a1: #2a1306; --a2: #170b1f; --a3: #0b0604; }
+body.night .aurora { opacity: .55; }
+/* #app#app: wins over the alert / appliance / morning band layouts, so the night clock stays centred during an alert */
+body.night #app#app { grid-template-rows: 1fr; grid-template-columns: 1fr; grid-template-areas: "nt"; }
+body.night #app > * { display: none; }
+body.night #night { display: flex; }
+#night { grid-area: nt; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 10px; filter: brightness(.82); }
+#night .t { font-size: 190px; font-weight: 300; letter-spacing: -.06em; line-height: .9; }
+#night .row { display: flex; gap: 22px; white-space: nowrap; font-size: 22px; font-weight: 550; color: var(--ink2); align-items: center; }
+#night .row b { color: var(--ink); font-weight: 700; }
+#night .alarm { color: #ff8a8a; font-weight: 700; }
+
+.fade { transition: opacity .5s; } .fade.out { opacity: 0; }
+
+/* ---------- air-raid alert band (own row under the header; never truncated) ---------- */
+.band { grid-area: al; display: none; position: relative; overflow: hidden; border-radius: 24px; padding: 11px 18px 11px 12px;
+  background: linear-gradient(120deg, rgba(58,11,18,.86), rgba(122,16,32,.86));
+  -webkit-backdrop-filter: blur(18px) saturate(140%); backdrop-filter: blur(18px) saturate(140%);
+  box-shadow: inset 0 1px 0 rgba(255,120,130,.55), inset 0 0 0 1px rgba(255,90,105,.22), inset 0 -10px 24px -14px rgba(0,0,0,.45), 0 18px 50px -18px rgba(255,40,70,.55);
+  color: #fff; align-items: center; gap: 16px; transition: padding .25s var(--ease); }
+.band::after { content: ""; position: absolute; inset: 0 0 55% 0; border-radius: inherit; pointer-events: none;
+  background: linear-gradient(180deg, rgba(255,255,255,.09), rgba(255,255,255,0)); }
+.band > * { position: relative; z-index: 1; }
+.band::before { content: ""; position: absolute; left: 6%; right: 6%; top: 0; height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(255,140,150,.95), transparent); }
+body.alert .band { display: flex; animation: bandIn .9s var(--spring) both; }
+/* the alert as one slim crimson glass strip: «Повітряна тривога · 48 хв», the threats, the nearest drone, all on one line */
+.band.slim { padding: 6px 8px 6px 8px; gap: 12px; border-radius: 20px;
+  background: linear-gradient(90deg, rgba(212,33,61,.96), rgba(176,24,50,.92) 55%, rgba(150,20,44,.90));
+  box-shadow: inset 0 1px 0 rgba(255,130,140,.42), inset 0 0 0 1px rgba(255,90,105,.30), inset 3px 0 0 rgba(255,80,96,.85); }
+.band.slim { height: 54px; max-height: 54px; min-height: 54px; align-self: center; align-items: center; white-space: nowrap; flex-wrap: nowrap !important; overflow: hidden; contain: layout paint; }
+.band.slim .ttl { flex: none; } .band.slim .siren { flex: none; }
+.band.slim .chips { flex: 1 1 0; min-width: 0; height: 40px; flex-wrap: nowrap !important; overflow: hidden; }
+.band.slim .chips { margin-left: auto; justify-content: flex-end; flex-wrap: nowrap; align-items: center; align-content: center; overflow: hidden; }
+.band.slim .ttl { align-items: center; } .band.slim .ttl span { line-height: 1; }
+.band.slim .tchip { flex: none; line-height: 1; }
+.band.slim.tight .tchip { font-size: 12px; padding: 0 9px 0 7px; gap: 4px; } .band.slim.tight .tchip svg { width: 13px; height: 13px; }
+.band.slim .tchip { background: rgba(0,0,0,.20); box-shadow: none; color: #fff; }
+.band.slim .siren { width: 36px; height: 36px; background: rgba(255,255,255,.18); box-shadow: 0 0 0 1.5px rgba(255,110,120,.55); }
+.band.slim .siren svg { width: 21px; height: 21px; }
+.band.slim .ttl { flex-direction: row; align-items: baseline; gap: 8px; white-space: nowrap; }
+.band.slim .ttl b { font-size: 27px; font-weight: 720; color: #fff; letter-spacing: -.01em; } .band.slim .ttl span { font-size: 24px; font-weight: 700; margin-top: 0; color: #fff; }
+.band.slim .tchip { height: 36px; font-size: 18px; font-weight: 650; padding: 0 13px 0 10px; }
+.band.slim .tchip.near { background: rgba(255,255,255,.16); color: #fff; font-weight: 700; box-shadow: none; }
+.band.slim .tchip.near small { font-size: 10.5px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: rgba(255,214,219,.7); }
+@keyframes breathe { 50% { box-shadow: inset 0 1px 0 rgba(255,140,150,.65), inset 0 0 0 1px rgba(255,90,105,.28), inset 0 -10px 24px -14px rgba(0,0,0,.45), 0 20px 60px -16px rgba(255,40,70,.68); } }
+body.lite .band, body.night .band { animation: bandIn .9s var(--spring) both; }
+body.lite .band { -webkit-backdrop-filter: none; backdrop-filter: none; }
+@keyframes bandIn { from { opacity: 0; transform: translateY(-10px); } to { opacity: 1; transform: none; } }
+.band .siren { flex: none; width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center;
+  background: radial-gradient(circle, rgba(255,80,95,.32), rgba(255,80,95,.08) 70%); box-shadow: 0 0 0 1.5px rgba(255,110,120,.6), 0 0 22px rgba(255,60,80,.45); }
+.band .siren svg { width: 22px; height: 22px; }
+.band .ttl { flex: none; display: flex; flex-direction: column; line-height: 1.1; }
+.band .ttl b { font-size: 19px; font-weight: 640; letter-spacing: -.02em; }
+.band .ttl span { font-size: 15px; font-weight: 600; color: rgba(255,220,224,.78); font-variant-numeric: tabular-nums; margin-top: 2px; }
+.band .chips { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px 7px; align-content: center; }
+.tchip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px 0 8px; border-radius: 999px; white-space: nowrap;
+  font-size: 14px; font-weight: 640; background: rgba(255,255,255,.1); box-shadow: inset 0 0 0 1px rgba(255,170,178,.28); }
+.tchip svg { width: 16px; height: 16px; flex: none; }
+.tchip.unk { color: rgba(255,226,229,.8); font-weight: 560; }
+.band .side { flex: none; max-width: 270px; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; text-align: right; }
+.band .near { font-size: 14px; font-weight: 600; color: #ffe3e6; line-height: 1.2; }
+.band .near small { display: block; font-size: 11.5px; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; color: rgba(255,200,206,.6); }
+.band .src { font-size: 10px; font-weight: 500; color: rgba(255,214,219,.45); line-height: 1.2; white-space: nowrap; }
+body.alert #app { grid-template-rows: 58px auto minmax(0, 1fr) minmax(0, .82fr);  /* band row: one slim line */
+  grid-template-areas:
+    "hd hd hd hd hd hd hd hd hd hd hd hd"
+    "al al al al al al al al al al al al"
+    "pw pw pw pw pw pw pw sc sc sc sc sc"
+    "wx wx wx wx ch ch ch ch cm cm cm cm"; }
+body.alert.nocams #app { grid-template-areas:
+    "hd hd hd hd hd hd hd hd hd hd hd hd"
+    "al al al al al al al al al al al al"
+    "pw pw pw pw pw pw pw sc sc sc sc sc"
+    "wx wx wx wx wx wx ch ch ch ch ch ch"; }
+body.alert #air { display: none; }
+/* The cards keep their full design, scaled to the room the band leaves (no clipping, no relayout inside). */
+body.alert #app > section.glass > *:not(.fx) { zoom: .9; }
+#night .threats { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px 8px; max-width: 820px; }
+#night .threats:empty { display: none; }
+#night .threats .tchip { opacity: .72; color: #ffd6da; background: rgba(120,16,32,.35); }
+#night .ncred { flex-basis: 100%; text-align: center; font-size: 11px; color: var(--ink3); margin-top: 2px; }
+
+/* ---------- good time for heavy appliances: the same band, calm emerald glass, no pulse ---------- */
+body.gotime .band, body.morning .band { display: flex; animation: bandIn .9s var(--spring) both; }
+.band.go { background: linear-gradient(120deg, rgba(6,48,36,.84), rgba(12,92,66,.82));
+  box-shadow: inset 0 1px 0 rgba(140,255,200,.45), inset 0 0 0 1px rgba(90,240,170,.2), inset 0 -10px 24px -14px rgba(0,0,0,.4), 0 18px 46px -20px rgba(40,220,140,.45); }
+.band.go::before { background: linear-gradient(90deg, transparent, rgba(150,255,205,.85), transparent); }
+.band.go .siren { background: radial-gradient(circle, rgba(80,240,160,.28), rgba(80,240,160,.06) 70%); box-shadow: 0 0 0 1.5px rgba(120,250,185,.5), 0 0 20px rgba(60,230,150,.35); }
+.band.go .ttl span { color: rgba(205,255,228,.78); font-variant-numeric: normal; }
+.band .gochips { justify-content: flex-end; }
+.band.go .tchip { background: rgba(255,255,255,.09); box-shadow: inset 0 0 0 1px rgba(140,250,195,.26); color: #dcffec; padding: 0 12px; }
+body.gotime #app, body.morning #app { grid-template-rows: 58px auto minmax(0, 1fr) minmax(0, .82fr);
+  grid-template-areas:
+    "hd hd hd hd hd hd hd hd hd hd hd hd"
+    "al al al al al al al al al al al al"
+    "pw pw pw pw pw pw pw sc sc sc sc sc"
+    "wx wx wx wx ch ch ch ch cm cm cm cm"; }
+body.gotime.nocams #app, body.morning.nocams #app { grid-template-areas:
+    "hd hd hd hd hd hd hd hd hd hd hd hd"
+    "al al al al al al al al al al al al"
+    "pw pw pw pw pw pw pw sc sc sc sc sc"
+    "wx wx wx wx wx wx ch ch ch ch ch ch"; }
+body.gotime #app > section.glass > *:not(.fx), body.morning #app > section.glass > *:not(.fx) { zoom: .83; }
+
+/* arrive gently: black until the first data is drawn, then a slow fade (no empty skeleton ever shows) */
+#app, #tv { opacity: 0; transition: opacity 1.4s var(--ease); } body.ready #app, body.ready #tv { opacity: 1; }
+.clock .d small.played { color: var(--ink2); max-width: 300px; white-space: normal; line-height: 1.25; }
+/* ---------- 2027 polish: motion that explains, never decorates ---------- */
+/* value changes crossfade in place (no layout move); SVG text only fades */
+@keyframes swapIn { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+@keyframes swapSvg { from { opacity: 0; } to { opacity: 1; } }
+.sw { animation: swapIn .3s var(--ease) both; } text.sw { animation: swapSvg .3s var(--ease) both; }
+/* power flow: a glowing particle rides each live wire, its speed set by the power on that wire */
+.flow .comet { opacity: 0; transition: opacity .8s var(--ease); }
+.flow .comet.on { opacity: .95; }
+
+body.lite .flow .comet, body.night .flow .comet { display: none; }
+body.lite .flow .spark.on { animation-duration: 4s !important; filter: none; }
+/* battery ring: a fine 10% scale inside, a soft glow on the leading edge */
+.soc .tix { fill: none; stroke: rgba(255,255,255,.16); stroke-width: 5; }
+.soc .arc { filter: drop-shadow(0 0 6px rgba(52,224,138,.35)); }
+body.off .soc .arc { filter: drop-shadow(0 0 8px rgba(255,179,64,.3)); }
+/* schedule bars: hairline 6-hour grid, softer cut-outs */
+.bar::after { content: ""; position: absolute; inset: 0; pointer-events: none; border-radius: inherit;
+  background: repeating-linear-gradient(90deg, transparent 0 calc(25% - 1px), rgba(255,255,255,.16) calc(25% - 1px) 25%); }
+.bar i { box-shadow: none; background: rgba(245,165,36,.62); border-radius: 0; }
+.bar .now { z-index: 1; left: 0 !important; transition: transform var(--m-slow) var(--ease); }
+.bar.fresh i { animation: segIn .8s var(--ease) both; transform-origin: left center; }
+.bar.fresh i:nth-child(2) { animation-delay: var(--m-stagger); } .bar.fresh i:nth-child(3) { animation-delay: calc(var(--m-stagger) * 2); } .bar.fresh i:nth-child(4) { animation-delay: calc(var(--m-stagger) * 3); }
+@keyframes segIn { from { transform: scaleX(0); opacity: 0; } to { transform: none; opacity: 1; } }
+.spans span { transition: opacity var(--m-slow) var(--ease), background-color var(--m-slow); }
+/* the big numbers never shift sideways while they count */
+.soc .pct, .clock .t, .nowx .temp, .flow .v { font-variant-numeric: tabular-nums; }
+
+/* ---------- morning brief (07:00 to 10:00): the same band in warm dawn glass; alert and «go» win ---------- */
+.band.dawn { background: linear-gradient(120deg, rgba(52,30,10,.84), rgba(96,56,18,.8));
+  box-shadow: inset 0 1px 0 rgba(255,214,150,.5), inset 0 0 0 1px rgba(255,190,110,.2), inset 0 -10px 24px -14px rgba(0,0,0,.4), 0 18px 46px -20px rgba(255,170,70,.4); }
+.band.dawn::before { background: linear-gradient(90deg, transparent, rgba(255,220,160,.9), transparent); }
+.band.dawn .siren { background: radial-gradient(circle, rgba(255,200,110,.3), rgba(255,200,110,.06) 70%); box-shadow: 0 0 0 1.5px rgba(255,210,140,.5), 0 0 20px rgba(255,180,80,.35); }
+.band.dawn .ttl span { color: rgba(255,232,200,.8); font-variant-numeric: normal; }
+.band .brief { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; gap: 5px 7px; align-content: center; justify-content: flex-end; }
+.band.dawn .tchip { height: auto; min-height: 28px; white-space: normal; padding: 4px 12px; line-height: 1.2; font-size: 13.5px; font-weight: 600;
+  background: rgba(255,255,255,.08); box-shadow: inset 0 0 0 1px rgba(255,214,160,.24); color: #fff1dc; }
+
+/* ---------- charge ramp under the flow (only while the bot is charging from the grid) ---------- */
+.fcol { display: flex; flex-direction: column; height: 176px; min-width: 0; position: relative; }
+/* Energy comets as composited HTML dots (transform-only): the SVG stays still, so nothing repaints per frame.
+   On the Hub this took the page from ~40 to ~60 fps. */
+.fx { position: absolute; inset: 0; pointer-events: none; }
+.fx i { position: absolute; width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 50%; opacity: 0; transition: opacity .8s var(--ease);
+  background: radial-gradient(circle, var(--c, #fff) 0 2.6px, color-mix(in srgb, var(--c, #fff) 45%, transparent) 3.4px, transparent 9px);
+  will-change: transform; animation: comet 2s linear infinite; }
+.fx i.on { opacity: 1; }
+body.alert .fx i { animation: none; opacity: 0 !important; }
+body.alert .aurora i, body.alert .wi * { animation-play-state: paused; }                 /* the background holds still too */
+.band.slim .siren::after, .tchip .arw { will-change: transform, opacity; }  /* small own layers: no repaint of the strip */   /* during an alert the flow holds still: the strip gets the motion budget */
+@keyframes comet { 0% { transform: translate(0, 0); opacity: 0; } 14% { opacity: 1; } 86% { opacity: 1; } 100% { transform: translate(var(--dx, 0px), var(--dy, 0px)); opacity: 0; } }
+.fx i.on { animation-name: comet; } .fx i:not(.on) { animation: none; }
+body.lite .fx, body.night .fx { display: none; }
+.flow .comet { display: none; }
+.fcol .flow { flex: 1 1 auto; min-height: 0; height: auto; }
+.ramp { flex: none; display: none; align-items: center; gap: 10px; height: 26px; padding-left: 6px; font-size: 13px; font-weight: 600; color: var(--ink2); white-space: nowrap; }
+.pw.ramped .ramp { display: flex; }
+.ramp svg { display: none; }
+.ramp { font-size: 14px; padding-left: 10px; }
+.ramp b { color: var(--ink); font-weight: 720; font-variant-numeric: tabular-nums; }
+.ramp .nx { color: var(--ink3); font-variant-numeric: tabular-nums; }
+.chip.plan { color: #ffe1b0; background: rgba(255,179,64,.12); box-shadow: inset 0 0 0 1px rgba(255,190,100,.22); }
+.chip.age { color: var(--ink3); background: rgba(255,255,255,.05); }
+.chip.age::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--amber); opacity: .8; }
+.sc .next.two { font-size: 17px; }
+.sc .next { font-size: 22px; }
+body:not(.off) .sc:not(.focus) .next { font-size: 17px; font-weight: 600; color: var(--ink2); line-height: 1.3; }
+body:not(.off) .sc:not(.focus) .next small { color: var(--ink3); }
+section.glass.focus { box-shadow: inset 0 1px 0 rgba(255,255,255,.35), inset 0 0 0 1.5px rgba(255,210,122,.55), 0 24px 48px -24px rgba(0,0,0,.6); }
+/* big views: one calm page at a time over the dashboard, crossfaded (opacity only) */
+#view { position: fixed; inset: 0; z-index: 30; opacity: 0; pointer-events: none; transition: opacity .6s var(--ease);
+  background: radial-gradient(70% 60% at 0% 0%, rgba(60,110,200,.22), transparent 70%),
+              radial-gradient(60% 60% at 100% 100%, rgba(40,160,140,.14), transparent 70%), #070a10; padding: 26px 34px; display: flex; flex-direction: column; }
+#view .vin { transform: scale(.985); transition: transform var(--m-med) var(--ease); }
+#view.show { opacity: 1; pointer-events: auto; } #view.show .vin { transform: none; }
+body.viewing .aurora i, body.viewing .fx i, body.viewing .soc .sweep { animation-play-state: paused; }
+#view .vin { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#view .vfoot { height: 18px; display: flex; gap: 6px; justify-content: center; align-items: center; }
+#view .vfoot i { width: 6px; height: 6px; border-radius: 3px; background: rgba(255,255,255,.3); }
+#view .vfoot i.on { width: 18px; background: #fff; }
+#view .vh { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 14px; }
+#view .vh b { font-size: 30px; font-weight: 760; letter-spacing: -.02em; }
+#view .vh span { font-size: 18px; color: var(--ink2); font-weight: 600; }
+.vcam { flex: 1; border-radius: 22px; background: #000 center bottom / 100% auto no-repeat; background-size: cover; background-position: 50% 100%; position: relative; overflow: hidden; }
+.vcam::before { content: ''; position: absolute; inset: 0; background: inherit; background-size: 110% auto; background-position: 50% 100%; }
+.vcam .chip { position: absolute; left: 14px; bottom: 14px; font-size: 18px; background: rgba(10,12,16,.6); color: #fff; padding: 6px 14px; border-radius: 16px; }
+.vwk { display: grid; gap: 10px; } .vwk div { display: flex; gap: 22px; align-items: baseline; font-size: 28px; padding: 16px 22px; border-radius: 16px; background: rgba(255,255,255,.06); }
+.vwk div span { min-width: 190px; color: var(--ink2); font-weight: 600; font-size: 22px; } .vwk div b { font-weight: 680; }
+.vwk div.today { background: rgba(255,210,122,.14); } .vwk div.today span { color: #ffd27a; }
+.vsongs { margin-top: 14px; font-size: 17px; color: var(--ink2); line-height: 1.5; } .vsongs b { color: var(--ink); }
+.vwx { display: flex; gap: 30px; align-items: center; } .vwx .big { font-size: 96px; font-weight: 760; letter-spacing: -.05em; }
+.vwx .sub { font-size: 22px; color: var(--ink2); line-height: 1.4; }
+.vhrs { display: flex; justify-content: space-between; margin-top: 18px; } .vhrs div { display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 17px; color: var(--ink2); font-weight: 600; }
+.vhrs div b { font-size: 24px; color: var(--ink); }
+.vdays { display: flex; gap: 12px; margin-top: 16px; } .vdays div { flex: 1; padding: 10px 14px; border-radius: 16px; background: rgba(255,255,255,.06); font-size: 18px; color: var(--ink2); font-weight: 600; }
+.vdays div b { color: var(--ink); font-size: 22px; display: block; }
+.vpw svg { width: 100%; height: 300px; } .vpw .row { display: flex; gap: 14px; margin-top: 10px; }
+.vpw .row div { flex: 1; padding: 10px 16px; border-radius: 16px; background: rgba(255,255,255,.06); font-size: 16px; color: var(--ink2); font-weight: 600; }
+.vpw .row div b { display: block; font-size: 26px; color: var(--ink); font-weight: 740; }
+.spans { display: none; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
+.sc.roomy .spans { display: flex; }
+.spans span { font-size: 15px; font-weight: 650; padding: 6px 12px; border-radius: 14px; background: rgba(255,255,255,.05); color: var(--ink); font-variant-numeric: tabular-nums; }
+.spans span.past { opacity: .4; }
+.spans span.now { background: rgba(255,179,64,.12); color: #ffd27a; }
+.sc.roomy .bar { height: 12px; border-radius: 6px; } .sc .bar { height: 12px; border-radius: 6px; }
+.sc .bar .now { top: -4px; bottom: -4px; }
+body.alert .sc .spans { display: none; }   /* during an alert the card keeps only what fits cleanly */
+.slegend { display: flex; gap: 14px; justify-content: flex-end; font-size: 12px; font-weight: 600; color: var(--ink3); margin-top: 6px; }
+.slegend i { display: inline-block; width: 14px; height: 6px; border-radius: 3px; margin-right: 6px; vertical-align: 1px; } .sc.roomy .next { margin: 6px 0 12px; } .sc.roomy .day { margin-top: 18px; }
+/* weather icons: layered and gently alive */
+.wi { position: relative; display: inline-block; flex: none; }
+.hours.stag > div { animation: rise var(--m-med) var(--ease) both; }
+.hours.stag > div:nth-child(2) { animation-delay: var(--m-stagger); } .hours.stag > div:nth-child(3) { animation-delay: calc(var(--m-stagger) * 2); } .hours.stag > div:nth-child(4) { animation-delay: calc(var(--m-stagger) * 3); }
+.wi > svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.wi .wc, .wi .wf, .wi .wg { will-change: transform, opacity; }   /* own GPU layers: motion without repaint */
+/* budget (measured on the Hub): only the big current icon and the hourly rain/snow move; hourly clouds and glows stay still */
+.hours .wi .wg, .hours .wi .wc { animation: none !important; } .hours .wi .wg { opacity: .7; }
+.wi .wg { position: absolute; width: 90%; height: 90%; margin: -45% 0 0 -45%; border-radius: 50%; pointer-events: none;
+  background: radial-gradient(circle, rgba(255,196,70,.55), rgba(255,170,40,0) 62%); animation: wGlow 6s ease-in-out infinite; }
+.wi .wg.moon { background: radial-gradient(circle, rgba(200,215,255,.35), rgba(200,215,255,0) 60%); animation-duration: 9s; }
+.wi.k-part .wc, .wi.k-cloud .wc, .wi.k-rain .wc, .wi.k-snow .wc, .wi.k-fog .wc, .wi.k-storm .wc { animation: wDrift 9s ease-in-out infinite alternate; }
+.wi.k-rain .wf { animation: wRain 1.3s linear infinite; }
+.wi.k-snow .wf { animation: wSnow 3.6s ease-in-out infinite; }
+.wi.k-fog .wf { animation: wFog 7s ease-in-out infinite alternate; }
+.wi.k-storm .wf { animation: wBolt 5s ease-in-out infinite; }
+@keyframes wGlow { 0%, 100% { opacity: .55; transform: scale(.92); } 50% { opacity: 1; transform: scale(1.08); } }
+@keyframes wDrift { from { transform: translateX(-1.5px); } to { transform: translateX(2px); } }
+@keyframes wRain { 0% { transform: translateY(-4px); opacity: 0; } 25% { opacity: 1; } 80% { opacity: 1; } 100% { transform: translateY(5px); opacity: 0; } }
+@keyframes wSnow { 0% { transform: translate(0, -3px); opacity: 0; } 30% { opacity: 1; } 70% { opacity: 1; } 100% { transform: translate(1.5px, 4px); opacity: 0; } }
+@keyframes wFog { from { transform: translateX(-2px); opacity: .7; } to { transform: translateX(2px); opacity: 1; } }
+@keyframes wBolt { 0%, 86%, 100% { opacity: .25; } 89% { opacity: 1; } 92% { opacity: .4; } 95% { opacity: .95; } }
+body.night .wi *, body.viewing .wi *, body.lite .wi * { animation: none !important; }
+body.p-edge::after { display: none !important; } body.p-cm .cm .frame { display: none !important; }
+body.p-wi .wi * { animation-play-state: paused !important; } body.p-kb .cm .frame { animation-play-state: paused !important; }
+body.p-al .siren::after, body.p-al .arw { animation-play-state: paused !important; } body.p-clk .colon { animation-play-state: paused !important; }
+body.p-fx .fx i, body.p-fx .aurora i, body.p-fx .orb::after, body.p-fx .soc .sweep { animation-play-state: paused !important; }
+#view .wi * { animation-play-state: running; }
+body.viewing #view .wi .wc, body.viewing #view .wi .wf, body.viewing #view .wi .wg { animation: revert-layer; }
+
+/* clock: digits roll on change, the colon breathes */
+.dg { display: inline-block; position: relative; overflow: hidden; vertical-align: top; height: 1em; line-height: 1; }
+.dg i { font-style: normal; display: block; }
+.dg i.in { animation: dgIn .45s var(--ease) both; }
+.dg i.out { position: absolute; left: 0; top: 0; animation: dgOut .45s var(--ease) both; }
+@keyframes dgIn { from { transform: translateY(70%); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes dgOut { from { transform: none; opacity: 1; } to { transform: translateY(-70%); opacity: 0; } }
+@keyframes breath { 0%, 100% { opacity: .3; } 50% { opacity: .85; } }
+/* date: weekday as a tracked label, the date larger, the city quiet */
+.clock .d .wd { display: block; font-size: 12.5px; font-weight: 700; letter-spacing: .16em; text-transform: uppercase; color: rgba(255,255,255,.55); margin-bottom: 2px; }
+.clock .d .dm { display: block; font-size: 22px; font-weight: 680; letter-spacing: -.02em; color: var(--ink); line-height: 1.1; }
+.clock .d .dm.sw { animation: swapIn .6s var(--ease) both; }
+.clock .d { animation: rise .9s var(--spring) .1s both; } .clock .t { animation: rise .9s var(--spring) both; }
+
+/* alert motion: calm */
+.band.slim .siren { position: relative; }
+.band.slim .siren::after { content: ""; position: absolute; inset: -6px; border-radius: 50%; pointer-events: none;
+  background: radial-gradient(circle, rgba(255,80,96,.45), rgba(255,80,96,0) 65%); animation: wGlow 3.2s ease-in-out infinite; }
+body.night .band .siren::after { animation: none; opacity: .4; }
+.band.enter .tchip { animation: chipIn .55s var(--spring) both; }
+.band.enter .tchip:nth-child(2) { animation-delay: .08s; } .band.enter .tchip:nth-child(3) { animation-delay: .16s; } .band.enter .tchip:nth-child(4) { animation-delay: .24s; }
+@keyframes chipIn { from { transform: translateX(14px); opacity: 0; } to { transform: none; opacity: 1; } }
+.tchip .arw { display: inline-block; animation: sway 4s ease-in-out infinite; }
+@keyframes sway { 0%, 100% { transform: rotate(-6deg); } 50% { transform: rotate(6deg); } }
+
+/* charging: a soft light sweeps around the ring */
+.soc .sweep { position: absolute; inset: 0; border-radius: 50%; pointer-events: none; opacity: 0; transition: opacity 1s var(--ease);
+  background: conic-gradient(from 0deg, rgba(255,255,255,0) 0 78%, rgba(220,255,240,.55) 94%, rgba(255,255,255,0) 100%);
+  -webkit-mask: radial-gradient(circle, transparent 62%, #000 63%, #000 92%, transparent 93%); mask: radial-gradient(circle, transparent 62%, #000 63%, #000 92%, transparent 93%);
+  animation: spin 3.2s linear infinite; animation-play-state: paused; }
+body.charging .soc .sweep { opacity: .7; animation-play-state: running; }
+@keyframes spin { to { transform: rotate(360deg); } }
+body.lite .soc .sweep, body.night .soc .sweep { display: none; }
+.sc .next small { display: block; font-size: 14px; font-weight: 600; color: var(--ink2); letter-spacing: 0; margin-top: 3px; }
+.sc.focus .next { font-size: 24px; color: #ffd27a; }
+.ch.focus .eyebrow { color: #ffd27a; }
+.sc .eyebrow { display: flex; align-items: baseline; gap: 4px; white-space: nowrap; }
+.sc .eyebrow .acc { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 600; color: var(--ink3); }
+/* fit the 24 h line inside the card at 1024×600 (it was cut off by a few pixels) */
+.sc .next { margin: 6px 0 8px; } .sc .day { margin-top: 6px; } .sc .spark24 { height: 30px; margin-top: 6px; }
+</style>
+</head>
+<body class="nocams">
+<div class="aurora"><i></i><i></i><i></i></div>
+<div class="grain"></div>
+
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <linearGradient id="socg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5ee7f5"/><stop offset=".55" stop-color="#34e08a"/><stop offset="1" stop-color="#b7f36b"/></linearGradient>
+    <linearGradient id="socLow" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffb340"/><stop offset="1" stop-color="#ff4d5e"/></linearGradient>
+    <radialGradient id="sunG" cx=".4" cy=".35" r=".7"><stop offset="0" stop-color="#fff3b0"/><stop offset=".5" stop-color="#ffc93c"/><stop offset="1" stop-color="#ff8a1f"/></radialGradient>
+    <linearGradient id="cloudG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#b9c4d6"/></linearGradient>
+    <linearGradient id="cloudD" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#c3ccda"/><stop offset="1" stop-color="#7d8799"/></linearGradient>
+    <linearGradient id="moonG" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fdf6e3"/><stop offset="1" stop-color="#c9c3e8"/></linearGradient>
+  </defs>
+</svg>
+
+<div class="offline" id="offline"></div>
+<div id="app">
+  <header class="hd">
+    <div class="clock"><div class="t" id="clk">--<span class="colon">:</span>--</div><div class="d" id="date"></div></div>
+    <div class="capsule calm" id="air"><span id="airTxt">Тривоги немає</span></div>
+    <div class="nowx" id="nowx"></div>
+  </header>
+  <section class="band" id="band" aria-live="polite"></section>
+
+  <section class="glass pw">
+    <div class="top">
+      <div class="state"><div class="orb"></div><div><h1 id="st">…</h1><p id="stSub"></p></div></div>
+      <div style="display:flex;gap:6px" id="pwChips" class="quiet"></div>
+    </div>
+    <div class="body">
+      <div class="fcol"><div class="fx" id="fx"><i id="xGrid"></i><i id="xHouse"></i><i id="xBatt"></i></div><svg class="flow" viewBox="26 18 308 164" id="flow">
+        <path class="wire" d="M68 52 H180"/><path class="wire" d="M180 52 H292"/><path class="wire" d="M180 52 V112"/>
+        <path class="spark" id="fGrid" d="M68 52 H180" stroke="#5aa9ff"/>
+        <path class="spark" id="fHouse" d="M180 52 H292" stroke="#ffffff"/>
+        <path class="spark" id="fBatt" d="M180 52 V78" stroke="#34e08a"/>
+        <circle class="comet" id="cGrid" r="3.6" fill="#9fd0ff"><animateMotion dur="2s" repeatCount="indefinite"><mpath href="#fGrid"/></animateMotion></circle>
+        <circle class="comet" id="cHouse" r="3.6" fill="#ffffff"><animateMotion dur="2s" repeatCount="indefinite"><mpath href="#fHouse"/></animateMotion></circle>
+        <circle class="comet" id="cBatt" r="3.6" fill="#7ef0b5"><animateMotion dur="2s" repeatCount="indefinite"><mpath href="#fBatt"/></animateMotion></circle>
+        <circle cx="180" cy="52" r="5" fill="rgba(255,255,255,.5)"/>
+        <g transform="translate(40 24)"><circle class="node" cx="28" cy="28" r="28"/>
+          <path d="M31 12 L19 31 H28 L25 44 L38 24 H29 Z" fill="#5aa9ff" id="gIcon"/></g>
+        <g transform="translate(264 24)"><circle class="node" cx="28" cy="28" r="28"/>
+          <path d="M14 29 L28 16 L42 29 M18 26 V41 H38 V26" fill="none" stroke="#fff" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+          <rect x="25" y="32" width="6" height="9" rx="1.5" fill="#fff"/></g>
+        <g transform="translate(152 78)"><circle class="node" cx="28" cy="28" r="28"/>
+          <rect x="15" y="20" width="24" height="16" rx="4" fill="none" stroke="#34e08a" stroke-width="2.4"/>
+          <rect x="40" y="25" width="3" height="6" rx="1" fill="#34e08a"/><rect id="bFill" x="18" y="23" width="12" height="10" rx="2" fill="#34e08a"/></g>
+        <text class="l" x="68" y="102" text-anchor="middle">Мережа</text><text class="v" x="68" y="122" text-anchor="middle" id="vGrid">—</text>
+        <text class="l" x="292" y="102" text-anchor="middle">Дім</text><text class="v" x="292" y="122" text-anchor="middle" id="vHouse">—</text>
+        <text class="l" x="180" y="156" text-anchor="middle" id="lBatt">Батарея</text><text class="v" x="180" y="176" text-anchor="middle" id="vBatt">—</text>
+      </svg><div class="ramp" id="ramp"></div></div>
+      <div class="soc"><i class="sweep"></i>
+        <svg viewBox="0 0 170 170"><circle class="trk" cx="85" cy="85" r="72"/><circle class="tix" cx="85" cy="85" r="58" pathLength="100" stroke-dasharray=".35 9.65"/><circle class="arc" id="socArc" cx="85" cy="85" r="72" pathLength="100" stroke-dasharray="0 100"/></svg>
+        <div class="in"><div class="pct" id="soc">—<sup>%</sup></div><div class="left" id="left"></div></div>
+      </div>
+    </div>
+    <div class="stations" id="stations"></div>
+  </section>
+
+  <section class="glass sc" id="sc">
+    <div class="eyebrow">Графік відключень <b id="queue"></b><span class="acc" id="acc"></span></div>
+    <div class="next" id="next">—</div>
+    <div class="day"><div class="lbl"><span>Сьогодні</span><span id="offToday"></span></div><div class="bar" id="bar0"></div></div>
+    <div class="day" id="dayTomorrow"><div class="lbl"><span>Завтра</span><span id="offTomorrow"></span></div><div class="bar" id="bar1"></div></div>
+    <div class="ticks"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
+    <div class="slegend"><span><i style="background:rgba(255,255,255,.16)"></i>світло</span><span><i style="background:rgba(245,165,36,.75)"></i>відключення</span></div>
+    <div class="spans" id="spans"></div>
+    <div id="voltBox"><div class="sparkL"><span id="sparkT">НАПРУГА</span><span id="sparkR"></span></div><svg class="spark24" id="spark24" viewBox="0 0 400 40" preserveAspectRatio="none"></svg></div>
+    <div class="emerg" id="emerg"></div>
+  </section>
+
+  <section class="glass wx">
+    <div class="eyebrow" id="wxPlace">Погода</div>
+    <div class="cur" id="wxCur"></div>
+    <div style="display:flex;justify-content:space-between;gap:16px">
+      <div class="hours" id="hours"></div>
+      <div class="days3" id="days3"></div>
+    </div>
+  </section>
+
+  <section class="glass ch">
+    <div class="eyebrow" id="chName">Церква</div>
+    <div id="chBody"><div class="faint" style="margin-top:14px;font-size:14px">Завантаження…</div></div>
+  </section>
+
+  <section class="glass cm" id="cams">
+    <div class="empty" id="camEmpty">Камери не підключено</div>
+    <div class="cap"><span class="chip" id="camName"></span></div>
+    <div class="dots" id="camDots"></div>
+  </section>
+
+  <div id="night">
+    <div class="t" id="nClk">--:--</div>
+    <div class="row" id="nRow"></div>
+    <div class="threats" id="nThr"></div>
+    <div class="row" id="nRow2" style="font-size:18px;color:var(--ink3)"></div>
+  </div>
+</div>
+
+<div id="view" aria-hidden="true"><div class="vin" id="vin"></div><div class="vfoot" id="vfoot"></div></div>
+
+<!-- TV only (?tv=1): moved into #tv by script -->
+<div class="tvbar" id="tvbar" hidden>
+  <div class="tabs" id="tabs"></div>
+  <div class="hold" id="hold" hidden>Головне на екрані</div>
+  <div class="sp"></div>
+  <div class="mini" id="tvMini"></div>
+</div>
+<div id="church" class="page" hidden>
+  <section class="glass">
+    <div class="eyebrow"><b id="cName">Церква</b></div>
+    <div id="cList"></div>
+  </section>
+  <section class="glass soon">
+    <div><div class="big" style="font-size:30px;color:var(--ink2)">Пожертви · QR</div>
+    <div style="margin-top:10px">Тут з’являться віджети з Church UA<br>і QR-коди для пожертв.</div></div>
+  </section>
+</div>
+<div id="details" class="page" hidden>
+  <section class="glass dc">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <div class="eyebrow"><b>Останні 24 години</b></div>
+      <div class="legend"><span><i style="background:#5ee7f5"></i>Напруга</span><span><i style="background:#34e08a"></i>Батарея</span><span><i style="background:#ffb340"></i>Споживання</span><span><i style="background:rgba(255,77,94,.55)"></i>Без світла</span></div>
+    </div>
+    <div class="chart" id="dChart"></div>
+  </section>
+  <section class="glass ds dsch">
+    <div class="eyebrow"><b>Графік відключень</b><span id="dQueue"></span></div>
+    <div class="next" id="dNext" style="font-size:19px;font-weight:720;letter-spacing:-.02em;margin-top:8px;line-height:1.2"></div>
+    <div class="day"><div class="lbl"><span>Сьогодні</span><span id="dOff0"></span></div><div class="bar" id="dBar0"></div>
+      <div class="ticks"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div></div>
+    <div class="day"><div class="lbl"><span>Завтра</span><span id="dOff1"></span></div><div class="bar" id="dBar1"></div>
+      <div class="ticks"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div></div>
+  </section>
+  <section class="glass dw">
+    <div class="eyebrow"><b>7 днів</b></div>
+    <div class="big" id="dWOff" style="margin-top:12px">–</div>
+    <div class="kv" id="dWeek"></div>
+  </section>
+  <section class="glass do">
+    <div class="eyebrow"><b>Відключення</b></div>
+    <ul class="olist" id="dOuts"></ul>
+  </section>
+  <section class="glass de">
+    <div class="eyebrow"><b>Енергія сьогодні</b></div>
+    <div class="big" id="dUse" style="margin-top:12px">–</div>
+    <div class="kv" id="dEnergy"></div>
+  </section>
+  <section class="glass dg">
+    <div class="eyebrow"><b>Розумна зарядка</b></div>
+    <div class="big" id="dAmps" style="margin-top:12px">–</div>
+    <div class="lvl" id="dLvl"></div>
+    <div class="kv" id="dCharge"></div>
+    <div class="stn" id="dStn"></div>
+  </section>
+</div>
+
+<script>
+const K = new URLSearchParams(location.search).get('k') || '';
+window.addEventListener('error', e => { try { if (!/[?&]test=1/.test(location.search)) fetch(`/api/tap?k=${encodeURIComponent(K)}&on=${encodeURIComponent('E' + (e.lineno || 0) + '-' + String(e.message || '').replace(/\W+/g, '_').slice(0, 30))}`); } catch (_) {} });
+window.addEventListener('unhandledrejection', e => { try { if (!/[?&]test=1/.test(location.search)) fetch(`/api/tap?k=${encodeURIComponent(K)}&on=${encodeURIComponent('R-' + String(e.reason && e.reason.message || e.reason).replace(/\W+/g, '_').slice(0, 34))}`); } catch (_) {} });
+const $ = id => document.getElementById(id);
+const TZ = 'Europe/Kyiv';
+let D = null, camIdx = 0, camTimer = null;
+
+// ---------------- formatting ----------------
+const fmt = (o) => new Intl.DateTimeFormat('uk-UA', Object.assign({ timeZone: TZ }, o));
+const fTime = fmt({ hour: '2-digit', minute: '2-digit', hour12: false });
+const fDay = fmt({ weekday: 'long', day: 'numeric', month: 'long' });
+const fWd = fmt({ weekday: 'short' });
+const fDayKey = fmt({ year: 'numeric', month: '2-digit', day: '2-digit' });
+const hm = ts => fTime.format(new Date(ts * 1000));
+const cap = s => s ? s[0].toUpperCase() + s.slice(1) : s;
+// Time left on battery: the bot's learned runtime first (from real outages), then its live estimate.
+function learnedH() {
+  const rl = D.smart && D.smart.runtime_learned;
+  return rl && rl.seconds > 0 ? (rl.until && rl.until > Date.now() / 1000 ? rl.until - Date.now() / 1000 : rl.seconds) / 3600 : null;
+}
+function leftHours(p) {
+  const rl = D.smart && D.smart.runtime_learned;
+  if (rl && rl.seconds > 0 && (!rl.until || rl.until > Date.now() / 1000)) return (rl.until ? rl.until - Date.now() / 1000 : rl.seconds) / 3600;
+  return p && p.hours_left ? p.hours_left : null;
+}
+const hrs = h => h >= 10 ? Math.round(h) + ' год' : dur(h * 3600);
+function dur(sec) {
+  sec = Math.max(0, Math.round(sec)); const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60);
+  if (d) return `${d} д ${h} год`; if (h) return m ? `${h} год ${m} хв` : `${h} год`; return `${m} хв`;
+}
+const kw = w => w == null ? '—' : Math.abs(w) >= 1000 ? (Math.abs(w) / 1000).toFixed(Math.abs(w) >= 10000 ? 0 : 1).replace('.', ',') + ' кВт' : Math.round(Math.abs(w)) + ' Вт';
+function dayDiff(ts) {
+  const a = fDayKey.format(new Date()), b = fDayKey.format(new Date(ts * 1000));
+  const p = s => { const [d, m, y] = s.split('.'); return Date.UTC(+y, +m - 1, +d); };
+  return Math.round((p(b) - p(a)) / 86400000);
+}
+function whenText(ts) {
+  const dd = dayDiff(ts);
+  if (dd === 0) return `Сьогодні, ${hm(ts)}`; if (dd === 1) return `Завтра, ${hm(ts)}`;
+  return `${cap(fDay.format(new Date(ts * 1000)))}, ${hm(ts)}`;
+}
+
+// ---------------- weather icons (layered, lit gradients) ----------------
+const WMO = { 0: 'Ясно', 1: 'Переважно ясно', 2: 'Мінлива хмарність', 3: 'Хмарно', 45: 'Туман', 48: 'Паморозь', 51: 'Мряка', 53: 'Мряка', 55: 'Сильна мряка',
+  56: 'Крижана мряка', 57: 'Крижана мряка', 61: 'Невеликий дощ', 63: 'Дощ', 65: 'Злива', 66: 'Крижаний дощ', 67: 'Крижаний дощ', 71: 'Невеликий сніг',
+  73: 'Сніг', 75: 'Снігопад', 77: 'Снігова крупа', 80: 'Короткий дощ', 81: 'Дощ', 82: 'Злива', 85: 'Сніг', 86: 'Снігопад', 95: 'Гроза', 96: 'Гроза з градом', 99: 'Гроза з градом' };
+let glowXY = [24, 24];
+const PROBE_ONCE = false;   // set true to re-run the per-motion FPS diagnostics on the Hub
+function setHours(html) { const el = $('hours'); if (el._h === html) return; const first = el._h !== undefined; el._h = html; el.innerHTML = html; el.classList.toggle('stag', true); }
+function icon(code, day, s = 40) {
+  const cloud = (x, y, k, g) => `<path transform="translate(${x} ${y}) scale(${k})" fill="url(#${g})" d="M12 30h22a8 8 0 0 0 0-16 11 11 0 0 0-21-2A9 9 0 0 0 12 30z"/>`;
+  const sun = (x, y, r) => `<circle cx="${x}" cy="${y}" r="${r}" fill="url(#sunG)"/>`;
+  const moon = (x, y, r) => `<path fill="url(#moonG)" d="M${x + r * .35} ${y - r} a${r} ${r} 0 1 0 ${r * .65} ${r * 1.55} a${r * .8} ${r * .8} 0 1 1 -${r * .65} -${r * 1.55}z"/>`;
+  const drops = (n, c) => Array.from({ length: n }, (_, i) => `<path d="M${17 + i * 8} 36 l-2.5 6" stroke="${c}" stroke-width="2.4" stroke-linecap="round"/>`).join('');
+  const flakes = n => Array.from({ length: n }, (_, i) => `<circle cx="${17 + i * 8}" cy="${39 + (i % 2) * 3}" r="2" fill="#e8f2ff"/>`).join('');
+  const bolt = '<path d="M27 32 l-5 9 h5 l-3 7 9-11 h-5 l3-5z" fill="#ffd23c"/>';
+  const lum = day ? sun : moon;
+  // Layers, each its own small SVG, so motion is a whole-layer transform/opacity (GPU) and nothing repaints:
+  // glow (sun/moon) · back (sun/moon) · cloud (drifts) · fall (rain/snow, loops) — slow and quiet.
+  let back = '', cl = '', fall = '', glow = '', kind = 'clear';
+  if (code === 0) { back = day ? sun(24, 24, 12) : moon(22, 24, 12); glow = day ? 'sun' : 'moon'; glowXY = [24, 24]; }
+  else if (code <= 2) { back = lum(17, 17, 9); cl = cloud(4, 10, .95, 'cloudG'); glow = day ? 'sun' : 'moon'; glowXY = [17, 17]; kind = 'part'; }
+  else if (code === 3) { cl = cloud(-2, 2, .9, 'cloudD') + cloud(4, 8, .95, 'cloudG'); kind = 'cloud'; }
+  else if (code <= 48) { cl = cloud(2, 2, .95, 'cloudG'); fall = '<path d="M8 38h32M12 44h24" stroke="#c9d3e3" stroke-width="2.6" stroke-linecap="round"/>'; kind = 'fog'; }
+  else if (code <= 67 || (code >= 80 && code <= 82)) { cl = cloud(2, 0, .95, 'cloudD'); fall = drops(3, '#6ab7ff'); kind = 'rain'; }
+  else if (code <= 77 || code === 85 || code === 86) { cl = cloud(2, 0, .95, 'cloudG'); fall = flakes(3); kind = 'snow'; }
+  else { cl = cloud(2, 0, .95, 'cloudD'); fall = bolt; kind = 'storm'; }
+  const L = (c, inner) => inner ? `<svg class="${c}" viewBox="0 0 48 48">${inner}</svg>` : '';
+  const g = glow ? `<i class="wg ${glow}" style="left:${(glowXY[0] / 48 * 100).toFixed(0)}%;top:${(glowXY[1] / 48 * 100).toFixed(0)}%"></i>` : '';
+  return `<span class="wi k-${kind}" style="width:${s}px;height:${s}px">${g}${L('wb', back)}${L('wf', fall)}${L('wc', cl)}</span>`;
+}
+const deg = t => t == null ? '—' : `${Math.round(t) === 0 ? 0 : Math.round(t)}°`.replace('-', '−');
+
+// ---------------- clock ----------------
+const fWdL = fmt({ weekday: 'long' }), fDM2 = fmt({ day: 'numeric', month: 'long' });
+// Any short string (a countdown): changed characters roll, the rest stay.
+function rollText(el, str) {
+  if (el._rs === str) return;
+  if (!el._rc || el._rc.length !== str.length) { el.innerHTML = [...str].map(c => /\d/.test(c) ? `<span class="dg"><i>${c}</i></span>` : `<span>${c}</span>`).join(''); el._rc = [...el.children]; el._rs = str; return; }
+  [...str].forEach((ch, i) => { if (el._rs[i] === ch || !el._rc[i].classList.contains('dg')) return;
+    const c = el._rc[i], old = c.querySelector('i:not(.out)'); if (!old || document.body.classList.contains('lite')) { c.innerHTML = `<i>${ch}</i>`; return; }
+    old.className = 'out'; const nn = document.createElement('i'); nn.className = 'in'; nn.textContent = ch; c.appendChild(nn); setTimeout(() => { old.remove(); nn.className = ''; }, 500); });
+  el._rs = str;
+}
+// Four digit cells; a changed digit rolls up (old out, new in), the rest stay untouched.
+function rollClock(el, hhmm, anim) {
+  if (!el) return;
+  if (!el._cells) {
+    el.innerHTML = `<span class="dg"><i></i></span><span class="dg"><i></i></span><span class="colon">:</span><span class="dg"><i></i></span><span class="dg"><i></i></span>`;
+    el._cells = [...el.querySelectorAll('.dg')]; el._v = '    ';
+  }
+  const lite = document.body.classList.contains('lite');
+  [...hhmm].forEach((ch, i) => {
+    if (el._v[i] === ch) return;
+    const c = el._cells[i], old = c.querySelector('i:not(.out)'), first = el._v[i] === ' ';
+    if (first || lite || !anim) { c.innerHTML = `<i>${ch}</i>`; return; }
+    old.className = 'out'; const n = document.createElement('i'); n.className = 'in'; n.textContent = ch; c.appendChild(n);
+    setTimeout(() => { old.remove(); n.className = ''; }, 500);
+  });
+  el._v = hhmm;
+}
+function tick() {
+  const now = new Date();
+  const [h, m] = fTime.format(now).split(':');
+  rollClock($('clk'), h + m, true);
+  rollClock($('nClk'), h + m, true);
+  const pl = D && D.played, fresh = pl && pl.title && Date.now() / 1000 - pl.at < 120;
+  const wd = fWdL.format(now), dm = fDM2.format(now);
+  const sub = fresh ? `<small class="played">♪ Щойно грало: ${esc(pl.title)}${pl.artist ? ' · ' + esc(pl.artist) : ''}</small>` : `<small>${D && D.weather ? esc(D.weather.place) : 'Дніпро'}</small>`;
+  const de = $('date'), key = wd + dm + sub;
+  if (de._k !== key) {
+    const first = de._k === undefined, dayChanged = de._d !== undefined && de._d !== dm;
+    de._k = key; de._d = dm;
+    de.innerHTML = `<span class="wd">${wd}</span><span class="dm${dayChanged && !first ? ' sw' : ''}">${dm}</span>${sub}`;
+  }
+  if (D) { renderSince(); churchTick(); }
+}
+
+// ---------------- render ----------------
+function renderSince() {
+  const p = D.power, now = Date.now() / 1000;
+  if (p.since && p.grid) $('stSub').textContent = `${dur(now - p.since)} · з ${hm(p.since)}`;
+}
+function setState() {
+  const p = D.power, air = D.air.active;
+  document.body.classList.toggle('off', p.grid === 'off');
+  document.body.classList.toggle('stale', !!p.stale);
+  document.body.classList.toggle('alert', !!air);
+  document.body.classList.toggle('night', !!D.night);
+}
+function renderPower() {
+  const p = D.power;
+  swap($('st'), p.stale ? 'Немає свіжих даних' : p.grid === 'on' ? 'Світло є' : p.grid === 'off' ? 'Світла немає' : 'Перевіряю…');
+  renderSince();
+  const chips = [], c = D.charge || {}, ramping = !!(c.live && !p.stale && p.grid === 'on' && c.amps);
+  // Data that took a while to arrive from the server: say how old it is, quietly (the page greys out only at 10 min).
+  if (!p.stale && p.age_s > 180) chips.push(`<span class="chip age">дані · ${Math.round(p.age_s / 60)} хв тому</span>`);
+  // The bot's plan before the next outage: how much it still wants to put in, and by when.
+  const pl = c.plan;
+  if (p.grid === 'on' && !p.stale && pl && pl.until > D.now && pl.need_kwh > 0.3)
+    chips.push(`<span class="chip${pl.urgent ? ' plan' : ''}">+${n1(pl.need_kwh)} кВт·год до ${hm(pl.until)}</span>`);
+  if (p.grid === 'on' && p.voltage) chips.push(`<span class="chip${p.volt_alert ? ' warn' : ''}">${Math.round(p.voltage)} В${p.frequency ? ' · ' + (+p.frequency).toFixed(1).replace('.', ',') + ' Гц' : ''}</span>`);
+  if (p.charge_amps && p.grid === 'on' && !p.stale && !ramping) chips.push(`<span class="chip">Заряд ${p.charge_amps} А</span>`);
+  if (p.today_use != null && chips.length < 2) chips.push(`<span class="chip">Сьогодні ${String(p.today_use).replace('.', ',')} кВт·год</span>`);
+  $('pwChips').innerHTML = chips.slice(0, 2).join('');
+  renderRamp(ramping, c);
+
+  const gridW = p.grid === 'on' ? Math.max(0, p.grid_w || 0) : 0, load = p.load_w || 0, bw = p.battery_w || 0;
+  swap($('vGrid'), p.grid === 'on' ? (gridW > 30 ? kw(gridW) : (p.voltage ? Math.round(p.voltage) + ' В' : '—')) : 'немає');
+  $('vGrid').style.fill = p.grid === 'on' ? '' : 'var(--amber)';
+  $('gIcon').setAttribute('fill', p.grid === 'on' ? '#aebfd8' : 'rgba(255,255,255,.25)');
+  swap($('vHouse'), kw(load));
+  swap($('vBatt'), Math.abs(bw) > 30 ? kw(bw) : (p.soc || 0) >= 99 ? 'повна' : 'очікує');
+  swap($('lBatt'), bw < -30 ? 'Заряджається' : bw > 30 ? 'Віддає' : 'Батарея');
+  document.body.classList.toggle('charging', bw < -30 && p.grid === 'on' && !p.stale);
+  const spark = (id, w, rev, color) => {
+    const el = $(id); const on = w > 30;
+    el.classList.toggle('on', on);
+    if (on) { el.style.animationDuration = Math.max(.35, Math.min(3, 2.2 / Math.sqrt(w / 1000 + .05))) + 's'; el.style.animationDirection = rev ? 'reverse' : 'normal'; }
+    if (color) el.setAttribute('stroke', color);
+    // the comet: one trip takes 2.4 s at 0.3 kW down to 0.7 s at 5 kW; reverse for the battery giving power
+    const x = $('x' + id.slice(1));
+    if (x) {
+      x.classList.toggle('on', on);
+      x.style.setProperty('--c', color ? (rev ? '#ffd08a' : '#7ef0b5') : id === 'fGrid' ? '#9fd0ff' : '#ffffff');
+      // steady speed steps, so live data never re-times (and so never jerks) a comet mid-glide
+      const raw = on ? Math.max(.8, Math.min(2.4, 1.6 / Math.sqrt(w / 1000 + .05))) : 2, d = (Math.round(raw / .4) * .4).toFixed(1) + 's';
+      if (x.style.animationDuration !== d) x.style.animationDuration = d;
+      const dir = rev ? 'reverse' : 'normal'; if (x.style.animationDirection !== dir) x.style.animationDirection = dir;
+    }
+    const c = $('c' + id.slice(1)); if (!c) return;
+    c.classList.toggle('on', on);
+    if (color) c.setAttribute('fill', rev ? '#ffd08a' : '#7ef0b5');
+    const am = c.firstElementChild, dur = (on ? Math.max(.7, Math.min(2.4, 1.4 / Math.sqrt(w / 1000 + .05))) : 2).toFixed(1) + 's';
+    if (am.getAttribute('dur') !== dur) am.setAttribute('dur', dur);
+    const kp = rev ? '1;0' : '0;1';
+    if (am.getAttribute('keyPoints') !== kp) { am.setAttribute('keyPoints', kp); am.setAttribute('keyTimes', '0;1'); am.setAttribute('calcMode', 'linear'); }
+  };
+  fxLayout();
+  spark('fGrid', gridW, false);
+  spark('fHouse', load, false);
+  spark('fBatt', Math.abs(bw), bw > 0, bw > 0 ? '#ffb340' : '#34e08a');
+
+  const soc = p.soc == null ? null : Math.round(p.soc);
+  countTo($('soc'), soc, v => v == null ? '—' : `${v}<sup>%</sup>`);
+  const arc = $('socArc');
+  arc.setAttribute('stroke-dasharray', `${soc || 0} 100`);
+  arc.style.stroke = soc != null && soc < 25 ? 'url(#socLow)' : 'url(#socg)';
+  $('bFill').setAttribute('width', Math.max(1, 21 * (soc || 0) / 100));
+  let left = '';
+  const rd = D.smart && D.smart.readiness, ef = p.eta_full;
+  const lh = leftHours(p);
+  if (bw > 30 && lh) left = `вистачить на<br><b style="color:var(--ink)">≈ ${hrs(lh)}</b>`;
+  // Charging: how long until full at the current speed (the bot's figure when it has one).
+  else if (!p.stale && ef && ef.minutes) left = `до 100% · ${hm(ef.at)}<br><b style="color:#7ef0b5">≈ ${esc(ef.short || dur(ef.minutes * 60))}</b>` +
+    (ef.fast_minutes ? `<small class="fast">на ${ef.fast_amps} А ≈ ${dur(ef.fast_minutes * 60)}</small>` : '');
+  // With the grid on: how long the house would last if it went now (the bot's estimate), coloured by how comfortable.
+  else if (p.grid === 'on' && !p.stale && (learnedH() || (rd && rd.hours != null))) {
+    const h = learnedH() || rd.hours;   // the bot's learned runtime first, its readiness estimate as fallback
+    left = `якщо зникне<br><b style="color:${rd && rd.level === 'low' ? 'var(--amber)' : (rd && rd.level === 'good') || h >= 8 ? '#7ef0b5' : 'var(--ink)'}">≈ ${hrs(h)}</b>`;
+  }
+  else if (bw < -30) left = 'заряджається';
+  else if (soc != null) left = soc >= 99 ? 'повна' : 'у спокої';
+  swap($('left'), left, true);
+  $('stations').innerHTML = (p.stations || []).filter(u => u.soc != null).map(u =>
+    `<span class="chip" style="${u.online ? '' : 'opacity:.5'}">${u.name} · ${Math.round(u.soc)}%</span>`).join('');
+}
+// Threat chips: every type, short, with an icon; wrap to a second line, never cut.
+const TH = {
+  guided_aerial_bombs: ['КАБ', 'bomb'], drones: ['ударні БпЛА', 'drone'], ballistic_missiles: ['балістика', 'rocket'],
+  cruise_missiles: ['крилаті ракети', 'rocket'], unspecified_missiles: ['ракети', 'rocket'], mig31k_departure: ['МіГ-31К', 'plane'],
+  strategic_aircraft_activity: ['стратегічна авіація', 'plane'], tactic_aircraft_activity: ['тактична авіація', 'plane'],
+  air_defense: ['робота ППО', 'target'], recon_drones: ['розвідувальні БпЛА', 'drone'], unknown: ['невідома загроза', 'q'] };
+const TI = {
+  bomb: '<svg viewBox="0 0 24 24"><circle cx="11" cy="14" r="6.5" fill="#ffb3ba"/><path d="M15.5 9.5 18 7m0 0 1.5-1.5M18 7l1.8.6M18 7l-.6-1.8" stroke="#ffb3ba" stroke-width="1.6" fill="none" stroke-linecap="round"/></svg>',
+  drone: '<svg viewBox="0 0 24 24"><path d="M12 4 21 15l-9-2.5L3 15z" fill="#ffb3ba"/><path d="M12 12.5V20" stroke="#ffb3ba" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  rocket: '<svg viewBox="0 0 24 24"><path d="M14.5 3.5c3 0 6 3 6 6l-8 8-6-6z" fill="#ffb3ba"/><path d="m6.5 11.5-3 1 2 2m6 1-1 3-2-2" stroke="#ffb3ba" stroke-width="1.6" fill="none" stroke-linejoin="round"/></svg>',
+  plane: '<svg viewBox="0 0 24 24"><path d="M21 15v-2l-8-5V3.5a1 1 0 0 0-2 0V8l-8 5v2l8-2.5V18l-2 1.5V21l3-1 3 1v-1.5L13 18v-5.5z" fill="#ffb3ba"/></svg>',
+  target: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="#ffb3ba" stroke-width="1.8"/><circle cx="12" cy="12" r="3" fill="#ffb3ba"/></svg>',
+  q: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="#ffb3ba" stroke-width="1.8"/><path d="M9.8 9.6a2.3 2.3 0 1 1 3 2.2c-.6.3-.8.7-.8 1.4M12 16.4v.1" stroke="#ffb3ba" stroke-width="1.8" fill="none" stroke-linecap="round"/></svg>' };
+function threatList(a) {
+  const codes = (a.threat_codes || []).filter(c => TH[c]);
+  if (codes.length) return codes.map(c => ({ t: TH[c][0], i: TH[c][1] }));
+  // Older data: the reason as text, «💣 керовані авіабомби (КАБ), 🛩 ударні дрони (шахеди)».
+  return String(a.threats || '').split(/\s*[,;]\s*/).map(x => x.replace(/^[^\p{L}\p{N}(]+/u, '').trim()).filter(Boolean).map(t => ({ t, i: 'q' }));
+}
+function chipHtml(list) { return list.map(x => `<span class="tchip${x.i === 'q' ? ' unk' : ''}">${TI[x.i] || TI.q}${esc(x.t)}</span>`).join(''); }
+// The closest track near Dnipro and NEPTUN's credit (its terms: visible whenever it supplied the reason).
+function nearLine(a) {
+  const n = (a.nearby || [])[0]; if (!n) return '';
+  const t = String(n.type || '').toLowerCase();
+  const what = /recon/.test(t) ? 'розвідник' : /shahed|drone|uav/.test(t) ? 'дрон' : /ballistic/.test(t) ? 'балістика' : /missile|rocket/.test(t) ? 'ракета' : /kab|bomb/.test(t) ? 'КАБ' : /aircraft|plane|mig/.test(t) ? 'літак' : 'ціль';
+  let dir = '';
+  if (typeof n.heading === 'number') dir = ['пн','пн-сх','сх','пд-сх','пд','пд-зх','зх','пн-зх'][Math.round((((n.heading % 360) + 360) % 360) / 45) % 8];
+  else if (n.heading) dir = String(n.heading);
+  // Under 3 km reads «над містом» (the owner's wording); an unknown distance is left out.
+  const km = n.km != null && n.km >= 0 ? (n.km < 3 ? 'над містом' : Math.round(n.km) + ' км') : '';
+  return what + (km ? ' · ' + km : '') + (dir && km !== 'над містом' ? ' · <span class="arw">→</span> ' + esc(dir) : '');
+}
+function neptun(a) { return a.threat_source === 'neptun' && (a.threats || (a.threat_codes || []).length); }
+// Crossfade a value in place when it changes (text or SVG text); count numbers instead of jumping.
+function swap(el, v, html) {
+  if (el._v === v) return; const first = el._v === undefined; el._v = v;
+  if (html) el.innerHTML = v; else el.textContent = v;
+  if (first || document.body.classList.contains('lite')) return;
+  el.classList.remove('sw'); void el.getBoundingClientRect(); el.classList.add('sw');
+}
+function countTo(el, to, fmtFn) {
+  const from = el._n;
+  el._n = to;
+  if (from == null || to == null || from === to || document.body.classList.contains('lite') || D.night) { el.innerHTML = fmtFn(to); return; }
+  const t0 = performance.now(), d = 1100;
+  cancelAnimationFrame(el._raf);
+  const step = now => {
+    const k = Math.min(1, (now - t0) / d), e = 1 - Math.pow(1 - k, 3);
+    el.innerHTML = fmtFn(Math.round(from + (to - from) * e));
+    if (k < 1) el._raf = requestAnimationFrame(step);
+  };
+  el._raf = requestAnimationFrame(step);
+}
+// Charge ramp: the last hour as a tiny chart (voltage line over the amps steps), then where it is and what's next.
+function renderRamp(on, c) {
+  $('ramp').closest('.pw').classList.toggle('ramped', on && !((D.power.soc || 0) >= 99 && Math.abs(D.power.battery_w || 0) <= 30));
+  if (!on) { if ($('ramp').innerHTML) $('ramp').innerHTML = ''; return; }
+  const pts = (c.series || []).filter(r => r[1] != null), W = 74, H = 24;
+  let svg = '';
+  if (pts.length > 1) {
+    const t0 = pts[0][0], t1 = pts[pts.length - 1][0] || t0 + 1, vs = pts.map(r => r[1]);
+    const lo = Math.min(...vs) - 2, hi = Math.max(...vs) + 2, am = Math.max(...pts.map(r => r[2] || 0)) * 1.25 || 1;
+    const x = t => ((t - t0) / Math.max(1, t1 - t0) * W).toFixed(1), y = v => (H - 2 - (v - lo) / (hi - lo) * (H - 6)).toFixed(1);
+    const steps = `M0 ${H} ` + pts.map((r, i) => `${i ? 'H' + x(r[0]) + ' ' : ''}V${(H - (r[2] || 0) / am * H * .9).toFixed(1)}`).join(' ');
+    svg = `<svg viewBox="0 0 ${W} ${H}"><path d="${steps} H${W} V${H} H0 Z" fill="rgba(52,224,138,.2)"/>
+      <path d="${pts.map((r, i) => (i ? 'L' : 'M') + x(r[0]) + ' ' + y(r[1])).join(' ')}" fill="none" stroke="#5ee7f5" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+      <circle cx="${x(t1)}" cy="${y(pts[pts.length - 1][1])}" r="2.4" fill="#5ee7f5"/></svg>`;
+  }
+  const ef = D.power && D.power.eta_full;
+  const st = (D.charge_text || {}).status_text || '', wait = (st.match(/ще (\d+) хв/) || [])[1];
+  let nx = '';
+  if (c.paused) nx = 'на паузі';
+  else if (c.next && c.next.amps) nx = ef ? `→ ${c.next.amps} А від ${Math.round(c.next.voltage)} В` : `далі ${c.next.amps} А від ${Math.round(c.next.voltage)} В${wait ? ' · ще ' + wait + ' хв' : ''}`;  // shorter when «до 100%» shares the line
+  else if (c.max_amps && c.amps >= c.max_amps) nx = 'максимум';
+  const html = `${svg}<span><b>Заряд ${c.amps} А</b>${ef ? ' · до 100% о ' + hm(ef.at) : c.voltage ? ' · ' + Math.round(c.voltage) + ' В' : ''}</span>${nx ? `<span class="nx">${nx}</span>` : ''}`;
+  if ($('ramp').innerHTML !== html) $('ramp').innerHTML = html;
+}
+// Morning brief from the bot (07:00): shown for 3 hours, without what the cards already show (grid, battery, weather).
+const MORNING_AT = (location.search.match(/[?&]morning=(\d+)/) || [])[1] != null ? +location.search.match(/[?&]morning=(\d+)/)[1] : null;  // test hook
+function briefLines() {
+  let b = D.smart && D.smart.morning_brief;
+  if (D.night) return null;
+  const h = MORNING_AT != null ? MORNING_AT : +fTime.format(new Date()).split(':')[0];
+  if (h < 7 || h >= 10) return null;
+  if (b && D.now - (b.at || 0) > 3 * 3600) b = null;
+  const own = [], s = D.schedule, p = D.power, w = D.weather, now = Date.now() / 1000;
+  if (s && s.today) {
+    const [hh, mm] = fTime.format(new Date()).split(':').map(Number), m = hh * 60 + mm, left = s.today.filter(([, e]) => e > m);
+    own.push(left.length ? 'Відключення ' + left.slice(0, 2).map(([a, e]) => `${hhmm(a)}–${hhmm(e)}`).join(', ') + (left.length > 2 ? ' …' : '') : 'Сьогодні без відключень');
+  }
+  if (w && w.days && w.days[0]) own.push(`${deg(w.days[0].min)}…${deg(w.days[0].max)} · ${(WMO[w.days[0].code] || '').toLowerCase()}`.replace(/ · $/, ''));
+  if (p && p.soc != null) own.push(`Батарея ${Math.round(p.soc)}%` + (p.grid === 'off' && leftHours(p) ? ` · ≈ ${hrs(leftHours(p))}` : ''));
+  try { const e = chItems(now).find(e => dayDiff(e.start) === 0); if (e) own.push(`${e.title} о ${hm(e.start)}`); } catch (e) {}
+  const bot = b && b.lines ? b.lines.filter(l => !/^\s*(💡|🔌|⏱|🔋)/u.test(l) && !/^\S+\s*[−-]?\d+…[−-]?\d+°/u.test(l) && !/відключ|графік/iu.test(l))
+    .map(l => l.replace(/^[^\p{L}\p{N}(]+/u, '').trim()).filter(Boolean) : [];
+  const lines = own.concat(bot).slice(0, 4);
+  if (!lines.length) return null;
+  return { title: String(b && b.title || 'Доброго ранку').replace(/^[^\p{L}\p{N}]+/u, ''), lines };
+}
+// «Good time for heavy appliances»: only when the bot says go, the grid is really there, the battery is full,
+// there is no alert and it is not night. An alert always wins.
+function goTime() {
+  const h = D.smart && D.smart.appliance_hint, p = D.power;
+  let soon = false;
+  try { const s = D.schedule, [hh, mm] = fTime.format(new Date()).split(':').map(Number), now = hh * 60 + mm;
+    soon = !!(s && s.today && s.today.some(([a, b]) => (a > now && a - now <= 90) || (a <= now && now < b))); } catch (e) {}
+  return !!(h && h.kind === 'go' && p && p.grid === 'on' && !p.stale && (p.soc || 0) >= 90 && !D.air.active && !D.night && !soon);
+}
+function renderBand() {
+  const a = D.air, el = $('band'), go = goTime(), mb = !a.active && !go ? briefLines() : null;
+  document.body.classList.toggle('gotime', go);
+  document.body.classList.toggle('morning', !!mb);
+  el.classList.toggle('go', go);
+  el.classList.toggle('dawn', !!mb);
+  if (!a.active) el._alertOn = false;
+  el.classList.remove('slim');
+  if (mb) {
+    const [t1, t2] = mb.title.split(/!\s*/);
+    const html = `<div class="siren"><svg viewBox="0 0 24 24"><circle cx="12" cy="14" r="4.6" fill="#ffe2a8"/><path d="M12 4.5v2.4M5.3 7.3l1.7 1.7M18.7 7.3 17 9M3.5 14h2.3M18.2 14h2.3M3 19.5h18" stroke="#ffe2a8" stroke-width="1.7" stroke-linecap="round"/></svg></div>
+      <div class="ttl"><b>${esc(t1 || mb.title)}</b><span>${esc(t2 || '')}</span></div>
+      <div class="brief">${mb.lines.map(l => `<span class="tchip">${esc(l)}</span>`).join('')}</div>`;
+    if (el.innerHTML !== html) el.innerHTML = html;
+    return;
+  }
+  if (go) {
+    const h = D.smart.appliance_hint;
+    const html = `<div class="siren"><svg viewBox="0 0 24 24"><path d="M13.5 2.5 5 13.5h6l-1.5 8 8.5-11h-6z" fill="#d8ffe9"/></svg></div>
+      <div class="ttl"><b>Гарний час для потужних приладів</b><span>${esc(h.text || 'мережа стабільна · батарея повна')}</span></div>
+      <div class="chips gochips"><span class="tchip">пральна</span><span class="tchip">бойлер</span><span class="tchip">духовка</span></div>`;
+    if (el.innerHTML !== html) el.innerHTML = html;
+    return;
+  }
+  if (!a.active) { if (el.innerHTML) el.innerHTML = ''; return; }
+  const list = threatList(a), near = nearLine(a);
+  const mins = a.since ? dur(Date.now() / 1000 - a.since) : '';
+  const html = `<div class="siren"><svg viewBox="0 0 24 24"><path d="M12 4a6.5 6.5 0 0 0-6.5 6.5V16h13v-5.5A6.5 6.5 0 0 0 12 4z" fill="#fff"/><rect x="3.5" y="16.5" width="17" height="3" rx="1.5" fill="#ffb3ba"/></svg></div>
+    <div class="ttl"><b>${esc(a.kind)}</b><span>${mins ? '· ' + mins : ''}</span></div>
+    <div class="chips">${list.length ? chipHtml(list) : '<span class="tchip unk">' + TI.q + 'причина невідома</span>'}${near ? `<span class="tchip near">${near}</span>` : ''}</div>`;
+  el.classList.add('slim');
+  if (!el._fontsHooked && document.fonts && document.fonts.ready) { el._fontsHooked = true; document.fonts.ready.then(() => { el.innerHTML = ''; renderBand(); }); }
+  if (!el._alertOn) { el._alertOn = true; el.classList.add('enter'); setTimeout(() => el.classList.remove('enter'), 1400); }
+  if (el.innerHTML !== html) {
+    el.innerHTML = html; el.classList.remove('tight');
+    const c = el.querySelector('.chips');
+    if (c) {
+      const known = [...c.querySelectorAll('.tchip:not(.unk):not(.near)')];
+      if (known.length) c.querySelectorAll('.tchip.unk').forEach(x => x.remove());
+      const need = () => [...c.children].reduce((w, x) => w + x.offsetWidth + 7, 0);
+      if (need() > c.clientWidth) el.classList.add('tight');
+      let drop = [...c.querySelectorAll('.tchip:not(.near)')].reverse();
+      while (need() > c.clientWidth && drop.length > 1) drop.shift().remove();   // keep the first threat and the drone
+    }
+  }
+}
+function renderAir() {
+  const a = D.air, el = $('air');
+  if (a.active) {
+    el.className = 'capsule alarm';
+    const mins = a.since ? ` · ${dur(Date.now() / 1000 - a.since)}` : '';
+    el.innerHTML = `<svg class="ic" viewBox="0 0 24 24"><path d="M12 3a7 7 0 0 0-7 7v6h14v-6a7 7 0 0 0-7-7z" fill="#fff"/><rect x="3" y="17" width="18" height="3" rx="1.5" fill="#fff"/></svg>
+      <span>${a.kind}${mins}<small> · ${a.threats ? esc(a.threats) : 'причина невідома'}</small></span>`;
+  } else {
+    el.className = 'capsule calm';
+    el.innerHTML = a.known ? `<svg class="ic" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6z" fill="none" stroke="#7ef0b5" stroke-width="2"/><path d="m8.5 12 2.4 2.4 4.6-4.8" fill="none" stroke="#7ef0b5" stroke-width="2" stroke-linecap="round"/></svg><span>Тривоги немає</span>`
+      : `<span>Тривоги: немає даних</span>`;
+  }
+}
+function bar(el, spans, isToday) {
+  if (!spans) { el.className = 'bar unknown'; el.innerHTML = ''; return ''; }
+  const segs = spans.map(([a, b]) => `<i style="left:${a / 14.4}%;width:${(b - a) / 14.4}%"></i>`).join('') + (isToday ? '<span class="now"></span>' : '');
+  if (el._segs !== segs) { const first = el._segs === undefined; el._segs = segs; el.className = 'bar' + (first ? ' fresh' : ''); el.innerHTML = segs; }
+  else if (el.classList.contains('unknown')) el.className = 'bar';
+  if (isToday) {   // the now-marker glides along the bar (transform only)
+    const [h, m] = fTime.format(new Date()).split(':').map(Number), n = el.querySelector('.now');
+    if (n) n.style.transform = `translateX(${(el.clientWidth * (h * 60 + m) / 1440 - 1).toFixed(1)}px)`;
+  }
+  const off = spans.reduce((s, [a, b]) => s + (b - a), 0);
+  return off ? `без світла ${String(Math.round(off / 6) / 10).replace('.', ',')} год` : 'без відключень';
+}
+const hhmm = m => m >= 1440 ? '24:00' : `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+function plainNext(s) {
+  if (!s.today) return '';
+  const [h, m] = fTime.format(new Date()).split(':').map(Number), now = h * 60 + m, on = D.power && D.power.grid === 'on';
+  const cur = s.today.find(([a, b]) => a <= now && now < b);
+  if (cur) return on ? `Відключення за графіком до ${hhmm(cur[1])}` : `Світло за графіком о ${hhmm(cur[1])}`;
+  const nx = s.today.find(([a]) => a > now);
+  const of = D.smart && D.smart.outage_forecast, mid = t => { const d = new Date(t * 1000), [a, b] = fTime.format(d).split(':').map(Number); return a * 60 + b; };
+  const pred = c => { const k = of && (of.cuts || []).find(x => x.confidence >= 60 && Math.abs(mid(x.start) - c[0]) < 5); return k && Math.abs(mid(k.pred_start) - c[0]) >= 10 ? ` · зазвичай о ${hhmm(mid(k.pred_start))}` : ''; };
+  if (nx) return `Наступне відключення о ${hhmm(nx[0])} <small>до ${hhmm(nx[1])}${nx[0] - now <= 60 ? ` · через ${nx[0] - now} хв` : ''}${pred(nx)}</small>`;
+  const t = s.tomorrow && s.tomorrow[0];
+  return 'Сьогодні більше відключень немає' + (t ? ` <small>завтра з ${hhmm(t[0])}</small>` : '');
+}
+function renderSchedule() {
+  const s = D.schedule;
+  $('queue').textContent = s.queue ? `· черга ${s.queue}` : '';
+  swap($('next'), plainNext(s) || esc(s.next || 'Графік ще не опубліковано'), true);
+  $('next').classList.remove('two');
+  { const n = $('next'), sm = n.querySelector('small'); if (sm) sm.style.display = 'none'; if (n.offsetHeight > 32) n.classList.add('two'); if (sm) sm.style.display = ''; }
+  const ac = D.smart && D.smart.schedule_accuracy;
+  $('acc').textContent = '';  // the accuracy % confused more than it helped
+  $('offToday').textContent = bar($('bar0'), s.today, true) || 'немає даних';
+  $('offTomorrow').textContent = bar($('bar1'), s.tomorrow, false) || 'ще не відомо';
+  $('dayTomorrow').style.display = s.tomorrow ? '' : 'none';
+  { const [hh, mm] = fTime.format(new Date()).split(':').map(Number), m = hh * 60 + mm;
+    const html = (s.today || []).map(([a, b]) => `<span class="${b <= m ? 'past' : a <= m ? 'now' : ''}">${hhmm(a)}–${hhmm(b)}</span>`).join('');
+    if ($('spans').innerHTML !== html) $('spans').innerHTML = html;
+    requestAnimationFrame(() => { const sp = $('spans'), card = $('sc'); if (!sp || !card) return; sp.style.visibility = '';
+      const cb = card.getBoundingClientRect().bottom - 10; if (sp.getBoundingClientRect().bottom > cb) sp.style.visibility = 'hidden'; }); }
+  const e = $('emerg');
+  if (s.emergency && s.emergency.length) { e.style.display = 'block'; e.textContent = `⚠︎ Аварійні відключення: ${s.emergency.join(', ')}`; }
+  else e.style.display = 'none';
+  // 24 h voltage line with outage bands
+  const h = D.history || {}, pts = (h.points || []).filter(p => p[1] != null);
+  const svg = $('spark24'), now = D.now;
+  const notable = pts.some(p => p[1] > 60 && p[1] < 195) || !!(D.power && (D.power.volt_alert || D.power.grid === 'off'));
+  $('sc') && $('sc').classList.toggle('roomy', !notable);
+  $('voltBox').style.display = notable ? '' : 'none';
+  if (!pts.length) { svg.innerHTML = ''; $('sparkT').textContent = ''; $('sparkR').textContent = ''; return; }
+  const t0 = Math.max(now - 86400, Math.min(pts[0][0], now - 6 * 3600)), span = now - t0;
+  const x = t => ((t - t0) / span * 400).toFixed(1), y = v => (38 - Math.max(0, Math.min(1, (v - 140) / 110)) * 34).toFixed(1);
+  const bands = (h.off_spans || []).map(([a, b]) => `<rect x="${x(Math.max(a, t0))}" y="0" width="${Math.max(1, x(b || now) - x(Math.max(a, t0)))}" height="40" rx="4" fill="rgba(255,179,64,.10)"/>`).join('');
+  const line = pts.map((p, i) => `${i ? 'L' : 'M'}${x(p[0])} ${p[1] < 60 ? 38 : y(p[1])}`).join(' ');
+  svg.innerHTML = `<defs><linearGradient id="vl" x1="0" x2="1"><stop offset="0" stop-color="#5aa9ff" stop-opacity=".35"/><stop offset="1" stop-color="#5ee7f5"/></linearGradient>
+    <linearGradient id="va" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5ee7f5" stop-opacity=".22"/><stop offset="1" stop-color="#5ee7f5" stop-opacity="0"/></linearGradient></defs>
+    ${bands}<path d="${line} L${x(pts[pts.length - 1][0])} 40 L${x(pts[0][0])} 40 Z" fill="url(#va)"/><path d="${line}" fill="none" stroke="url(#vl)" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
+  $('sparkT').textContent = `НАПРУГА · ${Math.round(span / 3600)} ГОД`;
+  $('sparkR').textContent = h.off_hours ? `БЕЗ СВІТЛА ${String(h.off_hours).replace('.', ',')} ГОД` : '';
+}
+function renderWeather() {
+  const w = D.weather;
+  if (!w) { $('wxCur').innerHTML = '<div class="faint" style="font-size:14px">Погода недоступна</div>'; $('nowx').innerHTML = ''; return; }
+  $('wxPlace').textContent = `Погода · ${w.place}`;
+  $('nowx').innerHTML = `<div class="meta">${WMO[w.code] || ''}<br><span class="faint">відчувається ${deg(w.feels)}</span></div>${icon(w.code, w.day, 50)}<div class="temp">${deg(w.temp)}</div>`;
+  const d0 = (w.days || [])[0] || {};
+  $('wxCur').innerHTML = `<div class="desc">Сьогодні <b style="font-weight:750">${deg(d0.max)}</b> <span class="faint">/ ${deg(d0.min)}</span><small>${(() => { const d1 = (w.days || [])[1]; return d1 ? `<span class="tmr">Завтра&nbsp; <b>${deg(d1.min)} … ${deg(d1.max)}</b>&nbsp; ${(WMO[d1.code] || '').toLowerCase()}</span>` : `вітер ${w.wind != null ? Math.round(w.wind) : '—'} м/с`; })()}</small></div>`;
+  setHours((w.hours || []).slice(0, 4).map(h =>
+    `<div>${h.t}${icon(h.code, h.day, 48)}<b>${deg(h.temp)}</b><em>${h.pop >= 20 ? '<svg viewBox="0 0 10 12" width="8" height="10"><path d="M5 0C3 3.5 1 5.6 1 7.6a4 4 0 0 0 8 0C9 5.6 7 3.5 5 0z" fill="currentColor"/></svg>' + h.pop + '%' : ''}</em></div>`).join(''));
+  $('days3').innerHTML = (w.days || []).slice(1, 4).map(d =>
+    `<div style="display:flex;flex-direction:column;align-items:center;gap:2px;font-size:12px;color:var(--ink3);font-weight:600;min-width:46px">${cap(fWd.format(new Date(d.date + 'T12:00:00')))}${icon(d.code, 1, 30)}<b style="color:var(--ink);font-size:14px">${deg(d.max)}</b><span>${deg(d.min)}</span></div>`).join('');
+}
+// Church: one service at a time, in three states. «ЗАРАЗ ІДЕ» while it runs (ends assumed 90 min after the start when
+// the schedule has no end), a live mm:ss countdown in the last 15 minutes, otherwise «через …». Ended events drop out
+// at once, so the next service shows the moment one ends. chPhase() tells tick() when to redraw (state boundaries only).
+const SOON = 900;
+const chEnd = e => e.end || e.start + 5400;
+const chItems = now => ((D && D.church && D.church.items) || []).filter(e => chEnd(e) > now);
+function chPhase(now) { const e = chItems(now)[0]; if (!e) return 'none'; return e.start <= now ? 'live:' + e.start : e.start - now <= SOON ? 'soon:' + e.start : 'next:' + e.start; }
+const mmss = s => { s = Math.max(0, Math.ceil(s)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+function chLeft(e, now) { const l = chEnd(e) - now; return l >= 3600 ? `ще ${dur(l)}` : `ще ${Math.max(1, Math.round(l / 60))} хв`; }
+let chLast = '';
+function renderChurch() {
+  const c = D.church, now = Date.now() / 1000;
+  chLast = chPhase(now);
+  if (!c) { $('chBody').innerHTML = '<div class="faint" style="margin-top:14px;font-size:14px">Розклад недоступний</div>'; return; }
+  $('chName').textContent = c.name || 'Церква';
+  const items = chItems(now);
+  if (!items.length) { $('chBody').innerHTML = '<div class="faint" style="margin-top:14px;font-size:14px">Найближчих подій немає</div>'; return; }
+  const e = items[0], live = e.start <= now, soon = !live && e.start - now <= SOON;
+  const span = `${hm(e.start)} – ${hm(chEnd(e))}`, rest = items.slice(1, 4);
+  let head, sub;
+  if (live) {
+    head = `<div class="when live"><i class="ldot"></i>ЗАРАЗ ІДЕ</div>`;
+    sub = `<div class="cd"><span class="tn">${span}</span> · <span id="chLeft">${chLeft(e, now)}</span></div>
+      <div class="chbar"><i id="chProg" style="transform:scaleX(${Math.min(1, (now - e.start) / (chEnd(e) - e.start)).toFixed(4)})"></i></div>`;
+  } else if (soon) {
+    head = `<div class="when soon">ПОЧАТОК ЧЕРЕЗ <b id="chCount" class="tn">${mmss(e.start - now)}</b></div>`;
+    sub = `<div class="cd">${[`<span class="tn">${span}</span>`, esc(e.location)].filter(Boolean).join(' · ')}</div>`;
+  } else {
+    const cd = e.start - now < 86400 ? `Через ${dur(e.start - now)}` : '';
+    head = `<div class="when">${whenText(e.start).toUpperCase()}</div>`;
+    sub = cd || e.location ? `<div class="cd">${[cd, esc(e.location)].filter(Boolean).join(' · ')}</div>` : '';
+  }
+  $('chBody').innerHTML = `<div class="ev0${live ? ' is-live' : soon ? ' is-soon' : ''}">${head}<div class="ttl">${esc(e.title)}</div>${sub}</div>
+    <ul>${rest.map(r => `<li><span>${shortWhen(r.start)}</span><b>${esc(r.title)}</b></li>`).join('')}</ul>`;
+}
+// Every second, from tick(): redraw only at a state boundary; otherwise touch just the one changing text.
+function churchTick() {
+  if (!D || !D.church) return;
+  const now = Date.now() / 1000;
+  if (chPhase(now) !== chLast) { renderChurch(); if (TV) renderChurchTab(); return; }
+  const e = chItems(now)[0]; if (!e) return;
+  const n = $('chCount'); if (n) rollText(n, mmss(e.start - now));
+  const t = $('cCount'); if (t) t.textContent = mmss(e.start - now);
+  if (e.start <= now && Math.floor(now) % 30 === 0) {
+    const f = Math.min(1, (now - e.start) / (chEnd(e) - e.start)).toFixed(4);
+    for (const id of ['chProg', 'cProg']) { const b = $(id); if (b) b.style.transform = `scaleX(${f})`; }
+    for (const id of ['chLeft', 'cLeft']) { const b = $(id); if (b) b.textContent = chLeft(e, now); }
+  }
+}
+const fDM = fmt({ day: 'numeric', month: 'short' });
+function shortWhen(ts) { const d = dayDiff(ts); return d === 0 ? `Сьогодні ${hm(ts)}` : d === 1 ? `Завтра ${hm(ts)}` : d < 7 ? `${cap(fWd.format(new Date(ts * 1000)))} ${hm(ts)}` : fDM.format(new Date(ts * 1000)); }
+const esc = s => String(s || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+function renderCams() {
+  const cams = D.cams || [];
+  document.body.classList.toggle('nocams', !cams.length);
+  if (!cams.length) return;
+  const box = $('cams');
+  $('camDots').innerHTML = cams.length > 1 ? cams.map((c, i) => `<i class="${i === camIdx ? 'on' : ''}"></i>`).join('') : '';
+  if (!camLive) camTick();
+  if (!camTimer) { camTimer = setInterval(() => { if (document.body.classList.contains('alert')) return; camIdx = (camIdx + 1) % (D.cams || []).length; showCam(); }, Math.max(8000, (D.cam_seconds || 15) * 1000 / Math.max(1, cams.length) * 2)); }
+}
+function showCam() {
+  const cams = D.cams || []; if (!cams.length) return;
+  const c = cams[camIdx % cams.length], box = $('cams');
+  const ago = c.at ? Math.floor((Date.now() / 1000 - c.at) / 60) : 0;
+  $('camName').textContent = ago >= 2 ? `${c.name} · ${ago} хв тому` : c.name;
+  $('camDots').querySelectorAll('i').forEach((d, i) => d.classList.toggle('on', i === camIdx % cams.length));
+  if (!c.at) { $('camEmpty').textContent = c.error ? `${c.name}: ${c.error}` : `Підключаю ${c.name}…`; box.querySelectorAll('.frame').forEach(f => f.classList.remove('show')); return; }
+  $('camEmpty').textContent = box.querySelector('.frame.show') ? '' : `${c.name} · завантажую кадр…`;
+  if (camBusy) return;
+  camBusy = true;
+  const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 10000);
+  fetch(`/cam/${c.i}.jpg?k=${encodeURIComponent(K)}&t=${Date.now()}`, { cache: 'no-store', signal: ctl.signal })
+    .then(r => r.ok ? r.blob() : Promise.reject(r.status))
+    .then(b => {
+      if (b.size === camSize[c.i] && box.querySelector(`.frame.show[data-cam="${c.i}"]`)) return;   // same picture: nothing to do
+      camSize[c.i] = b.size;
+      const url = URL.createObjectURL(b), img = new Image();
+      img.onload = () => {
+        const olds = [...box.querySelectorAll('.frame')], f = document.createElement('div');
+        f.className = 'frame'; f.dataset.cam = c.i; f.style.backgroundImage = `url(${url})`;
+        box.insertBefore(f, olds.length ? olds[olds.length - 1].nextSibling : box.firstChild);
+        void f.offsetWidth; setTimeout(() => {
+          f.classList.add('show'); $('camEmpty').textContent = '';
+          setTimeout(() => { olds.forEach(o => { if (o.dataset.cam != c.i || o !== f) { o.classList.remove('show'); } });
+            setTimeout(() => olds.forEach(o => { if (o.dataset.url) URL.revokeObjectURL(o.dataset.url); o.remove(); }), 1300); }, 1250);
+        }, 30);
+        f.dataset.url = url;
+      };
+      img.onerror = () => URL.revokeObjectURL(url);
+      img.src = url;
+    })
+    .catch(() => {})
+    .finally(() => { clearTimeout(to); camBusy = false; });
+}
+const camURL = {}, camSize = {}; let camBusy = false, camLive = null;
+// live refresh of the shown camera: every 1.5 s while something moves, 3 s when the room is still
+function camTick() {
+  const cams = D.cams || [], c = cams[camIdx % (cams.length || 1)];
+  const night = document.body.classList.contains('night') || document.body.classList.contains('viewing') && !document.body.classList.contains('v-cams');
+  const h = new Date().getHours(); document.body.classList.toggle('dusk', h >= 21 || h < 7);
+  if (c && !night && !document.hidden) showCam();
+  camLive = setTimeout(camTick, c && c.motion ? 1500 : 3000);
+}
+function renderNight() {
+  const p = D.power, a = D.air, s = D.schedule;
+  const bits = [];
+  bits.push(`<span>${p.grid === 'off' ? 'Світла немає' : 'Світло є'}</span>`);
+  if (p.soc != null) bits.push(`<span>Батарея <b>${Math.round(p.soc)}%</b>${p.grid === 'off' && leftHours(p) ? ` · ≈ ${hrs(leftHours(p))}` : ''}</span>`);
+  if (a.active) bits.push(`<span class="alarm">${a.kind}</span>`);
+  $('nRow').innerHTML = bits.join('<span class="faint">·</span>');
+  // During an alert at night: the same chips as the band, dimmed, plus NEPTUN's credit when it supplied them.
+  const l = a.active ? threatList(a) : [], near = a.active ? nearLine(a) : '';
+  const nt = (l.length ? chipHtml(l) : '') + (near ? `<span class="tchip unk">${near}</span>` : '') +
+    '';
+  if ($('nThr').innerHTML !== nt) $('nThr').innerHTML = nt;
+  $('nRow2').textContent = '';
+}
+
+// Smart focus: only one card is highlighted, the one that matters in the next hour (an alert band always wins).
+function focusNow() {
+  let f = '';
+  const s = D.schedule, nowS = D.now || Date.now() / 1000;
+  if (!D.air.active) {
+    if (s && s.today && D.power.grid === 'on') {
+      const [h, m] = fTime.format(new Date()).split(':').map(Number), now = h * 60 + m;
+      const nx = s.today.find(([a, b]) => a > now || (a <= now && now < b && false));
+      if (nx && nx[0] - now <= 60) f = 'sc';
+    }
+    const e = chItems(nowS)[0];
+    if (!f && e && e.start - nowS <= 3600 && e.start - nowS > -1800) f = 'ch';
+  }
+  for (const c of ['sc', 'ch']) document.querySelector('section.glass.' + c).classList.toggle('focus', f === c);
+}
+let tapAt = 0;
+function layBeacon() {
+  if (TEST || TV) return;
+  const cv = (navigator.userAgent.match(/Chrome\/(\d+)/) || [])[1] || 'x';
+  setTimeout(() => beacon(`L-c${cv}-w${innerWidth}x${innerHeight}-d${devicePixelRatio}`), 2500);
+  setTimeout(() => {
+    const b = $('band'), c = b && b.querySelector('.chips'), pw = document.querySelector('.pw');
+    if (!b || !document.body.classList.contains('alert')) return beacon('B-noalert');
+    const r = b.getBoundingClientRect(), mx = c ? Math.max(0, ...[...c.children].map(x => x.getBoundingClientRect().bottom)) : 0;
+    beacon(`B${b.classList.contains('slim') ? 's' : 'n'}-${Math.round(r.top)}-${Math.round(r.height)}-${Math.round(mx)}-${pw ? Math.round(pw.getBoundingClientRect().top) : 0}-${c ? c.children.length : 0}`);
+  }, 13000);
+}
+const beacon = on => fetch(`/api/tap?k=${encodeURIComponent(K)}&on=${encodeURIComponent(on)}`, { cache: 'no-store' }).catch(() => {});
+addEventListener('pointerdown', ev => {
+  if (Date.now() - tapAt < 700) return; tapAt = Date.now();
+  const sec = ev.target.closest('section'), t = sec ? sec.className.split(' ').slice(0, 2).join('.') : (ev.target.closest('#view') ? 'view' : 'bg');
+  beacon(t);
+  if (TV || !D) return;
+  if (ev.target.closest('#view')) return closeView();
+  if (sec && sec.classList.contains('pw')) openView('power', 30000, true);
+  else if (sec && sec.classList.contains('cm')) openView('cams', 30000, true);
+  else if (sec && sec.classList.contains('ch')) openView('church', 30000, true);
+  else if (sec && sec.classList.contains('wx')) openView('weather', 30000, true);
+}, { passive: true });
+
+// ---- big views ----
+const ROT = ['church', 'cams', 'weather'], ROT_MS = 30000, NOROT = /[?&]rotate=0/.test(location.search);
+let view = '', viewTimer = 0, viewCamTimer = 0, rotI = 0, rotTimer = 0, gridPrev = null, gridChangedAt = 0, songsIdx = null, songsAt = 0;
+function holdMain() {   // the dashboard stays when something matters right now
+  if (!D || TV || D.night) return true;
+  if (D.air && D.air.active) return true;
+  if (Date.now() - gridChangedAt < 10 * 60000) return true;
+  if (document.body.classList.contains('offline-on')) return true;
+  if (document.querySelector('section.glass.focus')) return true;
+  try { const e = chItems(Date.now() / 1000)[0]; if (e && e.start - Date.now() / 1000 < 3600 && chEnd(e) > Date.now() / 1000) return true; } catch (e) {}
+  return false;
+}
+function rotate() {
+  clearTimeout(rotTimer); rotTimer = setTimeout(rotate, ROT_MS);
+  if (NOROT || (view && view !== 'rot')) return;
+  if (view) return closeView();
+  if (holdMain()) return;
+  const avail = ROT.filter(v => v !== 'cams' || (D.cams || []).some(c => c.at)).filter(v => v !== 'church' || D.church);
+  if (!avail.length) return;
+  openView(avail[rotI++ % avail.length], ROT_MS - 600, false);
+}
+function openView(kind, ms, tapped) {
+  view = tapped ? kind : 'rot'; viewKind = kind;
+  clearTimeout(viewTimer); clearInterval(viewCamTimer);
+  drawView(kind);
+  $('vfoot').innerHTML = tapped ? '' : ROT.map(v => `<i class="${v === kind ? 'on' : ''}"></i>`).join('');
+  $('view').classList.add('show'); document.body.classList.add('viewing');
+  if (kind === 'cams') viewCamTimer = setInterval(() => drawView('cams', true), 2000);   // live: a fresh frame every 2 s
+  viewTimer = setTimeout(closeView, ms);
+}
+let viewKind = '', vCam = 0, vCamBusy = false;
+function closeView() { clearTimeout(viewTimer); clearInterval(viewCamTimer); view = ''; $('view').classList.remove('show'); setTimeout(() => { if (!view) document.body.classList.remove('viewing'); }, 650); }
+function drawView(kind, refresh) {
+  const v = $('vin'), now = Date.now() / 1000;
+  if (kind === 'cams') {
+    const cams = (D.cams || []).filter(c => c.at); if (!cams.length) return closeView();
+    if (!refresh) vCam = (vCam + 1) % cams.length;
+    const c = cams[vCam % cams.length];
+    if (!refresh || !v.querySelector('.vcam')) v.innerHTML = `<div class="vcam" id="vcam"><span class="chip">${esc(c.name)}</span></div>`;
+    if (vCamBusy) return; vCamBusy = true;
+    fetch(`/cam/${c.i}.jpg?k=${encodeURIComponent(K)}&t=${Date.now()}`, { cache: 'no-store' }).then(r => r.ok ? r.blob() : Promise.reject())
+      .then(b => { const el = $('vcam'); if (!el) return; const u = URL.createObjectURL(b), img = new Image();
+        img.onload = () => { if (el._u) URL.revokeObjectURL(el._u); el._u = u; el.style.backgroundImage = `url(${u})`; }; img.src = u; })
+      .catch(() => {}).finally(() => { vCamBusy = false; });
+    return;
+  }
+  if (kind === 'church') {
+    const items = chItems(now).filter(e => e.start - now < 8 * 86400).slice(0, 7);
+    const sets = songsIdx && songsIdx.sets && songsIdx.sets.length ? songsIdx.sets : null, title = {};
+    if (sets) for (const b of songsIdx.books || []) for (const s of b.songs || []) title[s.id] = `№ ${s.no} ${s.title}`;
+    v.innerHTML = `<div class="vh"><b>${esc((D.church && D.church.name) || 'Церква')}</b><span>Тиждень</span></div>
+      <div class="vwk">${items.map(e => `<div class="${dayDiff(e.start) === 0 ? 'today' : ''}"><span>${shortWhen(e.start)}</span><b>${esc(e.title)}</b></div>`).join('') || '<div><b>Найближчих подій немає</b></div>'}</div>
+      ${sets ? `<div class="vsongs">${sets.slice(0, 3).map(s => `<b>${esc(s.title)}:</b> ${(s.items || []).slice(0, 5).map(i => esc(title[i.song] || '')).filter(Boolean).join(' · ')}`).join('<br>')}</div>` : ''}`;
+    if (Date.now() - songsAt > 10 * 60000) { songsAt = Date.now();
+      fetch(`/api/songs?k=${encodeURIComponent(K)}`, { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(j => { if (j) { songsIdx = j; if (viewKind === 'church' && view) drawView('church'); } }).catch(() => {}); }
+    return;
+  }
+  if (kind === 'weather') {
+    const w = D.weather; if (!w) return closeView();
+    v.innerHTML = `<div class="vh"><b>Погода · ${esc(w.place || '')}</b><span>${WMO[w.code] || ''}</span></div>
+      <div class="vwx">${icon(w.code, w.day, 110)}<div class="big">${deg(w.temp)}</div><div class="sub">відчувається ${deg(w.feels)}<br>вітер ${Math.round(w.wind || 0)} м/с · вологість ${Math.round(w.humidity || 0)}%</div></div>
+      <div class="vhrs">${(w.hours || []).slice(0, 8).map(h => `<div>${h.t}${icon(h.code, h.day, 46)}<b>${deg(h.temp)}</b></div>`).join('')}</div>
+      <div class="vdays">${(w.days || []).slice(0, 4).map((d, i) => `<div>${i === 0 ? 'Сьогодні' : i === 1 ? 'Завтра' : cap(fWd.format(new Date(d.date + 'T12:00')))}<b>${deg(d.min)} … ${deg(d.max)}</b>${WMO[d.code] || ''}</div>`).join('')}</div>`;
+    return;
+  }
+  if (kind === 'power') {
+    const p = D.power, fc = D.smart && D.smart.soc_forecast, fpts = fc && Array.isArray(fc.points) ? fc.points.filter(x => x[0] >= now - 1800 && x[0] <= now + 12 * 3600) : [];
+    const span = fpts.length ? 30 * 3600 : 86400, t0 = now - (fpts.length ? 18 * 3600 : 86400);
+    const pts = ((D.history || {}).points || []).filter(x => x[0] > t0), X = t => ((t - t0) / span * 1000).toFixed(1);
+    const fsoc = fpts.length ? [[now, p.soc != null ? p.soc : fpts[0][1]]].concat(fpts.filter(x => x[0] > now)).map(x => `${X(x[0])},${(290 - x[1] * 2.6).toFixed(1)}`).join(' ') : '';
+    const fOff = fpts.filter(x => x[2] === 0 || x[2] === false || x[2] === 'off').map(x => `<rect x="${X(x[0])}" y="0" width="${(1000 * 1800 / span).toFixed(1)}" height="300" fill="rgba(255,179,64,.05)"/>`).join('');
+    const nowLine = fpts.length ? `<line x1="${X(now)}" x2="${X(now)}" y1="0" y2="300" stroke="rgba(255,255,255,.25)" stroke-dasharray="3 5"/><text x="${(+X(now) + 8).toFixed(0)}" y="18" fill="rgba(255,255,255,.55)" font-size="15" font-weight="600">зараз → прогноз</text>` : '';
+    const soc = pts.filter(x => x[2] != null).map(x => `${X(x[0])},${(290 - x[2] * 2.6).toFixed(1)}`).join(' ');
+    const mx = Math.max(1000, ...pts.map(x => x[3] || 0)), load = pts.filter(x => x[3] != null).map(x => `${X(x[0])},${(290 - x[3] / mx * 200).toFixed(1)}`).join(' ');
+    const offs = ((D.history || {}).off_spans || []).map(([a, b]) => `<rect x="${X(Math.max(a, t0))}" y="0" width="${(X(b) - X(Math.max(a, t0))).toFixed(1)}" height="300" fill="rgba(255,179,64,.12)"/>`).join('');
+    const rd = D.smart && D.smart.readiness;
+    v.innerHTML = `<div class="vh"><b>${fpts.length ? 'Батарея · 18 год і прогноз' : 'Енергія · 24 год'}</b><span style="font-size:15px"><b style="color:#7ef0b5;font-size:10px;vertical-align:2px">●</b> батарея, % &nbsp; <b style="color:#9cc3ff;font-size:10px;vertical-align:2px">●</b> дім, кВт (до ${(mx / 1000).toFixed(1).replace('.', ',')})</span></div>
+      <div class="vpw"><svg viewBox="0 0 1000 300" preserveAspectRatio="none">${offs}<polygon points="${load.trim().split(' ')[0].split(',')[0]},290 ${load} ${load.trim().split(' ').pop().split(',')[0]},290" fill="rgba(156,195,255,.10)"/><polyline points="${load}" fill="none" stroke="#9cc3ff" stroke-width="2" opacity=".85"/>${[0, .25, .5, .75, 1].map(f => { const t = t0 + f * span; return `<text x="${(f * 1000).toFixed(0)}" y="298" text-anchor="${f === 0 ? 'start' : f === 1 ? 'end' : 'middle'}" fill="rgba(255,255,255,.45)" font-size="15" font-weight="600">${hm(t)}</text>`; }).join('')}<polyline points="${soc}" fill="none" stroke="#7ef0b5" stroke-width="3.5"/>${fOff}${nowLine}${fsoc ? `<polyline points="${fsoc}" fill="none" stroke="#7ef0b5" stroke-width="3" stroke-dasharray="2 7" stroke-linecap="round" opacity=".9"/>` : ''}</svg>
+      <div class="row"><div>Батарея<b>${p.soc != null ? Math.round(p.soc) + '%' : '—'}</b></div>
+      <div>${p.grid === 'off' ? 'Вистачить на' : 'Якщо зникне'}<b>${p.grid === 'off' && leftHours(p) ? '≈ ' + hrs(leftHours(p)) : learnedH() ? '≈ ' + hrs(learnedH()) : rd && rd.hours ? '≈ ' + hrs(rd.hours) : leftHours(p) ? '≈ ' + hrs(leftHours(p)) : '—'}</b></div>
+      ${fc && fc.min != null ? `<div>Мінімум за прогнозом<b>${Math.round(fc.min)}%</b></div>` : `<div>Дім зараз<b>${kw(p.load_w)}</b></div>`}<div>Сьогодні<b>${p.today_use != null ? String(p.today_use).replace('.', ',') + ' кВт·год' : '—'}</b></div></div></div>`;
+  }
+}
+
+// ---- soft chime when the light comes back or goes: quiet, short, never at night; reports whether sound is allowed ----
+let actx = null;
+function chime(up) {
+  const h = +fTime.format(new Date()).split(':')[0];
+  if (h < 6 || D.night || TV || /[?&]chime=0/.test(location.search)) return;
+  try {
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    if (actx.state === 'suspended') actx.resume();
+    const t = actx.currentTime + .05, notes = up ? [659.3, 880] : [659.3, 493.9];
+    notes.forEach((f, i) => { const o = actx.createOscillator(), g = actx.createGain(); o.type = 'sine'; o.frequency.value = f;
+      g.gain.setValueAtTime(0, t + i * .22); g.gain.linearRampToValueAtTime(.07, t + i * .22 + .03); g.gain.exponentialRampToValueAtTime(.0005, t + i * .22 + .9);
+      o.connect(g).connect(actx.destination); o.start(t + i * .22); o.stop(t + i * .22 + 1); });
+    setTimeout(() => beacon('chime-' + (actx.state || 'x')), 400);
+  } catch (e) { beacon('chime-error'); }
+}
+function watchGrid() {
+  const g = D.power && D.power.grid;
+  if (g !== 'on' && g !== 'off') return;
+  if (gridPrev && g !== gridPrev) { gridChangedAt = Date.now(); closeView(); chime(g === 'on'); }
+  gridPrev = g;
+}
+// place the comet tracks over the flow drawing (viewBox 360×182, scaled to fit, centred)
+const FX = { Grid: [68, 52, 180, 52], House: [180, 52, 292, 52], Batt: [180, 52, 180, 78] };
+let fxKey = '';
+function fxLayout() {
+  const svg = $('flow'), box = $('fx'); if (!svg || !box) return;
+  const r = svg.getBoundingClientRect(), pr = box.getBoundingClientRect();
+  const k = `${r.width}x${r.height}@${r.left - pr.left},${r.top - pr.top}`; if (k === fxKey || !r.width) return; fxKey = k;
+  const VX = 26, VY = 18, VW = 308, VH = 164;
+  const sc = Math.min(r.width / VW, r.height / VH), ox = r.left - pr.left + (r.width - VW * sc) / 2, oy = r.top - pr.top + (r.height - VH * sc) / 2;
+  for (const [n, [x1, y1, x2, y2]] of Object.entries(FX)) {
+    const i = $('x' + n); if (!i) continue;
+    i.style.left = (ox + (x1 - VX) * sc).toFixed(1) + 'px'; i.style.top = (oy + (y1 - VY) * sc).toFixed(1) + 'px';
+    i.style.setProperty('--dx', ((x2 - x1) * sc).toFixed(1) + 'px'); i.style.setProperty('--dy', ((y2 - y1) * sc).toFixed(1) + 'px');
+  }
+}
+addEventListener('resize', () => { fxKey = ''; fxLayout(); });
+function render() {
+  setState(); renderAir(); renderBand(); renderPower(); renderSchedule(); renderWeather(); renderChurch(); renderCams(); renderNight(); try { focusNow(); watchGrid(); if (view && holdMain() && view === 'rot') closeView(); } catch (e) {} tick();
+}
+
+// Polling: one request at a time, 10 s timeout; on failure keep the last data on screen,
+// show a quiet "offline" pill and retry sooner (5 s, 10 s, then every 20 s).
+let lastOK = 0, fails = 0, loadTimer = 0, etag = '', sseAt = 0;
+const TEST = /[?&]test=1/.test(location.search);
+let pageV = 0;
+function apply(d) {
+  if (d.page_v && pageV && d.page_v !== pageV && !TEST) { location.reload(); return; }  // hub.html was updated
+  pageV = d.page_v || pageV;
+  D = d; lastOK = Date.now(); fails = 0;
+  document.body.classList.remove('offline-on', 'stale');
+  try { render(); } catch (e) { console.error(e); }
+  if (TV) { try { renderTV(); } catch (e) { console.error(e); } }
+  if (!document.body.classList.contains('ready')) setTimeout(() => document.body.classList.add('ready'), 30);
+  { const tv = (location.search.match(/[?&]view=(\w+)/) || [])[1]; if (tv && !view && TEST) setTimeout(() => openView(tv, 1e9, true), 1500); }  // test hook
+}
+// Pushed updates: the Mac sends new data the moment it lands (Server-Sent Events). The poll below stays as the
+// fallback and only fetches when the stream has been quiet for 45 s.
+function stream() {
+  if (!window.EventSource) return;
+  const es = new EventSource(`/api/hub/stream?k=${encodeURIComponent(K)}${TV ? '&tv=1' : ''}`);
+  es.addEventListener('hub', ev => { sseAt = Date.now(); try { apply(JSON.parse(ev.data)); } catch (e) { console.error(e); } });
+  es.onerror = () => { if (es.readyState === 2) setTimeout(stream, 10000); };  // closed for good: start a new one
+}
+async function load() {
+  clearTimeout(loadTimer);
+  if (Date.now() - sseAt < 45000) { loadTimer = setTimeout(load, 20000); return; }
+  const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 10000);
+  try {
+    const r = await fetch(`/api/hub?k=${encodeURIComponent(K)}${TV ? '&tv=1' : ''}`,
+      { cache: 'no-store', signal: ctl.signal, headers: etag && D ? { 'If-None-Match': etag } : {} });
+    if (r.status === 304) { lastOK = Date.now(); fails = 0; document.body.classList.remove('offline-on'); }
+    else {
+      if (!r.ok) throw new Error(r.status);
+      etag = r.headers.get('ETag') || '';
+      apply(await r.json());
+    }
+  } catch (e) {
+    fails++;
+    if (D) {
+      const m = Math.round((Date.now() - lastOK) / 60000);
+      $('offline').textContent = `Немає зв’язку · оновлено ${Math.max(1, m)} хв тому`;
+      if (Date.now() - lastOK > 60000) document.body.classList.add('offline-on');
+      if (Date.now() - lastOK > 10 * 60000) document.body.classList.add('stale');
+    }
+  } finally { clearTimeout(to); }
+  loadTimer = setTimeout(load, fails === 1 ? 5000 : fails === 2 ? 10000 : sseAt ? 20000 : 5000);
+}
+
+// burn-in care: drift the whole layout by a few pixels every few minutes
+let drift = 0;
+// eight positions within 3 px, one step every 2 minutes; at night the big clock wanders up to 14 px instead
+const DRIFT = [[0, 0], [2, 1], [3, 2], [1, 3], [-1, 2], [-2, 0], [-1, -2], [1, -1]];
+setInterval(() => {
+  drift = (drift + 1) % DRIFT.length; const [x, y] = DRIFT[drift];
+  const k = D && D.night ? 4.5 : 1;
+  $('app').style.transform = `translate(${Math.round(x * k)}px, ${Math.round(y * k)}px)`;
+}, 120000);
+
+// Frame rate on the real screen: 5 s with live blur, then 5 s with pre-rendered glass, both reported to the
+// server log (the "before → after"). The page keeps pre-rendered glass unless ?glass=blur; if even that can't
+// keep up, it falls back to the lighter look. Measured again every 15 min while it runs.
+function sampleFps(ms) {
+  return new Promise(res => { let n = 0; const t0 = performance.now();
+    (function f() { n++; if (performance.now() - t0 < ms) requestAnimationFrame(f); else res(Math.round(n * 1000 / (performance.now() - t0))); })(); });
+}
+(async function probe() {
+  const B = document.body, blurWanted = /[?&]glass=blur/.test(location.search);
+  if (/[?&]lite=1/.test(location.search)) { B.classList.add('lite'); return; }
+  if (TEST) return;
+  await new Promise(r => setTimeout(r, 4000));   // let the first paint settle
+  layBeacon();
+  // Measured on the Hub 2026-12-14: live blur 22 fps → pre-rendered glass + composited comets 58 fps.
+  B.classList.toggle('pre', !blurWanted);
+  const f = await sampleFps(5000);
+  if (f < 24) B.classList.add('lite');
+  if (!TV && !TEST) beacon(`fps-${blurWanted ? 'blur' : 'pre'}-${f}`);
+  if (/[?&]probe=1/.test(location.search) || PROBE_ONCE) {   // which motion costs what, on the real Hub (one-off diagnostics)
+    const out = [];
+    for (const c of ['p-cm', 'p-wi', 'p-clk', 'p-al', 'p-fx']) { B.classList.add(c); out.push(c.slice(2) + await sampleFps(3000)); }
+    ['p-cm', 'p-wi', 'p-clk', 'p-al', 'p-fx'].forEach(c => B.classList.remove(c));
+    if (!TV && !TEST) beacon('fpsdiag-' + out.join('-'));
+  }
+  setInterval(async () => { if (document.hidden) return; const f = await sampleFps(4000); if (!TV && !TEST) beacon(`fps-now-${f}${B.classList.contains('lite') ? '-lite' : ''}`); }, 15 * 60000);
+})();
+
+// TV: scale the 1024×648 shell (tabs + page) to the screen, centred (zoom keeps text sharp)
+const TV = document.documentElement.classList.contains('fit');
+function fit() {
+  if (!TV) return;
+  const box = $('tv'); if (!box) return;
+  const H = document.body.classList.contains('night') ? 600 : 648;
+  const de = document.documentElement, vw = de.clientWidth || innerWidth, vh = de.clientHeight || innerHeight;
+  if (!vw || !vh) return;
+  const s = Math.min(vw / 1024, vh / H);
+  box.style.zoom = s;
+  box.style.left = ((vw / s - 1024) / 2) + 'px'; box.style.top = ((vh / s - H) / 2 - (H === 600 ? 48 : 0)) + 'px';
+}
+
+// ---------- TV shell: tabs that rotate by themselves; the remote's ◀ ▶ switch them ----------
+const TABS = [{ id: 'app', name: 'Енергія', sec: 45 }, { id: 'details', name: 'Деталі', sec: 25 }, { id: 'church', name: 'Церква', sec: 30 }];
+let tabIdx = 0, tabTimer = 0, manualUntil = 0, lastCritical = false;
+function setupTV() {
+  const tv = document.createElement('div'); tv.id = 'tv';
+  const pages = document.createElement('div'); pages.id = 'pages';
+  const app = $('app'), det = $('details'), ch = $('church'), bar = $('tvbar');
+  app.parentNode.insertBefore(tv, app);
+  tv.append(bar, pages); pages.append(app, det, ch);
+  app.classList.add('page'); bar.hidden = false;
+  for (const p of [det, ch]) { p.hidden = false; p.classList.add('off'); }
+  $('tabs').innerHTML = TABS.map((t, i) => `<div class="tab${i ? '' : ' on'}" data-i="${i}">${t.name}<span class="prog"><i></i></span></div>`).join('');
+  addEventListener('keydown', e => {
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      manualUntil = Date.now() + 120000;
+      showTab((tabIdx + (e.key === 'ArrowRight' ? 1 : TABS.length - 1)) % TABS.length);
+      e.preventDefault();
+    }
+  });
+  addEventListener('resize', fit); fit();
+  [100, 500, 1500, 4000].forEach(t => setTimeout(fit, t));   // WebViews report their final size a moment late
+  addEventListener('scroll', () => { if (scrollX || scrollY) scrollTo(0, 0); }, { passive: true });  // focus must never shift the TV picture
+  const want = { energy: 0, details: 1, church: 2 }[new URLSearchParams(location.search).get('tab')];
+  if (want) manualUntil = Date.now() + 120000;   // opened on a chosen tab: stay there a while
+  showTab(want || 0);
+}
+function critical() { return !!(D && ((D.power && D.power.grid === 'off') || (D.air && D.air.active))); }
+function showTab(i) {
+  tabIdx = i;
+  TABS.forEach((t, j) => $(t.id).classList.toggle('off', j !== i));
+  document.querySelectorAll('#tabs .tab').forEach((el, j) => {
+    el.classList.toggle('on', j === i);
+    const p = el.querySelector('.prog i'); p.style.transition = 'none'; p.style.width = '0';
+  });
+  clearTimeout(tabTimer);
+  const hold = critical() && i === 0 && Date.now() > manualUntil;
+  $('hold').hidden = !hold;
+  const sec = Date.now() < manualUntil ? (manualUntil - Date.now()) / 1000 : TABS[i].sec;
+  if (!hold) {
+    const p = document.querySelectorAll('#tabs .tab')[i].querySelector('.prog i');
+    requestAnimationFrame(() => requestAnimationFrame(() => { p.style.transition = `width ${sec}s linear`; p.style.width = '100%'; }));
+  }
+  tabTimer = setTimeout(nextTab, sec * 1000);
+  if (D && i !== 0) { try { renderTV(); } catch (e) { console.error(e); } }  // fresh numbers when a page appears
+}
+function nextTab() {
+  // During an outage or an air alert the Energy page stays up (the remote can still switch).
+  if (critical() && Date.now() > manualUntil) return showTab(0);
+  showTab((tabIdx + 1) % TABS.length);
+}
+
+// ---------- Details page ----------
+const kv = rows => rows.filter(r => r[1] != null && r[1] !== '').map(([k, v]) => `<span>${k}</span><b>${v}</b>`).join('');
+const n1 = v => v == null ? null : String(Math.round(v * 10) / 10).replace('.', ',');
+function renderTV() {
+  const crit = critical();
+  if (crit !== lastCritical) { lastCritical = crit; if (crit && tabIdx !== 0 && Date.now() > manualUntil) showTab(0); else showTab(tabIdx); }
+  const p = D.power || {}, det = D.details || {}, s = D.schedule || {}, bh = (D.smart || {}).battery_health;
+  $('tvMini').textContent = p.soc != null ? `Батарея ${Math.round(p.soc)}% · ${p.grid === 'off' ? 'світла немає' : 'світло є'}` : '';
+  renderChurchTab();
+  if ($('details').classList.contains('off') && $('details').dataset.drawn) return;  // draw hidden page once, then only when shown
+  $('details').dataset.drawn = 1;
+  drawChart(det.chart || [], (D.history || {}).off_spans || []);
+  // schedule, bigger
+  $('dQueue').textContent = s.queue ? `· черга ${s.queue}` : '';
+  $('dNext').textContent = s.next || '';
+  $('dOff0').textContent = bar($('dBar0'), s.today, true) || 'немає даних';
+  $('dOff1').textContent = bar($('dBar1'), s.tomorrow, false) || 'ще не відомо';
+  // week
+  const w = det.week || {};
+  $('dWOff').innerHTML = w.off_hours != null ? `${n1(w.off_hours)}<small>год без світла</small>` : '–';
+  $('dWeek').innerHTML = kv([['Відключень', w.outages],
+    ['Напруга мін', w.v_min != null ? `${Math.round(w.v_min)} В` : null],
+    ['Напруга сер', w.v_avg != null ? `${Math.round(w.v_avg)} В` : null],
+    ['Напруга макс', w.v_max != null ? `${Math.round(w.v_max)} В` : null]]);
+  // outages list
+  const outs = (w.list || []).slice(0, 6);
+  $('dOuts').innerHTML = outs.length ? outs.map(([a, b]) => `<li class="${b ? '' : 'now'}"><span>${shortWhen(a)}</span><b>${b ? dur(b - a) : dur(D.now - a)}</b></li>`).join('')
+    : '<li><span>За тиждень відключень не було</span></li>';
+  // energy today
+  $('dUse').innerHTML = p.today_use != null ? `${n1(p.today_use)}<small>кВт·год</small>` : '–';
+  $('dEnergy').innerHTML = kv([['З мережі', p.today_grid != null ? `${n1(p.today_grid)} кВт·год` : null],
+    ['Заряджено', p.today_charge != null ? `${n1(p.today_charge)} кВт·год` : null],
+    ['Віддано батареєю', p.today_discharge != null ? `${n1(p.today_discharge)} кВт·год` : null],
+    ['Температура батареї', p.battery_temp != null ? `${Math.round(p.battery_temp)}°` : null],
+    ['Ємність батареї', bh && bh.ready && bh.capacity_kwh ? `${n1(bh.capacity_kwh)} кВт·год${bh.pct_of_rated ? ' · ' + Math.round(bh.pct_of_rated) + '%' : ''}` : null]]);
+  // smart charging
+  const c = det.charge || {};
+  const mode = c.mode === 'on' ? (c.paused ? 'на паузі' : 'увімкнено') : c.mode === 'off' ? 'вимкнено' : (c.mode || '–');
+  $('dAmps').innerHTML = c.amps != null ? `${c.amps}<small>А</small>` : '–';
+  const lv = c.levels || 0;
+  $('dLvl').innerHTML = lv ? Array.from({ length: lv }, (_, i) => `<i class="${i < (c.level || 0) + 1 ? 'on' : ''}"></i>`).join('') : '';
+  $('dCharge').innerHTML = kv([['Режим', mode], ['Рівень', lv ? `${(c.level || 0) + 1} з ${lv}` : null],
+    ['Максимум', c.max_amps != null ? `${c.max_amps} А` : null], ['Ліміт мережі', c.grid_limit_kw != null ? `${n1(c.grid_limit_kw)} кВт` : null]]);
+  $('dStn').innerHTML = (p.stations || []).filter(u => u.soc != null).map(u => `<span class="chip" style="${u.online ? '' : 'opacity:.5'}">${esc(u.name)} · ${Math.round(u.soc)}%</span>`).join('');
+}
+function renderChurchTab() {
+  const c = D.church; if (!c) return;
+  $('cName').textContent = c.name || 'Церква';
+  const now = Date.now() / 1000, items = chItems(now).slice(0, 4);
+  $('cList').innerHTML = items.length ? items.map((e, i) => {
+    const live = e.start <= now, soon = !live && e.start - now <= SOON, span = `${hm(e.start)} – ${hm(chEnd(e))}`;
+    if (i === 0 && live) return `<div class="ev first is-live"><div class="w live"><i class="ldot"></i>Зараз іде</div><div class="t">${esc(e.title)}</div>
+      <div class="c"><span class="tn">${span}</span> · <span id="cLeft">${chLeft(e, now)}</span></div><div class="chbar"><i id="cProg" style="transform:scaleX(${Math.min(1, (now - e.start) / (chEnd(e) - e.start)).toFixed(4)})"></i></div></div>`;
+    if (i === 0 && soon) return `<div class="ev first is-soon"><div class="w soon">Початок через <b id="cCount" class="tn">${mmss(e.start - now)}</b></div><div class="t">${esc(e.title)}</div><div class="c tn">${span}</div></div>`;
+    return `<div class="ev${i ? '' : ' first'}"><div class="w">${esc(shortWhen(e.start))}</div><div class="t">${esc(e.title)}</div>${i === 0 && e.start - now < 86400 ? `<div class="c">Через ${dur(e.start - now)}</div>` : ''}</div>`;
+  }).join('') : '<div class="faint" style="margin-top:14px">Найближчих подій немає</div>';
+}
+function drawChart(pts, spans) {
+  const box = $('dChart'), now = D.now, t0 = now - 86400, W = 600, H = 200;
+  const x = t => ((Math.max(t, t0) - t0) / 86400 * W).toFixed(1);
+  const yv = v => (H - Math.max(0, Math.min(1, (v - 150) / 110)) * H).toFixed(1);      // 150..260 V
+  const ys = v => (H - Math.max(0, Math.min(100, v)) / 100 * H).toFixed(1);             // 0..100 %
+  const maxL = Math.max(1000, ...pts.map(p => p[3] || 0)), yl = v => (H - Math.max(0, v) / maxL * H * .9).toFixed(1);
+  const path = (f, idx, skip) => pts.filter(p => p[idx] != null && !(skip && skip(p))).map((p, i) => `${i ? 'L' : 'M'}${x(p[0])} ${f(p[idx])}`).join(' ');
+  const bands = spans.map(([a, b]) => `<rect x="${x(a)}" y="0" width="${Math.max(1, x(b || now) - x(a))}" height="${H}" fill="rgba(255,77,94,.12)"/>`).join('');
+  const grid = [0, .25, .5, .75, 1].map(f => `<line x1="0" x2="${W}" y1="${f * H}" y2="${f * H}" stroke="rgba(255,255,255,.06)" vector-effect="non-scaling-stroke"/>`).join('');
+  const soc = path(ys, 2), v = path(yv, 1, p => p[1] < 60), l = path(yl, 3);
+  const last = pts.length ? pts[pts.length - 1] : null;
+  box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+    <defs><linearGradient id="dSoc" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#34e08a" stop-opacity=".28"/><stop offset="1" stop-color="#34e08a" stop-opacity="0"/></linearGradient></defs>
+    ${grid}${bands}
+    ${soc ? `<path d="${soc} L${x(last[0])} ${H} L${x(pts.find(p => p[2] != null)[0])} ${H} Z" fill="url(#dSoc)"/><path d="${soc}" fill="none" stroke="#34e08a" stroke-width="2" vector-effect="non-scaling-stroke"/>` : ''}
+    ${l ? `<path d="${l}" fill="none" stroke="#ffb340" stroke-width="1.5" stroke-opacity=".85" vector-effect="non-scaling-stroke"/>` : ''}
+    ${v ? `<path d="${v}" fill="none" stroke="#5ee7f5" stroke-width="2.2" vector-effect="non-scaling-stroke"/>` : ''}
+  </svg>` +
+    [['260 В', 0], ['205', .5], ['150', 1]].map(([t, f]) => `<span class="ax" style="top:${f * 204}px">${t}</span>`).join('') +
+    [0, 6, 12, 18, 24].map(h => `<span class="tx" style="left:calc(34px + (100% - 34px) * ${h / 24})">${hm(t0 + h * 3600)}</span>`).join('') +
+    (pts.length ? '' : '<div class="faint" style="position:absolute;inset:0;display:grid;place-items:center;font-size:14px">Даних ще немає</div>');
+}
+if (TV) setupTV();
+
+document.body.classList.toggle('pre', !/[?&]glass=blur/.test(location.search));
+load(); stream(); tick(); if (!TV) setTimeout(rotate, ROT_MS);
+setTimeout(() => document.body.classList.add('ready'), 4000);  // never stay black if the data is slow
+setInterval(tick, 1000);
+setTimeout(() => location.reload(), 6 * 3600 * 1000);
+</script>
+</body>
+</html>

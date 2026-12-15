@@ -1,0 +1,25 @@
+
+# --- Power stations (EcoFlow, Anker SOLIX). Read-only: nothing is ever changed on them.
+# EcoFlow: developer-eu.ecoflow.com -> sign in with your EcoFlow app account ->
+# Become a developer (approval can take a day or two) -> Security -> create an access key.
+ECOFLOW_ACCESS_KEY=
+ECOFLOW_SECRET_KEY=
+# eu (api-e.ecoflow.com) or us (api-a.ecoflow.com)
+ECOFLOW_REGION=eu
+# Anker SOLIX (unofficial, read by anker_reader.py; run `bash anker-setup.sh` once).
+# Best: a second Anker account that your stations are shared with (Anker app ->
+# station -> Share), so the bot does not log the app out of your main account.
+ANKER_EMAIL=
+ANKER_PASSWORD=
+# Two-letter country of the Anker account
+ANKER_COUNTRY=UA
+# Part of a station's name (or serial) that marks it important: listed first, more alerts.
+STATIONS_IMPORTANT=
+# Hide stations whose name contains any of these (comma-separated)
+STATIONS_HIDE=
+# Low-charge alerts (%) for other stations, and for the important one(s)
+STATIONS_LOW_ALERTS=30,15
+STATIONS_IMPORTANT_ALERTS=50,30,20,10
+# Alert when an important station is offline this long (minutes)
+STATIONS_OFFLINE_MINUTES=15
+STATIONS_POLL_SECONDS=60

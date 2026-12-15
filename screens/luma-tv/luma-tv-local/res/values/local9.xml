@@ -1,0 +1,14 @@
+<resources>
+    <string name="l9_as_of" formatted="false">"as of "</string>
+    <string name="l9_feels" formatted="false">", feels like "</string>
+    <string name="l9_rain" formatted="false">", chance of rain "</string>
+    <string name="l9_church" formatted="false">"Church"</string>
+    <string name="l9_church_loading" formatted="false">"Loading the church page…"</string>
+    <string name="l9_church_error" formatted="false">"The church page can\'t be opened right now. Check the internet and try again."</string>
+    <string name="l9_schedule" formatted="false">"Schedule"</string>
+    <string name="l9_checkin" formatted="false">"Check-in"</string>
+    <string name="l9_church_hint" formatted="false">"OK to fill in · Back to the tabs"</string>
+    <string name="l9_no_events" formatted="false">"No upcoming events"</string>
+    <string name="l9_start_tab" formatted="false">"Start tab"</string>
+    <string name="l9_start_tab_help" formatted="false">"The tab Luma opens on when the TV wakes, after Home and after a restart."</string>
+</resources>

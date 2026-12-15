@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Church donation shown on the Церква tab. After changing donate_url run: python3 tools/make-donate-qr.py -->
+<resources>
+    <string name="donate_url" translatable="false">https://send.monobank.ua/jar/AdTtykFYi1</string>
+    <string name="donate_caption" translatable="false">send.monobank.ua · Банка церкви</string>
+    <string name="donate_card" translatable="false">4874 1000 3299 6772</string>
+</resources>

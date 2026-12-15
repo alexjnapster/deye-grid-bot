@@ -1,0 +1,10 @@
+services:
+  deye-grid-bot:
+    build: .
+    env_file: .env
+    environment:
+      STATE_FILE: /data/state.json
+      HISTORY_FILE: /data/history.db
+    volumes:
+      - ./data:/data
+    restart: unless-stopped

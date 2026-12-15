@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Luma TV Local</string>
+    <string name="home_bridge_label">Luma Home bridge</string>
+    <string name="safe_home_description">Opens Luma when Google TV Home appears while keeping Google TV and Cast services enabled. Observes app window changes only. Does not read screen content or filter remote keys. Turn this service off to return to Google TV.</string>
+    <!-- The home hub page with its key; filled in at build time (build.sh), empty in source. -->
+    <string name="hub_page" translatable="false"></string>
+</resources>

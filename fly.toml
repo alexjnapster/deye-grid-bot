@@ -1,0 +1,27 @@
+# Fly.io config for the Deye grid bot. See FLY.md before the first deploy.
+# Exactly ONE machine may run: two bots polling Telegram fight over updates
+# and both would try to change the inverter's charge current.
+app = "dnipro-power-bot"
+primary_region = "waw"
+
+[build]
+
+[env]
+  MINIAPP_HOST = "0.0.0.0"
+  MINIAPP_PORT = "8787"
+  MINIAPP_URL = "https://dnipro-power-bot.fly.dev/"
+
+[[mounts]]
+  source = "bot_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8787
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = false
+  min_machines_running = 1
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

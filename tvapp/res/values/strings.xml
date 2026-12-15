@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Дім · Енергія</string>
+    <string name="dashboard_url" translatable="false">__DASHBOARD_URL__</string>
+    <string name="dashboard_cloud" translatable="false">__DASHBOARD_CLOUD__</string>
+    <string name="church_dream">Церква · кіоск Дніпро</string>
+</resources>

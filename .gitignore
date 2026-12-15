@@ -1,0 +1,50 @@
+# --- secrets and machine config (never in git) ---
+.env
+.env.*
+!.env.example
+*token*.txt
+cloud/cloud.conf*
+cloud/web_host.txt
+cloud/hub/
+.signing/
+*.keystore
+*.pass
+# --- state the bot and screens write while running ---
+/*.json
+!/whatsnew.json
+history.db*
+*.log
+*.log.*
+.cloud-mirror/
+.bot-in-cloud
+.release/
+.release-mode
+cloud/incoming/
+cloud/selftest/
+cloud/release-check/
+data/
+tests_data/*.tmp
+# --- backups, screenshots, caches, builds ---
+releases/
+backup-*/
+macapp-backup-*/
+cloud-backups/
+drive-outbox/
+screenshots/
+screens-*/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.build/
+build/
+dist/
+*.apk
+*.idsig
+.DS_Store
+.gitignore.pre-git
+# Luma TV: rollback copies, measurements, local-only files
+screens/luma-tv/rollback/
+screens/luma-tv/measure/
+screens/luma-tv/projector/*.txt
+.local/

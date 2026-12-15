@@ -1,0 +1,12 @@
+.env
+.venv/
+__pycache__/
+*.db
+*.json
+!whatsnew.json
+*.log*
+data/
+macapp*/
+screenshots/
+tests_data/
+.pytest_cache/
