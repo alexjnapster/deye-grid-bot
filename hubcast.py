@@ -180,6 +180,7 @@ class Music:
         self.song_at = 0.0
         self.selftest: Dict[str, Any] = {}
         self.playing_url = ""
+        self.loaded_at = 0.0
         threading.Thread(target=self._loop, name="music", daemon=True).start()
 
     def _save(self) -> None:
@@ -198,6 +199,7 @@ class Music:
                     self.sleep_until = 0.0
                     log.info("music: sleep timer ended, stopping")
                     self.act({"op": "stop"})
+                self.adopt()
                 self.watch()
                 if time.time() - self.checked_at > self.CHECK_EVERY:
                     self.checked_at = time.time()
@@ -271,12 +273,14 @@ class Music:
         except Exception:
             pass
 
-    def _wait(self, media: Any, secs: float) -> Optional[str]:
-        """Wait for PLAYING; the last state seen otherwise."""
+    def _wait(self, media: Any, secs: float, old: Any = None) -> Optional[str]:
+        """Wait for PLAYING of the media session our load made (an older session still reporting PLAYING does not
+        count); the last state seen otherwise."""
         end, ps = time.time() + secs, None
         while time.time() < end:
-            ps = getattr(media.status, "player_state", None)
-            if ps == "PLAYING":
+            st = media.status
+            ps = getattr(st, "player_state", None)
+            if ps == "PLAYING" and getattr(st, "media_session_id", None) != old:
                 return ps
             time.sleep(0.2)
         return ps
@@ -286,13 +290,15 @@ class Music:
         The url that plays, or None."""
         logo, meta = self._meta(st)
         for url in self._urls(st)[:2]:
+            old = getattr(media.status, "media_session_id", None)
             try:
                 media.play_media(url, st.get("type") or "audio/mpeg", title=st["name"], thumb=logo or None,
                                  stream_type="LIVE", metadata=meta)
             except Exception as e:
                 log.info("music: load failed on %s (%s)", dev.cast_info.friendly_name, e)
                 continue
-            if self._wait(media, self.GROUP_WAIT) == "PLAYING":
+            if self._wait(media, self.GROUP_WAIT, old) == "PLAYING":
+                self.loaded_at = time.time()
                 self.fails[url] = 0
                 self.dead.discard(url)
                 return url
@@ -300,6 +306,39 @@ class Music:
             log.info("music: %s not PLAYING in %.0f s (%s)", dev.cast_info.friendly_name, self.GROUP_WAIT,
                      getattr(media.status, "player_state", None))
         return None
+
+    def busy_devices(self, names: List[str]) -> List[str]:
+        """Which of these speakers/groups are playing, buffering or paused on anything right now (whoever started it)."""
+        out = []
+        for n in names:
+            d = self.devs.get(n)
+            try:
+                if d is not None and getattr(d.media_controller.status, "player_state", None) in ("PLAYING", "BUFFERING", "PAUSED"):
+                    out.append(n)
+            except Exception:
+                pass
+        return out
+
+    def adopt(self) -> None:
+        """After a hubcast restart: a station of ours still playing on a speaker or group is taken back as now
+        playing (the page shows it, stop works, nothing plays over it)."""
+        if self.playing:
+            return
+        urls = {}
+        for st in self.stations:
+            for u in [st["url"]] + list(st.get("alt") or []):
+                urls[u] = st["id"]
+        for name, d in list(self.devs.items()):
+            try:
+                ms = d.media_controller.status
+                sid = urls.get(getattr(ms, "content_id", None) or "")
+                if sid and getattr(ms, "player_state", None) in ("PLAYING", "BUFFERING", "PAUSED"):
+                    self.playing = {"station": sid, "target": name, "since": time.time(), "mode": "cast", "url": ms.content_id}
+                    self.phase = {"phase": "playing", "station": sid, "at": time.time()}
+                    log.info("music: %s already playing on %s, taken back", sid, name)
+                    return
+            except Exception:
+                continue
 
     def watch(self) -> None:
         """Stall watchdog: what we mean to play is buffering, idle on an error or gone for 15 s → load it again
@@ -321,6 +360,8 @@ class Music:
             return
         if ps == "PAUSED":
             return
+        if ps == "IDLE" and why == "INTERRUPTED" and time.time() - self.loaded_at < 10:
+            return   # the session our own (re)load replaced
         if ps == "IDLE" and why in ("CANCELLED", "INTERRUPTED"):
             log.info("music: stopped elsewhere (%s), letting go", why)
             self.playing, self.phase, self.stall_since = {}, {}, 0.0
@@ -635,9 +676,11 @@ class Music:
         if dev is None:
             return dict(out, err="no such group")
         name = dev.cast_info.friendly_name
-        if self.playing:
-            return dict(out, err="music is playing; not testing over it")
         spk = {m: self.devs[m] for m in self.members.get(name, []) if m in self.devs} or {name: dev}
+        busy = self.busy_devices([name] + list(spk))
+        if self.playing or busy:
+            self.selftest = dict(out, err="music is playing; not testing over it", busy=busy)
+            return self.selftest
         orig = {m: (getattr(c.status, "volume_level", None), getattr(c.status, "volume_muted", False)) for m, c in spk.items()}
         out["orig"] = {m: round(v[0] or 0, 2) for m, v in orig.items()}
         try:
