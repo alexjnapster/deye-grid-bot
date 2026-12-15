@@ -1,0 +1,18 @@
+# Nightly encrypted server backup to Google Drive (cloud/server-drive-backup.sh).
+# @USER@ and @BOT@ are filled in by cloud/server-drive-install.sh.
+[Unit]
+Description=Deye encrypted server backup to Google Drive
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=@USER@
+Environment=HOME=@HOME@
+WorkingDirectory=@BOT@
+ExecStart=/bin/bash @BOT@/cloud/server-drive-backup.sh
+Nice=19
+IOSchedulingClass=idle
+CPUWeight=10
+MemoryMax=200M
+TimeoutStartSec=30min

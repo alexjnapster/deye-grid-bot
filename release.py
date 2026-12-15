@@ -139,7 +139,7 @@ def test_mac(full: bool) -> None:
         if r.returncode:
             die(f"{p.relative_to(SRC)} does not compile:\n{r.stderr[-1500:]}")
     env = dict(os.environ, MPLBACKEND="Agg")
-    for t in TESTS_FAST + (["test_stress.py"] if full else []):      # one file per run: they share an event loop
+    for t in [t for t in TESTS_FAST + ["test_drills.py"] + (["test_stress.py"] if full else []) if (SRC / t).exists()]:      # one file per run: they share an event loop
         r = run([PY, "-m", "pytest", "-q", "-rfE", "-p", "no:cacheprovider", t], check=False, env=env, timeout=1200, cwd=SRC)
         check_failures("mac", r.stdout + r.stderr, r.returncode)
 
@@ -352,6 +352,14 @@ def telegram(text: str) -> None:
 
 
 # ------------------------------------------------------------------ flows ----
+def status_link() -> str:
+    try:
+        host, k = (BOT / "cloud/web_host.txt").read_text().strip(), (BOT / "server_web_token.txt").read_text().strip()
+        return f"\nСтан системи: https://{host}/status?k={urllib.parse.quote(k)}"
+    except OSError:
+        return ""
+
+
 def changed_since(tag: str) -> set[str]:
     return set(git("diff", "--name-only", f"{tag}..HEAD").splitlines()) if tag else {"*"}
 
@@ -374,13 +382,13 @@ def ship(args: list[str], rollback_to: str | None = None) -> None:
         say("Held back (stay as they are, not in this release): " + ", ".join(hold))
     if pend and not rollback_to:
         busy = [f for f in pend if (BOT / f).exists() and time.time() - (BOT / f).stat().st_mtime < 60]
-        if busy and not force:
+        if busy and not force and not dry:
             die("someone is still editing (changed < 60 s ago): " + ", ".join(busy) + "  (wait, or --force)")
         say(f"Pending edits going into this release ({len(pend)}): " + ", ".join(pend[:20]) + (" …" if len(pend) > 20 else ""))
     # what changes, compared with the last release (pending edits included)
     diff = ({f for f in git("diff", "--name-only", prev_tag).splitlines() if not held(f)} | set(pend)) if prev_tag else {"*"}
     if rollback_to:
-        diff = set(git("diff", "--name-only", rollback_to, "HEAD").splitlines()) | set(pend)
+        diff = set(git("diff", "--name-only", rollback_to, "HEAD").splitlines())
     code = {p.relative_to(BOT).as_posix() for p in mirror.code_files()}
     bot_py = {f for f in diff if f in code and f.endswith(".py") and not f.startswith("cloud/") and f != "hubcast.py"} or ("*" in diff and {"*"})
     widget = any(f.startswith("macapp/") for f in diff) or "*" in diff
@@ -391,7 +399,10 @@ def ship(args: list[str], rollback_to: str | None = None) -> None:
         use_src(make_export(pend))
         test_mac(full)
         test_server()
-    else:
+    else:   # ship the old release's own files from a scratch copy; edits in the folder stay untouched
+        tmp = Path(tempfile.mkdtemp(prefix="deye-rollback-"))
+        run(f"git archive {rollback_to} | tar -x -C {shlex.quote(str(tmp))}")
+        use_src(tmp)
         ok(f"tests skipped: {rollback_to} already passed them when it shipped")
     if widget and not rollback_to:
         test_widget()
@@ -402,32 +413,42 @@ def ship(args: list[str], rollback_to: str | None = None) -> None:
 
     ver = next_version()
     backup(prev)
-    if rollback_to:
-        stash = git("stash", "push", "-u", "-m", f"before rollback to {rollback_to}", check=False) if pend else ""
-        if stash and "No local changes" not in stash:
-            say(f"  pending edits saved in git stash ('before rollback to {rollback_to}'); bring back with: git stash pop")
-        files_then = set(git("ls-tree", "-r", "--name-only", rollback_to).splitlines())
-        keep = {"release.py", "release.sh", "release-known-failures.txt", ".gitignore"}   # the tool itself stays current
-        for f in set(git("ls-files").splitlines()) - files_then - keep:
-            git("rm", "-q", "--cached", f); (BOT / f).unlink(missing_ok=True)
-        git("checkout", rollback_to, "--", ".")
-        git("checkout", "HEAD", "--", *sorted(keep))
     VERSION.write_text(ver + "\n")
     if SRC != BOT:
         (SRC / "VERSION").write_text(ver + "\n")
     if rollback_to:
-        git("add", "-A")
+        # the commit holds the old tree (+ new VERSION), the folder keeps everyone's newer edits as pending changes;
+        # Mac-run files (they run from this folder) go back too, with the newer copy kept in releases/
+        idx = BOT / ".git" / "rollback-index"
+        e = dict(os.environ, GIT_INDEX_FILE=str(idx))
+        run(["git", f"--work-tree={SRC}", "add", "-A", "."], env=e)
+        tree = run(["git", "write-tree"], env=e).stdout.strip()
+        idx.unlink(missing_ok=True)
+        msg0 = f"Release {ver} (rollback to {rollback_to})"
+        commit = run(["git", "commit-tree", tree, "-p", "HEAD", "-m",
+                      msg0 + "\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"]).stdout.strip()
+        git("update-ref", "HEAD", commit)
+        git("reset", "-q")
+        saved = BACKUPS / prev / "rolled-back"
+        for f in ("hubcast.py", "cloud/mirror.py", "cloud/watchdog.py", "screens/luma-tv/tv-agent.py"):
+            if f in diff and (SRC / f).exists():
+                saved.mkdir(parents=True, exist_ok=True)
+                if (BOT / f).exists():
+                    shutil.copy2(BOT / f, saved / f.replace("/", "__"))
+                shutil.copy2(SRC / f, BOT / f)
+        git("tag", f"v{ver}")
+        ok(f"committed and tagged v{ver} (= {rollback_to[1:]}); newer edits stay in the folder, unreleased")
     else:   # exactly what was tested: this release's files only (held ones and late edits stay out)
         git("add", "-A", "--", "VERSION", *pend)
         for f in pend:
             if (BOT / f).is_file() and (SRC / f).is_file() and (BOT / f).read_bytes() != (SRC / f).read_bytes():
                 run(["git", "update-index", "--cacheinfo",
                      f"100{oct((SRC / f).stat().st_mode)[-3:]},{run(['git', 'hash-object', '-w', str(SRC / f)]).stdout.strip()},{f}"])
-    msg = f"Release {ver}" + (f" (rollback to {rollback_to})" if rollback_to else "") + "\n\n" + \
-          ("\n".join("- " + f for f in sorted(diff - {'*'})[:60]) or "- first release")
-    git("commit", "-q", "-m", msg + "\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>")
-    git("tag", f"v{ver}")
-    ok(f"committed and tagged v{ver}")
+    if not rollback_to:
+        msg = f"Release {ver}\n\n" + ("\n".join("- " + f for f in sorted(diff - {'*'})[:60]) or "- first release")
+        git("commit", "-q", "-m", msg + "\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>")
+        git("tag", f"v{ver}")
+        ok(f"committed and tagged v{ver}")
 
     try:
         deploy_server(ver, bool(bot_py))
@@ -450,7 +471,7 @@ def ship(args: list[str], rollback_to: str | None = None) -> None:
     say(("✓ every part runs " + ver) if same else "⚠ versions differ: " + json.dumps(s, ensure_ascii=False))
     telegram(f"🔄 Домашня система оновлена: {ver}" + (f" (повернуто до {rollback_to[1:]})" if rollback_to else "") +
              f"\nБот, сервер, Hub і віджет: {'однакова версія ✓' if same else 'версії різні, перевіряю'}"
-             + (("\nТВ: " + "; ".join(notes)) if notes else ""))
+             + (("\nТВ: " + "; ".join(notes)) if notes else "") + status_link())
 
 
 def status(quiet=False) -> dict:

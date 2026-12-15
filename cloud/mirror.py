@@ -231,7 +231,7 @@ class Stream:
 # ---------- up: Mac -> server ----------
 
 REQUEST = re.compile(r"^[a-z0-9_]+\.(request|dismiss)$")                              # delivered once
-COPY_UP = ("church.json", "anker.json")                                                 # sent on change
+COPY_UP = ("church.json", "anker.json", "watchdog.json", "nightly.json")                                               # sent on change
 
 
 def move_up_names() -> list[str]:

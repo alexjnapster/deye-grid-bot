@@ -81,8 +81,8 @@ find_backup() {
   done
   # nothing local: fetch the newest backup + key with rclone, if a gdrive: remote is set up
   if command -v rclone >/dev/null && rclone listremotes 2>/dev/null | grep -qx 'gdrive:'; then
-    local t n; t="$(mktemp -d "${TMPDIR:-/tmp}/deye-dl.XXXXXX")"
-    n="$(rclone lsf gdrive:DeyeBackup --include 'deye-full-*.tar.gz.age' 2>/dev/null | sort | tail -1)"
+    local t n; t="$W/dl"; mkdir -p "$t"   # inside the work dir, so it is wiped with it
+    n="$(rclone lsf --files-only gdrive:DeyeBackup --include 'deye-full-*.tar.gz.age' 2>/dev/null | sort | tail -1)"
     if [[ -n "$n" ]]; then
       echo "  fetching $n from gdrive:DeyeBackup" >&2
       rclone copyto "gdrive:DeyeBackup/$n" "$t/$n" >&2 && \
@@ -207,14 +207,49 @@ server_alive() {
     "systemctl is-active deye-grid-bot" 2>/dev/null | grep -qx active
 }
 
+# A nightly server backup made ON the server (deye-server-*.tar.gz.age, cloud/server-drive-backup.sh) is
+# usually newer than the server part inside the Mac bundle: use it when it is. Looks next to this script,
+# next to the Mac backup, in the current folder and Downloads, then in gdrive:DeyeBackup/server (rclone).
+# Sets SD (state dir) and SYSD (system files dir) on success.
+SERVER_REMOTE="${SERVER_REMOTE:-gdrive:DeyeBackup/server}"
+pick_server_backup() { # $1 = stamp of the bundle's server part (YYYYMMDD-HHMM or empty)
+  local have="${1:-00000000-0000}" f="" n="" d cand src=""
+  for d in "$HERE" "$(dirname "$B")" "$PWD" "$HOME/Downloads"; do
+    cand="$(ls -1 "$d"/deye-server-*.tar.gz.age 2>/dev/null | sort | tail -1 || true)"
+    if [[ -n "$cand" ]] && { [[ -z "$f" ]] || [[ "$(basename "$cand")" > "$(basename "$f")" ]]; }; then f="$cand"; fi
+  done
+  if command -v rclone >/dev/null && rclone listremotes 2>/dev/null | grep -qx "${SERVER_REMOTE%%:*}:"; then
+    n="$(RCLONE_LOG_LEVEL=ERROR rclone lsf --files-only "$SERVER_REMOTE" --include 'deye-server-*.tar.gz.age' 2>/dev/null | sort | tail -1 || true)"
+  fi
+  local lname=""; [[ -n "$f" ]] && lname="$(basename "$f")"
+  if [[ -n "$n" && ( -z "$lname" || "$n" > "$lname" ) ]]; then src="$SERVER_REMOTE/$n"; lname="$n"; f=""; fi
+  [[ -n "$lname" ]] || return 1
+  local st; st="$(echo "$lname" | sed -E 's/^deye-server-([0-9]{8}-[0-9]{4}).*/\1/')"
+  [[ "$st" > "$have" ]] || { ok "server part inside the Mac backup ($have) is as new as $lname: using it"; return 1; }
+  if [[ -n "$src" ]]; then
+    RCLONE_LOG_LEVEL=ERROR rclone copyto "$src" "$W/srvnew.age" || { warn "could not download $src: using the server part inside the Mac backup"; return 1; }
+    f="$W/srvnew.age"
+  fi
+  mkdir -p "$W/srvnew"
+  if ! age -d -i "$ID" "$f" | tar -xzf - -C "$W/srvnew" || ! ( cd "$W/srvnew/deye-server" && shasum -a 256 -c -s MANIFEST.sha256 ); then
+    warn "$lname does not decrypt or is damaged: using the server part inside the Mac backup"; rm -rf "$W/srvnew"; return 1
+  fi
+  SD="$W/srvnew/deye-server/state"; SYSD="$W/srvnew/deye-server/system"
+  ok "using the newer server backup $lname ($( [[ -n "$src" ]] && echo "from $src" || echo "from $(dirname "$f")")) instead of the one inside the Mac backup ($have)"
+}
+
 restore_server() {
   local S="$W/bundle/server" BOT="${MAC_BOT:-${INFO_bot_dir/#$INFO_mac_home/$H}}"
-  [[ -f "$S/server-state.tgz" ]] || die "this backup has no server part"
   [[ -d "$BOT/cloud" ]] || die "restore the Mac part first (it holds the server kit): bash $0"
   step "6. Server"
-  warn "server part: $(cat "$S/SOURCE.txt" 2>/dev/null)"
-  mkdir -p "$W/srv"; tar -xzf "$S/server-state.tgz" -C "$W/srv"
-  local SD; SD="$(ls -d "$W"/srv/deye-backup-* | head -1)"
+  SD=""; SYSD=""
+  local bstamp=""; bstamp="$(grep -oE '[0-9]{8}-[0-9]{4}' "$S/SOURCE.txt" 2>/dev/null | head -1 || true)"
+  if ! pick_server_backup "$bstamp"; then
+    [[ -f "$S/server-state.tgz" ]] || die "this backup has no server part and no deye-server-*.tar.gz.age was found"
+    warn "server part: $(cat "$S/SOURCE.txt" 2>/dev/null)"
+    mkdir -p "$W/srv"; tar -xzf "$S/server-state.tgz" -C "$W/srv"
+    SD="$(ls -d "$W"/srv/deye-backup-* | head -1)"
+  fi
   [[ -f "$SD/.env" ]] || die "server .env missing in the backup"
   if [[ -f "$SD/history.db" ]]; then
     local PYC; PYC="$(command -v python3)"
@@ -227,7 +262,7 @@ restore_server() {
   fi
   [[ "$IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "not an IP address: $IP"
   # shellcheck disable=SC1090
-  source "$S/cloud.conf"
+  if [[ -f "$S/cloud.conf" ]]; then source "$S/cloud.conf"; else source "$BOT/cloud/cloud.conf"; fi
   local OLDIP="$HOST"
   if [[ -n "$DRY" ]]; then
     echo "  [dry-run] would write cloud/cloud.conf HOST=$IP (was $OLDIP) and run: mac-cloud.sh setup, push the server .env + state + history.db, harden, start the bot, start the mirror"
@@ -246,9 +281,11 @@ restore_server() {
   ( cd "$SD" && tar -cf - .env $(ls *.json 2>/dev/null) $( [[ -f history.db ]] && echo history.db ) ) \
     | "${R[@]}" "cd $REMOTE_DIR && rm -f history.db-wal history.db-shm && umask 077 && tar -xmf - && chmod 600 .env && echo unpacked"
   ok "server .env, state and history restored"
-  if [[ -f "$S/server-system.tgz" ]]; then
-    mkdir -p "$W/sys"; tar -xzf "$S/server-system.tgz" -C "$W/sys" 2>/dev/null || true
-    local CFD; CFD="$(ls -d "$W"/sys/.cloudflared "$W"/sys/home/*/.cloudflared 2>/dev/null | head -1 || true)"
+  if [[ -z "$SYSD" && -f "$S/server-system.tgz" ]]; then
+    mkdir -p "$W/sys"; tar -xzf "$S/server-system.tgz" -C "$W/sys" 2>/dev/null || true; SYSD="$W/sys"
+  fi
+  if [[ -n "$SYSD" ]]; then
+    local CFD; CFD="$(ls -d "$SYSD"/.cloudflared "$SYSD"/home/*/.cloudflared 2>/dev/null | head -1 || true)"
     if [[ -n "$CFD" ]]; then tar -C "$(dirname "$CFD")" -cf - .cloudflared | "${R[@]}" "tar -xf - -C ~" && ok "cloudflared settings"; fi
   fi
   $M harden || warn "harden reported a problem (bot still works; see above)"

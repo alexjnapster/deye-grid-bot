@@ -1,0 +1,10 @@
+[Unit]
+Description=Nightly Deye server backup to Google Drive (03:45 Kyiv)
+
+[Timer]
+OnCalendar=*-*-* 03:45:00 Europe/Kyiv
+Persistent=true
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

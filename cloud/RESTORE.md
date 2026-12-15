@@ -39,6 +39,16 @@ public key `~/.ssh/oracle_bot_free.pub` (also shown by the script). Then on the 
 
 It installs the bot, puts back the server's .env, state and history, starts it and the mirror.
 
+## Server backups made on the server
+
+Once installed (`bash ~/Developer/deye-grid-bot/cloud/server-drive-install.sh`), the server also makes its
+own encrypted backup every night at 03:45 into `DeyeBackup/server/deye-server-*.tar.gz.age`, so it
+keeps working with the Mac off. Only the Mac key / your passphrase opens them. `restore-all.sh server`
+uses the newest one automatically when it is newer than the server part inside the Mac backup (it
+looks next to the script, in Downloads, and in `gdrive:DeyeBackup/server`); for a browser restore,
+also download the newest `server/deye-server-*.tar.gz.age` into the same folder. The Mac checks the
+newest one every night (`drive-backup.sh check-server`) and warns if it is older than 36 h or damaged.
+
 ## Both died
 
     cd ~/Downloads && bash restore-all.sh all <new server IP>
