@@ -129,6 +129,8 @@ class Timers:
                 else:
                     t["left"] = max(5, t["left"] + d)
                 t["total"] = max(t["total"], t["left"] if t["state"] == "pause" else round(t["ends"] - now))
+            elif op == "restart" and t["state"] in ("run", "pause", "ring"):   # from its original time again
+                t.update(state="run", ends=now + t["total"], left=t["total"])
             elif op in ("cancel", "ack"):
                 self.items.remove(t)
             else:
@@ -167,6 +169,17 @@ class Music:
         self.group_at = 0.0                   # when hubcast last ran our app on a group (the Hub leads it)
         self.group_end = 0.0                  # when hubcast itself closed that group session
         self.page_msg: Optional[Dict[str, Any]] = None
+        # reliability: what the page shows (starting → playing | error), the stall watchdog, dead streams, live song
+        self.phase: Dict[str, Any] = {}
+        self.stall_since = 0.0
+        self.heals: List[float] = []          # automatic reconnects (at most 3 in 10 min)
+        self.fails: Dict[str, int] = {}       # url -> failed checks in a row
+        self.dead: set = set()                # urls that failed twice in a row (skipped; a station with none left is hidden)
+        self.checked_at = 0.0
+        self.song = ""                        # StreamTitle of the playing station (ICY), when it sends one
+        self.song_at = 0.0
+        self.selftest: Dict[str, Any] = {}
+        self.playing_url = ""
         threading.Thread(target=self._loop, name="music", daemon=True).start()
 
     def _save(self) -> None:
@@ -185,9 +198,151 @@ class Music:
                     self.sleep_until = 0.0
                     log.info("music: sleep timer ended, stopping")
                     self.act({"op": "stop"})
+                self.watch()
+                if time.time() - self.checked_at > self.CHECK_EVERY:
+                    self.checked_at = time.time()
+                    threading.Thread(target=self.check_streams, name="music-check", daemon=True).start()
+                if self.playing and time.time() - self.song_at > 30:
+                    self.song_at = time.time()
+                    threading.Thread(target=self._song, name="music-song", daemon=True).start()
             except Exception as e:
                 log.info("music: %s", e)
-            time.sleep(10)
+            time.sleep(self.TICK)
+
+    TICK = 3.0
+    STALL = 15.0          # buffering/idle this long while we mean to play → reconnect
+    CHECK_EVERY = 1800.0  # station health check
+    UA = {"User-Agent": "Mozilla/5.0 hubcast", "Icy-MetaData": "1"}
+
+    def _urls(self, st: Dict[str, Any]) -> List[str]:
+        """The station's stream and its alternates (stations.json "alt"), dead ones last."""
+        urls = [st["url"]] + [u for u in (st.get("alt") or []) if isinstance(u, str)]
+        return [u for u in urls if u not in self.dead] + [u for u in urls if u in self.dead]
+
+    def probe(self, url: str, timeout: float = 6.0) -> Tuple[bool, str]:
+        """Is the stream alive (some audio bytes within the timeout)? Also its ICY song title, when it has one."""
+        try:
+            r = urllib.request.urlopen(urllib.request.Request(url, headers=self.UA), timeout=timeout)
+            with r:
+                mi = int(r.headers.get("icy-metaint") or 0)
+                if not 0 < mi <= 65536:
+                    return bool(r.read(2048)), ""
+                data = r.read(mi + 1)
+                if len(data) < mi + 1:
+                    return bool(data), ""
+                meta = r.read(data[mi] * 16).decode("utf-8", "replace") if data[mi] else ""
+                m = re.search(r"StreamTitle='(.*?)';", meta)
+                return True, (m.group(1).strip() if m else "")
+        except Exception:
+            return False, ""
+
+    def check_streams(self) -> None:
+        bad = []
+        for st in list(self.stations):
+            for u in [st["url"]] + list(st.get("alt") or []):
+                ok, _ = self.probe(u)
+                self.fails[u] = 0 if ok else self.fails.get(u, 0) + 1
+                (self.dead.discard if ok else (self.dead.add if self.fails[u] >= 2 else (lambda _u: None)))(u)
+                if not ok:
+                    bad.append(st["id"])
+        log.info("music: stream check, %d stations, %d not answering%s", len(self.stations), len(set(bad)),
+                 (": " + ",".join(sorted(set(bad)))) if bad else "")
+
+    def hidden(self) -> List[str]:
+        """Stations with no live stream left (hidden on the page until a check finds them again)."""
+        return [st["id"] for st in self.stations if all(u in self.dead for u in [st["url"]] + list(st.get("alt") or []))]
+
+    def _song(self) -> None:
+        st = self.station(self.playing.get("station") or "")
+        if st is None:
+            return
+        url = self.playing.get("url") or st["url"]
+        ok, title = self.probe(url, 5.0)
+        if ok and title != self.song:
+            self.song = title[:160]
+            self._notify()
+
+    def _notify(self) -> None:
+        """Push the music state to our page (now playing, phase, volumes) without waiting for it to ask."""
+        if self.to_page is None:
+            return
+        try:
+            self.to_page({"music": self.state()})
+        except Exception:
+            pass
+
+    def _wait(self, media: Any, secs: float) -> Optional[str]:
+        """Wait for PLAYING; the last state seen otherwise."""
+        end, ps = time.time() + secs, None
+        while time.time() < end:
+            ps = getattr(media.status, "player_state", None)
+            if ps == "PLAYING":
+                return ps
+            time.sleep(0.2)
+        return ps
+
+    def _play_on(self, dev: Any, media: Any, st: Dict[str, Any]) -> Optional[str]:
+        """Load the station on one device, trying its alternate stream when the first is not PLAYING in time.
+        The url that plays, or None."""
+        logo, meta = self._meta(st)
+        for url in self._urls(st)[:2]:
+            try:
+                media.play_media(url, st.get("type") or "audio/mpeg", title=st["name"], thumb=logo or None,
+                                 stream_type="LIVE", metadata=meta)
+            except Exception as e:
+                log.info("music: load failed on %s (%s)", dev.cast_info.friendly_name, e)
+                continue
+            if self._wait(media, self.GROUP_WAIT) == "PLAYING":
+                self.fails[url] = 0
+                self.dead.discard(url)
+                return url
+            self.fails[url] = self.fails.get(url, 0) + 1
+            log.info("music: %s not PLAYING in %.0f s (%s)", dev.cast_info.friendly_name, self.GROUP_WAIT,
+                     getattr(media.status, "player_state", None))
+        return None
+
+    def watch(self) -> None:
+        """Stall watchdog: what we mean to play is buffering, idle on an error or gone for 15 s → load it again
+        (3 times in 10 min at most). Stopped or replaced by someone else (the Google Home app, voice) → let go."""
+        if not self.playing or self.playing.get("paused") or self.phase.get("phase") == "starting":
+            self.stall_since = 0.0
+            return
+        name = self.playing.get("target", "")
+        dev = self.devs.get(name) if self.playing.get("mode") != "fallback" else self._fallback_dev()
+        if dev is None:
+            return
+        ms = self._media(name, dev).status
+        ps, why = getattr(ms, "player_state", None), getattr(ms, "idle_reason", None)
+        if ps == "PLAYING":
+            if self.phase.get("phase") != "playing":
+                self.phase = dict(self.phase, phase="playing", err="")
+                self._notify()
+            self.stall_since = 0.0
+            return
+        if ps == "PAUSED":
+            return
+        if ps == "IDLE" and why in ("CANCELLED", "INTERRUPTED"):
+            log.info("music: stopped elsewhere (%s), letting go", why)
+            self.playing, self.phase, self.stall_since = {}, {}, 0.0
+            self._notify()
+            return
+        now = time.time()
+        if not self.stall_since:
+            self.stall_since = now
+            return
+        if now - self.stall_since < self.STALL:
+            return
+        self.heals = [t for t in self.heals if now - t < 600]
+        self.stall_since = 0.0
+        if len(self.heals) >= 3:
+            log.info("music: stream keeps stalling, giving up")
+            self.phase = {"phase": "error", "err": "Станція не відповідає", "at": now}
+            self._notify()
+            return
+        self.heals.append(now)
+        log.info("music: stalled %.0f s (%s %s), reconnecting", self.STALL, ps, why or "")
+        threading.Thread(target=self.act, args=({"op": "play", "target": name, "station": self.playing.get("station"),
+                                                 "heal": 1},), daemon=True).start()
 
     def discover(self) -> None:
         import pychromecast
@@ -279,16 +434,10 @@ class Music:
             rx.send_message({"k": k, "group": name})
         except Exception as e:
             log.info("music: group key not sent (%s)", e)
-        logo, meta = self._meta(st)
-        media.play_media(st["url"], st.get("type") or "audio/mpeg", title=st["name"], thumb=logo or None,
-                         stream_type="LIVE", metadata=meta)
-        end = time.time() + self.GROUP_WAIT
-        while time.time() < end:
-            time.sleep(0.5)
-            if getattr(media.status, "player_state", None) == "PLAYING":
-                return True
-        log.info("music: %s did not reach PLAYING in %.0f s (%s)", name, self.GROUP_WAIT,
-                 getattr(media.status, "player_state", None))
+        url = self._play_on(dev, media, st)
+        if url:
+            self.playing_url = url
+            return True
         self._stop_group(name)
         return False
 
@@ -351,9 +500,11 @@ class Music:
             ms = self._media(self.playing.get("target", ""), t).status
             md = getattr(ms, "media_metadata", None) or {}
             now = dict(self.playing, state=getattr(ms, "player_state", "UNKNOWN"), title=md.get("title") or "",
-                       artist=md.get("artist") or md.get("subtitle") or "")
-        return {"targets": targets, "now": now, "sleep_until": self.sleep_until,
-                "last": {k: self.saved.get(k) for k in ("station", "target")}, "ok": bool(self.stations)}
+                       artist=md.get("artist") or md.get("subtitle") or "", song=self.song)
+            now.pop("url", None)
+        return {"targets": targets, "now": now, "sleep_until": self.sleep_until, "phase": self.phase,
+                "hidden": self.hidden(), "last": {k: self.saved.get(k) for k in ("station", "target")},
+                "ok": bool(self.stations)}
 
     def act(self, a: Dict[str, Any]) -> Dict[str, Any]:
         op = str(a.get("op") or "")
@@ -365,28 +516,52 @@ class Music:
                 return {"error": "no station or speaker"}
             if self.playing.get("target") and (self.playing["target"] != name or self.playing.get("mode") == "fallback"):
                 self.act({"op": "stop"})
-            mode = "cast"
+            t0 = time.time()
+            self.phase = {"phase": "starting", "station": st["id"], "at": t0}
+            self.song, self.song_at, self.playing_url = "", 0.0, ""
+            self._notify()
+            mode, url = "cast", None
             if self.hub.cfg.cast_app and self._has_hub(name):
                 mode = "group" if self._play_group(name, dev, st) else "fallback"
+                url = self.playing_url if mode == "group" else None
             if mode == "fallback":
                 fb = self._fallback_dev()
                 if fb is None:
+                    self.phase = {"phase": "error", "err": "Колонки недоступні", "at": time.time()}
                     return dict(self.state(), error="група не запустилась")
-                logo, meta = self._meta(st)
-                fb.media_controller.play_media(st["url"], st.get("type") or "audio/mpeg", title=st["name"],
-                                               thumb=logo or None, stream_type="LIVE", metadata=meta)
+                url = self._play_on(fb, fb.media_controller, st)
                 self.dmr_at = time.time()
-                self._page_audio(st)
-                log.info("music: fallback to %s and the Hub's own audio", fb.cast_info.friendly_name)
+                if url:
+                    self._page_audio(dict(st, url=url))
+                    log.info("music: fallback to %s and the Hub's own audio", fb.cast_info.friendly_name)
             elif mode == "cast":
-                logo, meta = self._meta(st)
-                dev.media_controller.play_media(st["url"], st.get("type") or "audio/mpeg", title=st["name"],
-                                                thumb=logo or None, stream_type="LIVE", metadata=meta)
                 self.dmr_at = time.time()
-            self.playing = {"station": st["id"], "target": name, "since": time.time(), "mode": mode}
+                url = self._play_on(dev, dev.media_controller, st)
+                if url is None and dev.cast_info.cast_type == "group":
+                    # the group did not start: each of its speakers on its own (not in sync, but sound)
+                    solo = [self.devs[m] for m in self.members.get(name, []) if m in self.devs
+                            and self.devs[m].cast_info.cast_type == "audio"]
+                    for d in solo:
+                        u = self._play_on(d, d.media_controller, st)
+                        url = url or u
+                    if url:
+                        mode = "solo"
+                        log.info("music: group %s did not start, playing on its %d speakers one by one", name, len(solo))
+            if url is None:
+                self.phase = {"phase": "error", "err": "Станція не запустилась", "station": st["id"], "at": time.time()}
+                log.info("music: %s did not start on %s", st["id"], name)
+                self._notify()
+                return dict(self.state(), error="станція не запустилась")
+            ms_ = int((time.time() - t0) * 1000)
+            self.playing = {"station": st["id"], "target": name, "since": self.playing.get("since") if a.get("heal") and
+                            self.playing.get("station") == st["id"] else time.time(), "mode": mode, "url": url}
+            self.phase = {"phase": "playing", "station": st["id"], "at": time.time(), "ms": ms_}
+            self.stall_since = 0.0
             self.saved.update(station=st["id"], target=name)
             self._save()
-            log.info("music: playing a station on %s (%s)", name, mode)
+            log.info("music: playing a station on %s (%s) in %d ms", name, mode, ms_)
+            self.song_at = 0.0
+            self._notify()
         elif op in ("next", "prev"):
             ids = [x["id"] for x in self.stations]
             cur = self.playing.get("station") or self.saved.get("station") or (ids[0] if ids else "")
@@ -404,19 +579,36 @@ class Music:
                 except Exception:
                     pass
                 self._page_audio(None)
+            elif mode == "solo":
+                for m in self.members.get(name, []):
+                    try:
+                        self.devs[m].media_controller.stop()
+                    except Exception:
+                        pass
             else:
                 try:
                     dev.media_controller.stop()
                 except Exception:
                     pass
-            self.playing, self.sleep_until = {}, 0.0
+            self.playing, self.sleep_until, self.phase, self.song = {}, 0.0, {}, ""
         elif op == "pause" and dev is not None:
             self._media(name, dev).pause()
+            if self.playing:
+                self.playing["paused"] = True
         elif op == "resume" and dev is not None:
             self._media(name, dev).play()
+            self.playing.pop("paused", None)
         elif op == "vol" and dev is not None:
             v = max(0.0, min(self.VMAX, float(a.get("level") or 0)))
-            dev.set_volume(v)
+            for _ in range(2):   # set, then confirm with the level the speaker itself reports (one retry)
+                dev.set_volume(v)
+                end = time.time() + 1.5
+                while time.time() < end and abs((getattr(dev.status, "volume_level", None) or -1) - v) > 0.015:
+                    time.sleep(0.05)
+                if abs((getattr(dev.status, "volume_level", None) or -1) - v) <= 0.015:
+                    break
+            else:
+                log.info("music: %s did not confirm volume %.2f", name, v)
             self.saved.setdefault("vols", {})[name] = v
             self._save()
         elif op == "mute" and dev is not None:
@@ -426,7 +618,73 @@ class Music:
             self.sleep_until = time.time() + m * 60 if 0 < m <= 240 else 0.0
         elif op == "rescan":
             self.found_at = 0.0
+        elif op == "retry":
+            return self.act({"op": "play", "target": name, "station": self.phase.get("station") or self.saved.get("station")})
         return self.state()
+
+    def run_selftest(self, target: str = "", vol: float = 0.15, secs: float = 10.0) -> Dict[str, Any]:
+        """A quiet end-to-end check on the real speakers: every speaker of the group to 15 %, the saved (or first
+        live) station through the normal play path, the time to PLAYING, each speaker's volume nudged and confirmed
+        from its own report, stop after ~10 s, every volume put back. Never while something is playing."""
+        out: Dict[str, Any] = {"at": time.time(), "ok": False}
+        end = time.time() + 25
+        while not self.devs and time.time() < end:   # first use: speakers are still being found
+            time.sleep(0.5)
+        name = target or self.hub.cfg.music_fallback
+        dev = self.devs.get(name) or next((c for n, c in self.devs.items() if n.strip() == name.strip()), None)
+        if dev is None:
+            return dict(out, err="no such group")
+        name = dev.cast_info.friendly_name
+        if self.playing:
+            return dict(out, err="music is playing; not testing over it")
+        spk = {m: self.devs[m] for m in self.members.get(name, []) if m in self.devs} or {name: dev}
+        orig = {m: (getattr(c.status, "volume_level", None), getattr(c.status, "volume_muted", False)) for m, c in spk.items()}
+        out["orig"] = {m: round(v[0] or 0, 2) for m, v in orig.items()}
+        try:
+            for c in spk.values():
+                c.set_volume_muted(False)
+                c.set_volume(vol)
+            sid = self.saved.get("station") if self.saved.get("station") not in self.hidden() else None
+            sid = sid or next((s["id"] for s in self.stations if s["id"] not in self.hidden()), "")
+            t0 = time.time()
+            r = self.act({"op": "play", "target": name, "station": sid})
+            out.update(station=sid, play_ms=int((time.time() - t0) * 1000), mode=self.playing.get("mode"),
+                       phase=self.phase.get("phase"), error=r.get("error"))
+            vols = {}
+            for m, c in spk.items():
+                want = round(max(0.05, vol - 0.03), 2)
+                ta = time.time()
+                self.act({"op": "vol", "target": m, "level": want})
+                vols[m] = {"want": want, "got": round(getattr(c.status, "volume_level", 0) or 0, 2),
+                           "ms": int((time.time() - ta) * 1000)}
+                c.set_volume(vol)
+            out["vols"] = vols
+            end = t0 + secs
+            while time.time() < end:
+                time.sleep(0.5)
+            out["state_at_stop"] = self._media(name, dev).status.player_state if self.playing else None
+            out["ok"] = out["phase"] == "playing" and all(abs(v["got"] - v["want"]) <= 0.02 for v in vols.values())
+        except Exception as e:
+            out["err"] = str(e)[:200]
+        finally:
+            try:
+                self.act({"op": "stop", "target": name})
+            except Exception:
+                pass
+            time.sleep(1)
+            for m, c in spk.items():
+                v, mu = orig[m]
+                try:
+                    if v is not None:
+                        c.set_volume(v)
+                    c.set_volume_muted(bool(mu))
+                except Exception:
+                    pass
+            time.sleep(1.5)
+            out["restored"] = {m: round(getattr(c.status, "volume_level", 0) or 0, 2) for m, c in spk.items()}
+        self.selftest = out
+        log.info("music selftest: %s", json.dumps(out, ensure_ascii=False))
+        return out
 
 
 def hub_file() -> Path:
@@ -2181,6 +2439,18 @@ def make_handler(hub: Hub, key: str):
                     _SEEN[("tap", ip)] = time.time()
                     log.info("hub tap from %s on %s", ip, re.sub(r"[^\w.\-]", "", (q.get("on") or ["?"])[0])[:40])
                 return self._send(204, b"", "text/plain")
+            if u.path == "/api/music/selftest" and ip == "127.0.0.1":   # quiet speaker check, from this Mac only
+                sup = getattr(hub, "sup", None)
+                if sup is None:
+                    return self._send(503, b"no music", "text/plain")
+                mu = sup._music()
+                if (q.get("go") or [""])[0] == "1":
+                    if mu.selftest.get("running"):
+                        return self._send(409, b"running", "text/plain")
+                    mu.selftest = {"running": True, "at": time.time()}
+                    tgt = (q.get("target") or [""])[0][:64]
+                    threading.Thread(target=mu.run_selftest, args=(tgt,), daemon=True, name="music-selftest").start()
+                return self._send(200, json.dumps(mu.selftest, ensure_ascii=False).encode(), "application/json; charset=utf-8")
             if u.path == "/api/songs":
                 v = hub.songs.index.get() or {"books": [], "sets": []}
                 return self._send(200, json.dumps(v, ensure_ascii=False).encode(), "application/json; charset=utf-8")
@@ -2223,6 +2493,7 @@ class Supervisor:
 
     def __init__(self, hub: Hub, key: str):
         self.hub, self.key = hub, key
+        hub.sup = self   # the web handler reaches the music through this (the speaker self-test)
         self.cast = None
         self.dash = None
         self.rx = None

@@ -611,7 +611,12 @@ body.lite .fpair .code i { animation: none; }
 .tset { border-radius: 24px; padding: 14px; background: linear-gradient(160deg, rgba(255,255,255,.085), rgba(255,255,255,.03));
   box-shadow: inset 0 0 0 1px rgba(255,255,255,.11); display: grid; grid-template-columns: 64px 1fr 64px; grid-template-rows: auto 54px; gap: 12px; align-items: center; }
 .tset .rnd { width: 64px; height: 64px; border-radius: 50%; }
-.tset .disp.bump { animation: tBump .32s var(--spring); } @keyframes tBump { 40% { transform: scale(1.06); } }
+.tset .dcol { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.treset { height: 34px; padding: 0 14px; display: inline-flex; align-items: center; gap: 6px; border-radius: 17px; font-size: 14.5px; font-weight: 700; color: var(--ink2);
+  background: rgba(255,255,255,.08); box-shadow: inset 0 0 0 1px rgba(255,255,255,.14); }
+.treset .ic { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.tset .disp.shake { animation: tShake .42s var(--ease); } @keyframes tShake { 20% { transform: translateX(-7px); opacity: .6; } 45% { transform: translateX(6px); } 70% { transform: translateX(-3px); } }
+.tset .disp.bump, .trow .left.bump { animation: tBump .32s var(--spring); } .trow .left { display: inline-block; } @keyframes tBump { 40% { transform: scale(1.06); } }
 .trow.in { animation: tIn .55s var(--spring) both; } @keyframes tIn { from { opacity: 0; transform: translateY(16px) scale(.96); } }
 .trow.out { animation: tOut .32s var(--ease) both; pointer-events: none; } @keyframes tOut { to { opacity: 0; transform: translateX(28px) scale(.97); } }
 .tkit .tk.fire, .tdur .tb.fire, .tset .go.fire { animation: tFire .45s var(--spring); } @keyframes tFire { 30% { transform: scale(.93); } 70% { transform: scale(1.03); } }
@@ -620,18 +625,18 @@ body.lite .trow.in, body.lite .trow.out, body.lite .tset .disp.bump, body.lite .
 .tset .row { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(4, 1fr) 1.5fr; gap: 8px; height: 54px; }
 .tset .row .tb { font-size: 17px; border-radius: 16px; }
 .tlist { flex: 1; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; min-height: 0; }
-.trow { display: grid; grid-template-columns: 52px 1fr auto 60px 56px 56px; align-items: center; gap: 10px; padding: 8px 8px 8px 10px; border-radius: 20px; min-height: 72px;
+.trow { display: grid; grid-template-columns: 44px 1fr auto 46px 56px 46px 46px; align-items: center; gap: 7px; padding: 8px 8px 8px 10px; border-radius: 20px; min-height: 72px;
   background: linear-gradient(160deg, rgba(255,255,255,.08), rgba(255,255,255,.03)); box-shadow: inset 0 0 0 1px rgba(255,255,255,.1); flex: none; }
-.trow .rg { width: 52px; height: 52px; transform: rotate(-90deg); }
+.trow .rg { width: 44px; height: 44px; transform: rotate(-90deg); }
 .trow .rg circle { fill: none; stroke-width: 5; } .trow .rg .bg { stroke: rgba(255,255,255,.1); }
 .trow .rg .fg { stroke: #ffb340; stroke-linecap: round; stroke-dasharray: 138.2; transition: stroke-dashoffset 1s linear; }
 .trow b { font-size: 17px; font-weight: 680; line-height: 1.2; overflow-wrap: anywhere; }
-.trow .left { font-size: 32px; font-weight: 760; font-variant-numeric: tabular-nums; letter-spacing: -.025em; color: #ffd79a; }
+.trow .left { font-size: 28px; font-weight: 760; font-variant-numeric: tabular-nums; letter-spacing: -.025em; color: #ffd79a; }
 .trow.pause .left { color: var(--ink2); } .trow.pause .rg .fg { stroke: rgba(255,255,255,.35); }
-.trow .tb { height: 56px; font-size: 16px; border-radius: 16px; }
+.trow .tb { height: 52px; font-size: 15px; border-radius: 15px; padding: 0; }
 .trow.ring { background: linear-gradient(160deg, rgba(255,77,94,.30), rgba(255,77,94,.12)); box-shadow: inset 0 0 0 1px rgba(255,77,94,.55); }
 .trow.ring .left { color: #fff; } .trow.ring .rg .fg { stroke: #ff6b78; }
-.trow.ring .tb.go { grid-column: span 3; background: #fff; color: #2a0a10; box-shadow: none; }
+.trow.ring .tb.go { grid-column: span 4; background: #fff; color: #2a0a10; box-shadow: none; }
 .trow.last .left { animation: tPulse 1s ease-in-out infinite; }
 @keyframes tPulse { 50% { opacity: .55; } }
 .tnone { flex: 1; display: flex; align-items: center; justify-content: center; gap: 10px; border-radius: 20px; color: var(--ink2); font-size: 17px; font-weight: 600;
@@ -833,7 +838,7 @@ body.gl:not(.night) #g.solo { grid-template-columns: minmax(0,1fr) 0; column-gap
 .gchart i.o { background: linear-gradient(180deg, #ff9a8a, rgba(138,43,43,.75)); }
 .gchips { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
 .gchip { display: inline-flex; align-items: center; gap: 10px; height: 48px; padding: 0 18px; border-radius: 18px; font-size: 18px; font-weight: 640; white-space: nowrap; }
-.gchip .ic { color: var(--ink2); }
+.gchip .ic { color: var(--ink2); } .gchip b.gtl { color: #ffd79a; font-variant-numeric: tabular-nums; }
 /* the stack */
 .gs { display: flex; flex-direction: column; gap: 14px; min-height: 0; }
 .gtile { flex: 1; min-height: 0; border-radius: 26px; padding: 14px 20px; display: flex; flex-direction: column; justify-content: center; gap: 5px; overflow: hidden; }
@@ -847,6 +852,10 @@ body.gl:not(.night) #g.solo { grid-template-columns: minmax(0,1fr) 0; column-gap
 #g.rib .gr { display: flex; }
 .gr > div { display: flex; align-items: center; gap: 14px; padding: 0 10px 0 12px; border-radius: 22px; font-size: 18px; font-weight: 650; min-width: 0; }
 .gr .now { flex: 1; } .gr .now .nm { font-size: 17px; line-height: 1.15; overflow-wrap: anywhere; min-width: 0; }
+.gr .now .nm small { display: block; font-size: 13.5px; font-weight: 600; color: var(--ink2); margin-top: 2px; }
+.mhero.starting .sub { color: #ffd79a; animation: tPulse 1.2s ease-in-out infinite; }
+.mhero.err .sub { color: #ff9aa5; }
+#mretry { margin-top: 2px; height: 42px; padding: 0 18px; gap: 8px; border-radius: 21px; font-size: 15.5px; font-weight: 700; background: rgba(255,255,255,.92); color: #0b0d14; display: inline-flex; align-items: center; animation: prIn .4s var(--spring) both; }
 .gr .now em { font-style: normal; color: var(--ink2); font-weight: 520; white-space: nowrap; }
 .gr .art { width: 42px; height: 42px; border-radius: 12px; background: rgba(255,255,255,.1) center/cover; flex: none; box-shadow: 0 6px 16px rgba(0,0,0,.35); }
 .gr .tm { width: 236px; padding: 0 18px; } .gr .tm b { font-variant-numeric: tabular-nums; margin-left: auto; }
@@ -886,7 +895,30 @@ body.gl:not(.night) #g.solo { grid-template-columns: minmax(0,1fr) 0; column-gap
 #g[data-s="timer"] .gbig { font-size: 168px; }
 #g[data-s="timer"].ring .gbig { animation: gRing 1s ease-in-out infinite; }
 @keyframes gRing { 50% { opacity: .55; } }
-/* the page header on every big view: ‹ Назад and ⌂ */
+/* ⌂ Додому + 📌 pin: one fixed spot, top-left, on every screen except home (there only the pin, same spot) */
+#hnav { position: fixed; left: 24px; top: 20px; z-index: 95; display: none; gap: 10px; align-items: center; }
+body.gl #hnav { display: flex; }
+#hnav .hb { position: relative; height: 44px; min-width: 44px; padding: 0 16px; display: flex; align-items: center; justify-content: center; gap: 8px;
+  border-radius: 22px; font-size: 17px; font-weight: 700; color: #fff; background: rgba(28,32,44,.82); box-shadow: inset 0 1px 0 rgba(255,255,255,.22), inset 0 0 0 1px rgba(255,255,255,.2), 0 6px 18px rgba(0,0,0,.35);
+  transition: opacity .3s var(--ease), transform .35s var(--spring), background .25s; }
+#hnav .hb::after { content: ''; position: absolute; inset: -8px -5px; }   /* a 60 px tap area around a small pill */
+#hnav .hb .ic { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+#hnav .hpin { padding: 0; width: 44px; }
+#hnav .hhome { background: linear-gradient(160deg, rgba(92,150,255,.55), rgba(60,90,200,.45)); box-shadow: inset 0 1px 0 rgba(255,255,255,.35), inset 0 0 0 1px rgba(160,200,255,.55), 0 6px 18px rgba(0,0,0,.35); }
+#hnav .hhome::before { content: ''; position: absolute; inset: -4px; border-radius: 26px; box-shadow: 0 0 18px 4px rgba(110,170,255,.75); opacity: .25; animation: hGlow 3s ease-in-out infinite; pointer-events: none; }
+#hnav.fresh .hhome::before { animation: hGlowIn 1s ease-in-out 4, hGlow 3s ease-in-out 4s infinite; }
+@keyframes hGlow { 50% { opacity: .9; transform: scale(1.06); } }
+@keyframes hGlowIn { 50% { opacity: 1; transform: scale(1.14); } }
+body.night #hnav .hhome::before, body.alert #hnav .hhome::before, body.lite #hnav .hhome::before { animation: none; opacity: .5; }
+#hnav.home .hhome { display: none; }
+#hnav .hpin.on { background: linear-gradient(160deg, #ffd27a, #ffb340); color: #1b1406; box-shadow: inset 0 1px 0 rgba(255,255,255,.5), 0 0 16px rgba(255,190,80,.55); }
+#hnav .hpin.on .ic { transform: rotate(-30deg); }
+#hnav .hpin .ic { transition: transform .35s var(--spring); }
+#htoast { position: fixed; left: 50%; top: 22px; z-index: 96; transform: translate(-50%, -12px); opacity: 0; pointer-events: none; padding: 10px 20px; border-radius: 20px;
+  background: rgba(20,22,30,.92); box-shadow: inset 0 0 0 1px rgba(255,255,255,.18); font-size: 17px; font-weight: 700; transition: opacity .25s, transform .35s var(--spring); }
+#htoast.on { opacity: 1; transform: translate(-50%, 0); }
+body.gl #view .vnav { display: none !important; }
+/* the page header on every big view (kept for the TV, which has no ⌂ pill) */
 #view .vnav { position: absolute; left: 24px; top: 20px; display: none; gap: 10px; z-index: 2; }
 body.gl #view .vnav { display: flex; }
 body.gl #view .vin { padding-top: 2px; }
@@ -907,8 +939,8 @@ body.still #g .geq i, body.lite #g .geq i { animation: none; }
 #door.on .dc { transform: none; }
 #door .dimg { border-radius: 20px; background: #0c0d10 center/cover no-repeat; position: relative; overflow: hidden; box-shadow: inset 0 0 0 1px rgba(255,255,255,.1); }
 #door .dimg .wait { position: absolute; inset: 0; display: flex; flex-direction: column; gap: 14px; align-items: center; justify-content: center; color: var(--ink2); font-size: 17px; font-weight: 600;
-  overflow: hidden; }
-#door .dimg .wait::after { content: ''; position: absolute; inset: 0; background: linear-gradient(110deg, transparent 30%, rgba(255,255,255,.05) 50%, transparent 70%); animation: shimT 1.4s linear infinite; }
+  }
+#door .dimg:not(.has)::after { content: ''; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(110deg, transparent 30%, rgba(255,255,255,.05) 50%, transparent 70%); animation: shimT 1.4s linear infinite; }
 #door .dimg .wait::before { content: ''; width: 34px; height: 34px; border-radius: 50%; border: 3px solid rgba(255,196,110,.25); border-top-color: #ffc46e; animation: spin .9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 #door .dimg.has { animation: snapIn .5s var(--ease) both; } @keyframes snapIn { from { filter: blur(8px) brightness(.7); } }
@@ -924,7 +956,7 @@ body.lite #door .dimg .wait, body.lite #door .dimg .wait::before, body.lite #doo
 #door .ring::after { content: ''; position: absolute; inset: 0; border-radius: 50%; border: 2px solid rgba(255,196,110,.5); animation: doorPulse 1.6s var(--ease) 6; }
 #door .ring .ic { width: 32px; height: 32px; stroke: #ffc46e; transform-origin: 50% 12%; animation: bellSwing 1.6s ease-in-out 6; } @keyframes bellSwing { 0%, 55%, 100% { transform: none; } 62% { transform: rotate(16deg); } 70% { transform: rotate(-13deg); } 78% { transform: rotate(8deg); } 86% { transform: rotate(-4deg); } }
 @keyframes doorPulse { from { transform: scale(1); opacity: 1; } to { transform: scale(1.8); opacity: 0; } }
-body.lite #door .ring, body.lite #door .ring::after, body.lite #door .ring .ic, body.lite #door .dimg .wait::after, body.lite .vcap .dot::after { animation: none; }
+body.lite #door .ring, body.lite #door .ring::after, body.lite #door .ring .ic, body.lite #door .dimg::after, body.lite .vcap .dot::after { animation: none; }
 /* CAF puts its own full-screen <touch-controls> layer on smart displays (seen on the Hub after a reconnect): it ate
    every tap. The page draws its own controls, so the layer is never shown and never takes a touch. */
 touch-controls, cast-media-player { display: none !important; pointer-events: none !important; visibility: hidden !important; }
@@ -1732,7 +1764,7 @@ addEventListener('pointerup', ev => {
   if (downSlider && !doorShown) return;   // the end of a volume drag is not a tap and does not hold back the next one
   if (Date.now() - tapAt < 400) return; tapAt = Date.now();
   const dx = ev.clientX - downX, dy = ev.clientY - downY;
-  if (doorShown) return doorDismiss();   // the doorbell card: any tap closes it
+  if (doorShown && !(ev.target && ev.target.closest && ev.target.closest('#hnav'))) return doorDismiss();   // the doorbell card: any tap closes it (⌂ / 📌 still work)
   if (TV || !D || downSlider) return;
   if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.4 && Date.now() - downAt < 900) {   // a swipe: next / previous page
     const have = PAGES.filter(p => (p !== 'cams' || (D.cams || []).some(c => c.at)) && (p !== 'church' || D.church) && (p !== 'family' || famHas()));
@@ -1753,14 +1785,14 @@ addEventListener('pointerup', ev => {
   const act = pick('[data-act]');
   if (act) return doAct(act.dataset.act, act.dataset, act);
   if (pick('#tchip')) { const r = (D.timers || []).find(t => t.state === 'ring'); return r ? tAct({ op: 'ack', id: r.id }) : openView('timers', 60000, true); }
-  if (inView) return closeView();
+  if (inView) return pinned ? undefined : closeView();
   if (sec && sec.classList.contains('pw')) openView('power', 30000, true);
   else if (sec && sec.classList.contains('cm')) openView('cams', 30000, true);
   else if (sec && sec.classList.contains('ch')) openView('church', 30000, true);
   else if (sec && sec.classList.contains('wx')) openView('weather', 30000, true);
   else if (typeof GL !== 'undefined' && GL && !view) gTouch();   // the glance: any other tap brings the dock
 }, { passive: true });
-if (CASTRX) addEventListener('pointerdown', () => { if (view) { clearTimeout(viewTimer); viewTimer = setTimeout(closeView, 30000); } }, { passive: true });   // touching keeps a page open
+if (CASTRX) addEventListener('pointerdown', () => { if (view && !pinned) { clearTimeout(viewTimer); viewTimer = setTimeout(closeView, viewIdle()); } }, { passive: true });   // touching keeps a page open
 
 // ---- big views ----
 const ROT = ['church', 'family', 'cams', 'weather'], ROT_MS = 30000, NOROT = /[?&]rotate=0/.test(location.search);
@@ -1776,7 +1808,7 @@ function holdMain() {   // the dashboard stays when something matters right now
 }
 function rotate() {
   clearTimeout(rotTimer); rotTimer = setTimeout(rotate, ROT_MS);
-  if (NOROT || (view && view !== 'rot')) return;
+  if (NOROT || pinned || (view && view !== 'rot')) return;
   if (view) return closeView();
   if (holdMain()) return;
   const avail = ROT.filter(v => v !== 'cams' || (D.cams || []).some(c => c.at)).filter(v => v !== 'church' || D.church).filter(v => v !== 'family' || famHas());
@@ -1790,7 +1822,9 @@ function openView(kind, ms, tapped) {
   $('vfoot').innerHTML = tapped ? '' : ROT.map(v => `<i class="${v === kind ? 'on' : ''}"></i>`).join('');
   $('view').classList.add('show'); document.body.classList.add('viewing');
   if (kind === 'cams') viewCamTimer = setInterval(() => drawView('cams', true), 2000);   // live: a fresh frame every 2 s
-  viewTimer = setTimeout(closeView, ms);
+  if (tapped) ms = viewIdle();
+  if (!pinned) viewTimer = setTimeout(closeView, ms); else if (!tapped) view = kind;
+  setTimeout(hnavSync, 0);
 }
 let viewKind = '', vCam = 0, vCamBusy = false;
 // Cameras: a stage and a strip of every camera. Each camera keeps its latest frame, decoded before it is shown,
@@ -1818,6 +1852,7 @@ function camAge() { const a = camGot[vCam], el = $('vage'); if (!el) return; con
   el.textContent = s < 0 ? 'завантажую…' : s < 5 ? 'наживо' : `${s} с тому`; el.parentNode.classList.toggle('late', s > 10); }
 function drawCamsView(v, refresh) {
   const cams = (D.cams || []).filter(c => c.at); if (!cams.length) return closeView();
+  if (!refresh) { const all = D.cams || [], c0 = all[camIdx % (all.length || 1)]; if (c0 && c0.at) vCam = c0.i; }   // the camera the home tile was showing
   if (!cams.some(c => c.i === vCam)) vCam = cams[0].i;
   if (!refresh || !v.querySelector('.vcw')) {
     v.innerHTML = `<div class="vcw"><div class="vstage" id="vstage" data-act="vcam-next"><i class="ly on"></i><i class="ly"></i>
@@ -1834,7 +1869,35 @@ function drawCamsView(v, refresh) {
 function camGo(n) { const cams = (D.cams || []).filter(c => c.at); if (!cams.length) return;
   if (n === 'next') { const k = cams.findIndex(c => c.i === vCam); n = cams[(k + 1) % cams.length].i; }
   vCam = +n; beacon('cam-' + vCam); drawCamsView($('vin'), true); }
-function closeView() { clearTimeout(viewTimer); clearInterval(viewCamTimer); view = ''; $('view').classList.remove('show'); setTimeout(() => { if (!view) document.body.classList.remove('viewing'); }, 650); }
+// ⌂ and 📌: home is one tap (or a swipe down from the top edge) from anywhere; the pin keeps the current screen
+let pinned = (() => { try { return sessionStorage.getItem('pin') === '1'; } catch (e) { return false; } })(), hnavWas = '';
+function hnavSync() {
+  const n = $('hnav'); if (!n) return;
+  const home = !view && !doorShown, k = home ? 'home' : 'away:' + viewKind;
+  n.classList.toggle('home', home); n.querySelector('.hpin').classList.toggle('on', pinned);
+  if (k !== hnavWas && !home) { n.classList.remove('fresh'); void n.offsetWidth; n.classList.add('fresh'); }   // a stronger glow for the first seconds on a page
+  hnavWas = k;
+}
+function hToast(txt) { const t = $('htoast'); if (!t) return; t.textContent = txt; t.classList.add('on'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), 1600); }
+function setPin(on) {
+  pinned = !!on; try { sessionStorage.setItem('pin', pinned ? '1' : '0'); } catch (e) {}
+  if (pinned && view === 'rot') view = viewKind;   // a rotating page becomes the chosen one
+  clearTimeout(viewTimer); if (!pinned && view) viewTimer = setTimeout(closeView, viewIdle());
+  hToast(pinned ? 'Закріплено' : 'Відкріплено'); beacon(pinned ? 'pin-on' : 'pin-off'); hnavSync();
+}
+function viewIdle() { return viewKind === 'cams' ? 300000 : 60000; }   // back home after 60 s untouched (cameras: 5 min)
+function goHome() {
+  if (pinned) { pinned = false; try { sessionStorage.setItem('pin', '0'); } catch (e) {} }
+  if (doorShown) try { doorDismiss(); } catch (e) {}
+  if (typeof mSheet !== 'undefined' && mSheet) mSheet = false;
+  beacon('home'); closeView(); hnavSync();
+}
+(function () {   // swipe down from the top edge → home
+  let y0 = -1, x0 = 0;
+  addEventListener('pointerdown', e => { y0 = e.clientY < 36 ? e.clientY : -1; x0 = e.clientX; }, { passive: true, capture: true });
+  addEventListener('pointerup', e => { if (y0 >= 0 && e.clientY - y0 > 90 && Math.abs(e.clientX - x0) < 120 && (view || doorShown)) goHome(); y0 = -1; }, { passive: true, capture: true });
+})();
+function closeView() { clearTimeout(viewTimer); clearInterval(viewCamTimer); view = ''; $('view').classList.remove('show'); hnavSync(); setTimeout(() => { if (!view) document.body.classList.remove('viewing'); }, 650); }
 const wRange = (days, d) => { const ds = (days || []).slice(0, 7), lo = Math.min(...ds.map(x => x.min)), hi = Math.max(...ds.map(x => x.max)), sp = Math.max(1, hi - lo);
   return `left:${((d.min - lo) / sp * 100).toFixed(1)}%;right:${((hi - d.max) / sp * 100).toFixed(1)}%`; };   // the week's range: where this day sits
 function drawView(kind, refresh) {
@@ -1898,16 +1961,41 @@ function chimeWav(notes) {   // two soft sine notes as a small WAV (22 kHz, 1.4 
     b.setInt16(44 + i * 2, Math.max(-1, Math.min(1, v * .22)) * 32767, true); }
   return URL.createObjectURL(new Blob([b], { type: 'audio/wav' }));
 }
+// Every Hub sound goes through one path: a shared AudioContext kept running (resumed on any touch and whenever the
+// page is shown), buffers decoded once; if the context is not running, an <audio> element; the Hub's own radio is
+// ducked under it; a beacon says whether it really played (snd-ok-… / snd-fail-…, at most once a minute per sound).
+const SND = { ctx: null, buf: {}, said: {} };
+function sndCtx() { try { SND.ctx = SND.ctx || new (window.AudioContext || window.webkitAudioContext)(); if (SND.ctx.state === 'suspended') SND.ctx.resume().catch(() => {}); } catch (_) {} return SND.ctx; }
+['pointerdown', 'touchstart'].forEach(ev => addEventListener(ev, () => sndCtx(), { passive: true, capture: true }));
+document.addEventListener('visibilitychange', () => { if (!document.hidden && SND.ctx) SND.ctx.resume().catch(() => {}); });
+function sndSay(k) { if (Date.now() - (SND.said[k] || 0) > 60000) { SND.said[k] = Date.now(); beacon(k); } }
+function sndBuf(name, url) {
+  const c = sndCtx(); if (!c || SND.buf[name]) return;
+  SND.buf[name] = 'loading';
+  fetch(url).then(r => r.arrayBuffer()).then(b => new Promise((ok, no) => c.decodeAudioData(b, ok, no))).then(ab => { SND.buf[name] = ab; }, () => { delete SND.buf[name]; });
+}
+function snd(name, url, vol) {
+  if (hubA && !hubA.paused) { const v0 = hubA.volume; hubA.volume = v0 * .3; setTimeout(() => { if (hubA) hubA.volume = v0; }, 1800); }   // duck the Hub's own radio
+  const c = sndCtx(), ab = SND.buf[name];
+  if (c && c.state === 'running' && ab && ab !== 'loading') {
+    try { const src = c.createBufferSource(), g = c.createGain(); g.gain.value = vol; src.buffer = ab; src.connect(g).connect(c.destination); src.start(); sndSay('snd-ok-' + name); return; } catch (_) {}
+  }
+  sndBuf(name, url);
+  try { const a = new Audio(url); a.volume = Math.min(1, vol); a.play().then(() => sndSay('snd-ok-' + name + '-el'), e => sndSay('snd-fail-' + name + '-' + String(e && e.name || 'x').slice(0, 16))); }
+  catch (_) { sndSay('snd-fail-' + name); }
+}
+setTimeout(() => { try { chimeUrl.up = chimeUrl.up || chimeWav([659.3, 880]); chimeUrl.down = chimeUrl.down || chimeWav([659.3, 493.9]);   // decoded before they are needed
+  chimeUrl.door = chimeUrl.door || chimeWav([659, 523]); chimeUrl.alarm = chimeUrl.alarm || chimeWav([784, 988, 1175]);
+  ['up', 'down', 'door', 'alarm'].forEach(k => sndBuf(k, chimeUrl[k])); } catch (_) {} }, 3000);
 function chimeEl(up) {
   const key = up ? 'up' : 'down';
   chimeUrl[key] = chimeUrl[key] || chimeWav(up ? [659.3, 880] : [659.3, 493.9]);
-  const a = new Audio(chimeUrl[key]); a.volume = .6;
-  a.play().then(() => beacon('chime-el-ok'), e => beacon('chime-el-' + (e && e.name || 'x')));
+  snd(key, chimeUrl[key], .6);
 }
 function chime(up) {
   const h = +fTime.format(new Date()).split(':')[0];
   if (h < 6 || D.night || TV || /[?&]chime=0/.test(location.search)) return;
-  if (CASTRX) return chimeEl(up);
+  return chimeEl(up);
   try {
     actx = actx || new (window.AudioContext || window.webkitAudioContext)();
     if (actx.state === 'suspended') actx.resume();
@@ -1923,7 +2011,7 @@ function watchGrid() {
   const g = D.power && D.power.grid;
   if (g !== 'on' && g !== 'off') return;
   if (gridPrev && g !== gridPrev) {
-    gridChangedAt = Date.now(); closeView();
+    gridChangedAt = Date.now(); if (!pinned) closeView();
     if (g === 'on') { clearTimeout(chimeT); chimeT = setTimeout(() => {
       if (D.power && D.power.grid === 'on' && Date.now() - lastChime > 600000) { lastChime = Date.now(); chime(true); } }, 60000); }
     else clearTimeout(chimeT);
@@ -2044,7 +2132,11 @@ function mWatch(cmd, tries) {
     if (viewKind === 'music' && view) drawMusic(); try { renderGlance(); } catch (_) {}
   }, 4000);
 }
-function onMusic(m) { mAsk = 0; M = m; try { renderGlance(); } catch (_) {} if (m.last && m.last.target && !mPick) mPick = m.last.target; if (viewKind === 'music' && view) drawMusic(); }
+const mHold = {};   // name -> {v, until}: the value the user just set, shown until the speaker reports it
+function onMusic(m) { mAsk = 0;
+  (m.targets || []).forEach(t => { const h = mHold[t.name]; if (!h) return; if (Math.abs((t.vol || 0) - h.v) < .015 || Date.now() > h.until) delete mHold[t.name]; else t.vol = h.v; });
+  if (M && M.err && !m.error) delete M.err;
+  M = m; try { renderGlance(); } catch (_) {} if (m.last && m.last.target && !mPick) mPick = m.last.target; if (viewKind === 'music' && view) drawMusic(); }
 let stLoading = null;
 function loadStations() {   // once; the grid redraws when the list arrives
   if (ST.length || stLoading) return; stLoading = fetch('/radio/stations.json').then(r => r.json()).then(j => { ST = j || []; if (viewKind === 'music' && view) drawMusic(true); }).catch(() => { stLoading = null; });
@@ -2066,11 +2158,11 @@ function musicAct(op, ds) {
   if (op === 'sheet') { mSheet = !mSheet; return drawMusic(); }
   if (op === 'pick') { mPick = ds.name; return drawMusic(); }
   if (op === 'vstep') { const t = ((M && M.targets) || []).find(x => x.name === ds.name); if (!t) return;
-    t.vol = Math.max(0, Math.min(.8, Math.round(((t.vol || 0) + +ds.d) * 100) / 100)); beacon('m-vol'); mSend({ op: 'vol', target: t.name, level: t.vol }); return drawMusic(); }
+    t.vol = Math.max(0, Math.min(.8, Math.round(((t.vol || 0) + +ds.d) * 100) / 100)); mHold[t.name] = { v: t.vol, until: Date.now() + 4000 }; beacon('m-vol'); mSend({ op: 'vol', target: t.name, level: t.vol }); return drawMusic(); }
   if (op === 'fav') { const f = mFav(), i = f.indexOf(ds.id); i < 0 ? f.unshift(ds.id) : f.splice(i, 1); localStorage.setItem('mfav', JSON.stringify(f.slice(0, 12))); return drawMusic(true); }
   const cmd = op === 'play' ? { op: 'play', station: ds.id, target } : op === 'toggle' ? { op: M && M.now && M.now.state === 'PLAYING' ? 'pause' : (M && M.now && M.now.station ? 'resume' : 'play'), target, station: (M && M.last && M.last.station) || mLocal.station }
-    : op === 'mute' ? { op: 'mute', target: ds.name, on: ds.on === '1' } : op === 'sleep' ? { op: 'sleep', min: +ds.min } : { op, target };
-  if (op === 'play') mLocal = { station: ds.id, target };
+    : op === 'retry' ? { op: 'retry', target } : op === 'mute' ? { op: 'mute', target: ds.name, on: ds.on === '1' } : op === 'sleep' ? { op: 'sleep', min: +ds.min } : { op, target };
+  if (op === 'play') mLocal = { station: ds.id, target, at: Date.now() };
   beacon('m-' + cmd.op);
   if (!mSend(cmd)) { M = M || { targets: [], now: {}, last: {} }; M.err = 'Музика працює лише в нашому застосунку на Hub'; }
   else if (cmd.op !== 'state') mWatch(cmd, 1);
@@ -2085,6 +2177,7 @@ function vsSet(x, final) {
   const r = el.getBoundingClientRect(), lv = Math.max(0, Math.min(1, (x - r.left) / r.width)) * .8;
   el.querySelector('i').style.width = (lv / .8 * 100) + '%'; el.querySelector('span').textContent = Math.round(lv * 100) + '%';
   const t = ((M && M.targets) || []).find(x => x.name === el.dataset.name); if (t) t.vol = +lv.toFixed(2);   // optimistic: no jump back on the next state
+  mHold[el.dataset.name] = { v: +lv.toFixed(2), until: Date.now() + 4000 };
   if (final || Date.now() - vsDrag.last > 250) { vsDrag.last = Date.now(); mSend({ op: 'vol', target: el.dataset.name, level: +lv.toFixed(2) }); }
 }
 function vsEnd(ev) { if (!vsDrag) return; if (ev.type === 'pointerup') vsSet(ev.clientX, true); vsDrag = null; mDrag = false; document.body.classList.remove('dragging'); drawMusic(); }
@@ -2102,7 +2195,7 @@ const logoFit = im => { const r = im.naturalWidth / (im.naturalHeight || 1); if 
 function drawMusic(gridOnly) {
   const v = $('vin'); if (viewKind !== 'music' || !view) return;
   loadStations();
-  const now = (M && M.now) || {}, sid = now.station || (M && M.last && M.last.station) || mLocal.station || mFav()[0], st = ST.find(x => x.id === sid) || {};
+  const now = (M && M.now) || {}, sid = (mLocal.at && Date.now() - mLocal.at < 10000 && mLocal.station) || now.station || (M && M.last && M.last.station) || mLocal.station || mFav()[0], st = ST.find(x => x.id === sid) || {};
   const playing = now.state === 'PLAYING' || now.state === 'BUFFERING', target = mPick || (M && M.last && M.last.target) || mDefault();
   if (!v.querySelector('.mw')) {
     v.innerHTML = `<div class="vh"><b>Музика</b><span id="mtgt"></span></div><div class="mw" style="position:relative">
@@ -2113,7 +2206,7 @@ function drawMusic(gridOnly) {
       <div class="msheet" id="msheet"></div></div>`;
   }
   if (gridOnly || !$('mgrid').children.length) {
-    const fav = mFav(), list = mTab === 'fav' ? fav.map(id => ST.find(x => x.id === id)).filter(Boolean) : mTab === 'all' ? ST : ST.filter(x => x.group === mTab);
+    const hid = new Set((M && M.hidden) || []), fav = mFav(), list = (mTab === 'fav' ? fav.map(id => ST.find(x => x.id === id)).filter(Boolean) : mTab === 'all' ? ST : ST.filter(x => x.group === mTab)).filter(x => !hid.has(x.id));
     requestAnimationFrame(() => { const on = $('mtabs') && $('mtabs').querySelector('.on'); if (on) on.scrollIntoView({ inline: 'nearest', block: 'nearest' }); });
     $('mtabs').innerHTML = M_TABS.filter(([k]) => k === 'fav' || k === 'all' || ST.some(x => x.group === k)).map(([k, l]) => `<div class="tb ${k === mTab ? 'on' : ''}" data-act="m-tab" data-tab="${esc(k)}">${l}</div>`).join('');
     $('mgrid').innerHTML = list.map(x => `<div class="mst" data-act="m-play" data-id="${x.id}"><div class="lg"><img src="/radio/${x.id}.png" alt="" onload="logoFit(this)" onerror="this.replaceWith(Object.assign(document.createElement('span'),{textContent:'${mono(x.name)}'}))"></div><b>${esc(x.name)}</b></div>`).join('')
@@ -2125,7 +2218,12 @@ function drawMusic(gridOnly) {
   if (art.dataset.id !== sid) { if (art.dataset.id) { art.classList.remove('swap'); void art.offsetWidth; art.classList.add('swap'); } art.dataset.id = sid; art.innerHTML = `<img src="/radio/${sid}.png" alt="" crossorigin="anonymous">`;
     const im = art.querySelector('img'); im.onload = () => { logoFit(im); glowFrom(im); }; art.classList.remove('wide'); im.onerror = () => { art.innerHTML = `<span class="mono">${mono(st.name)}</span>`; $('view').style.removeProperty('--mglow'); }; }
   $('mname').textContent = st.name || 'Радіо';
-  $('msub').textContent = M && M.err ? M.err : (mAsk || (M && M.busy === 'play')) && mLocal && mLocal.station && !playing ? 'Вмикаю…' : playing ? (now.title && now.title !== st.name ? now.title : st.group || '') + ' · ' + tName(now.target) : now.state === 'PAUSED' ? 'На паузі' : 'Торкніться станції, щоб увімкнути';
+  const ph = (M && M.phase) || {}, mins = now.since ? Math.floor((Date.now() / 1000 - now.since) / 60) : 0;
+  const subTxt = ph.phase === 'error' && !playing ? (ph.err || 'Станція не запустилась') : ph.phase === 'starting' ? 'Вмикаю…'
+    : playing && now.song ? now.song + ' · ' + tName(now.target) + (mins ? ` · ${mins} хв` : '') : '';
+  { const v2 = document.querySelector('.mhero'); v2 && v2.classList.toggle('err', ph.phase === 'error' && !playing); v2 && v2.classList.toggle('starting', ph.phase === 'starting'); }
+  { let rt = $('mretry'); if (ph.phase === 'error' && !playing) { if (!rt) { rt = document.createElement('div'); rt.id = 'mretry'; rt.className = 'tb'; rt.dataset.act = 'm-retry'; rt.innerHTML = ico('play', 18) + 'Спробувати ще'; $('msub').after(rt); } } else if (rt) rt.remove(); }
+  if (subTxt) $('msub').textContent = subTxt; else $('msub').textContent = M && M.err ? M.err : (mAsk || (M && M.busy === 'play')) && mLocal && mLocal.station && !playing ? 'Вмикаю…' : playing ? (now.title && now.title !== st.name ? now.title : st.group || '') + ' · ' + tName(now.target) : now.state === 'PAUSED' ? 'На паузі' : 'Торкніться станції, щоб увімкнути';
   $('meq').className = 'eq' + (playing ? ' on' : ''); { const ic = playing ? 'pause' : 'play'; const pb = $('mplay'); if (pb.dataset.ic !== ic) { pb.dataset.ic = ic; pb.innerHTML = ico(ic, 28); } }
   const su = M && M.sleep_until ? Math.max(0, Math.round((M.sleep_until - Date.now() / 1000) / 60)) : 0;
   $('msleep').innerHTML = su ? `<div class="tb on" data-act="m-sleep" data-min="0">${ico('moon', 16)} вимкнеться через ${su} хв ${ico('x', 16)}</div>`
@@ -2168,9 +2266,13 @@ function doAct(name, ds, el) {
   if (view) { clearTimeout(viewTimer); viewTimer = setTimeout(closeView, 60000); }
   const fire = () => { if (el) { el.classList.remove('fire'); void el.offsetWidth; el.classList.add('fire'); } };
   if (name === 'tpre') { fire(); return tAct({ op: 'add', sec: +ds.sec, name: ds.name }); }
-  if (name === 'tadj') { tSet = Math.max(10, Math.min(24 * 3600, tSet + +ds.d)); return drawTimers(); }
+  if (name === 'tadj') { tSet = Math.max(0, Math.min(24 * 3600, tSet + +ds.d)); return drawTimers(); }
+  if (name === 'treset') { tSet = 0; const d = $('tdisp'); if (d) { d.classList.remove('shake'); void d.offsetWidth; d.classList.add('shake'); } return drawTimers(); }
+  if (name === 'tgo' && tSet < 5) { const d = $('tdisp'); if (d) { d.classList.remove('shake'); void d.offsetWidth; d.classList.add('shake'); } return; }
+  if (name === 'restart') { fire(); const l = el && el.closest('.trow') && el.closest('.trow').querySelector('.left'); if (l) { l.classList.remove('bump'); void l.offsetWidth; l.classList.add('bump'); } return tAct({ op: 'restart', id: ds.id }); }
   if (name === 'tgo') fire();
   if (name === 'tgo') return tAct({ op: 'add', sec: tSet, name: 'Таймер ' + tfmt(tSet) });
+  if (name === 'plus') { const l = el && el.closest('.trow') && el.closest('.trow').querySelector('.left'); if (l) { l.classList.remove('bump'); void l.offsetWidth; l.classList.add('bump'); } }
   if (name === 'cancel' || name === 'ack') { const r = el && el.closest('.trow'); if (r && !document.body.classList.contains('lite')) { r.classList.add('out'); return setTimeout(() => tAct({ op: name, id: ds.id, sec: 60 }), 260); } }
   if (['pause', 'resume', 'cancel', 'ack', 'plus'].includes(name)) return tAct({ op: name, id: ds.id, sec: 60 });
   if (name.startsWith('m-')) return musicAct(name.slice(2), ds);
@@ -2191,7 +2293,7 @@ function drawTimers() {
         <div class="tkit">${T_PRESETS.filter(p => p[2]).map(([s, a, b, i]) => `<div class="tk" data-act="tpre" data-sec="${s}" data-name="${esc(a)}">${ico(i, 28)}<b>${a}</b><small>${b}</small></div>`).join('')}</div>
         <div class="tcap">Швидко</div>
         <div class="tdur">${T_PRESETS.filter(p => !p[2] && [60, 300, 900, 1800, 3600].includes(p[0])).map(([s, a]) => `<div class="tb" data-act="tpre" data-sec="${s}" data-name="${esc('Таймер ' + a)}">${a}</div>`).join('')}</div></div>
-      <div class="tcol"><div class="tset"><div class="tb rnd" data-act="tadj" data-d="-60">${ico('minus', 26)}</div><div class="disp" id="tdisp"></div><div class="tb rnd" data-act="tadj" data-d="60">${ico('plus', 26)}</div>
+      <div class="tcol"><div class="tset"><div class="tb rnd" data-act="tadj" data-d="-60">${ico('minus', 26)}</div><div class="dcol"><div class="disp" id="tdisp"></div><div class="treset" data-act="treset">${ico('reset', 18)}Скинути</div></div><div class="tb rnd" data-act="tadj" data-d="60">${ico('plus', 26)}</div>
         <div class="row">${[[10, '+10 с'], [300, '+5 хв'], [600, '+10 хв'], [3600, '+1 год']].map(([d, l]) => `<div class="tb" data-act="tadj" data-d="${d}">${l}</div>`).join('')}<div class="tb go" data-act="tgo">Старт</div></div></div>
         <div class="tlist" id="tlist"></div></div></div>`;
   { const d = $('tdisp'), tx = tfmt(tSet); if (d.textContent !== tx) { if (d.textContent) { d.classList.remove('bump'); void d.offsetWidth; d.classList.add('bump'); } d.textContent = tx; } }
@@ -2201,7 +2303,7 @@ function drawTimers() {
     list.dataset.sig = sig; const seen = new Set([...list.querySelectorAll('.trow')].map(r => r.dataset.id)), first = !list.dataset.init; list.dataset.init = 1;
     list.innerHTML = ts.map(t => `<div class="trow ${t.state}" data-id="${t.id}"><svg class="rg" viewBox="0 0 52 52"><circle class="bg" cx="26" cy="26" r="22"/><circle class="fg" cx="26" cy="26" r="22"/></svg><b>${esc(t.name)}</b><span class="left"></span>
       ${t.state === 'ring' ? `<div class="tb go" data-act="ack" data-id="${t.id}">Готово</div>` :
-        `<div class="tb" data-act="plus" data-id="${t.id}">+1 хв</div><div class="tb" data-act="${t.state === 'run' ? 'pause' : 'resume'}" data-id="${t.id}">${ico(t.state === 'run' ? 'pause' : 'play', 24)}</div><div class="tb" data-act="cancel" data-id="${t.id}">${ico('x', 24)}</div>`}</div>`).join('')
+        `<div class="tb" data-act="restart" data-id="${t.id}" aria-label="З початку">${ico('reset', 22)}</div><div class="tb" data-act="plus" data-id="${t.id}">+1 хв</div><div class="tb" data-act="${t.state === 'run' ? 'pause' : 'resume'}" data-id="${t.id}">${ico(t.state === 'run' ? 'pause' : 'play', 24)}</div><div class="tb" data-act="cancel" data-id="${t.id}">${ico('x', 24)}</div>`}</div>`).join('')
       || `<div class="tnone">${ico('timer', 22)}Таймерів немає</div>`;
     if (!first) list.querySelectorAll('.trow').forEach(r => { if (!seen.has(r.dataset.id)) r.classList.add('in'); });
   }
@@ -2220,9 +2322,8 @@ function timerTick() {
 }
 function alarmSound(late) {   // a soft three-note bell that grows: quiet at first, fuller after half a minute, capped (lower at night)
   chimeUrl.alarm = chimeUrl.alarm || chimeWav([784, 988, 1175]);
-  const k = Math.min(1, Math.max(0, (late || 0) / 60)), a = new Audio(chimeUrl.alarm);
-  a.volume = D.night ? .18 + .17 * k : .28 + .42 * k;
-  a.play().catch(() => { try { chime(true); } catch (_) {} });
+  const k = Math.min(1, Math.max(0, (late || 0) / 60));
+  snd('alarm', chimeUrl.alarm, D.night ? .18 + .17 * k : .28 + .42 * k);
 }
 setInterval(timerTick, 1000);
 // One live stream per screen: the id lets hubcast drop an older stream of the same screen (a reload, a swap, a
@@ -2483,6 +2584,8 @@ const GI = {
   cloud: '<path d="M7 18.5h10a4 4 0 0 0 .6-7.96A5.5 5.5 0 0 0 7 10a4.25 4.25 0 0 0 0 8.5z"/>',
   back: '<path d="M15 5l-7 7 7 7"/>',
   home: '<path d="M3.5 11 12 4l8.5 7"/><path d="M6 9.5V20h12V9.5"/>',
+  reset: '<path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4v4.5h4.5"/>',
+  pin: '<path d="M9 3h6l-1 6 4 4H6l4-4z"/><path d="M12 13v8"/>',
   batt: '<rect x="2.5" y="7" width="17" height="10" rx="2.5"/><path d="M21.5 10.5v3"/>',
   people: '<circle cx="9" cy="8.5" r="3"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0M15.5 5.8a3 3 0 0 1 0 5.4M17.5 14a5.4 5.4 0 0 1 3 5"/>',
   siren: '<path d="M6 18v-5a6 6 0 0 1 12 0v5M4 21h16M12 3v1.5M4.2 6.2l1 1M19.8 6.2l-1 1"/>',
@@ -2545,7 +2648,7 @@ function gHero(st, now) {
   const clock = fTime.format(new Date());
   if (st === 'alert') {
     const a = D.air || {}, why = String(a.threats || '').replace(/^[^\p{L}\d]+/u, '');
-    const ts = gTimers().filter(t => t.state === 'run'), tmr = ts.length ? `<span class="gchip glass">${ico('timer', 20)}${esc(ts[0].name)} · <b class="gtl" data-id="${ts[0].id}">${tfmt(tLeft(ts[0]))}</b></span>` : '';
+    const ts = gTimers().filter(t => t.state === 'run'), tmr = ts.length ? `<span class="gchip glass">${ico('timer', 20)}<span>${esc(ts[0].name)}</span><b class="gtl" data-id="${ts[0].id}">${tfmt(tLeft(ts[0]))}</b></span>` : '';
     const rd = sm.readiness && sm.readiness.hours ? ` · вистачить на ${dur(sm.readiness.hours * 3600)}` : '';
     return `<div class="gk">Будьте в укритті</div><div class="gbig" id="gAir">${a.since ? dur(now - a.since) : 'Тривога'}</div>
       <div class="gsub" style="font-size:24px">${esc(a.kind || 'Повітряна тривога')}${a.since ? ` з ${hm(a.since)}` : ''}${why ? ' · ' + esc(why) : ''}</div>
@@ -2597,7 +2700,7 @@ function gRibbon() {
   const n = M && M.now && M.now.state && M.now.state !== 'IDLE' ? M.now : null, ts = gTimers().filter(t => t.state !== 'ring');
   if (!n && !ts.length) return '';
   const stn = n && (ST.find(x => x.id === n.station) || {});
-  const play = n ? `<div class="now glass">${n.station ? `<span class="art" style="background-image:url(/radio/${esc(n.station)}.png)"></span>` : ''}<span class="nm">${esc((stn && stn.name) || n.title || 'Радіо')}</span>
+  const play = n ? `<div class="now glass">${n.station ? `<span class="art" data-act="g-open" data-k="music" style="background-image:url(/radio/${esc(n.station)}.png)"></span>` : ''}<span class="nm" data-act="g-open" data-k="music">${esc((stn && stn.name) || n.title || 'Радіо')}${n.song ? `<small>${esc(n.song)}</small>` : ''}</span>
       ${n.state === 'PLAYING' ? '<span class="geq"><i></i><i></i><i></i><i></i></span>' : ''}<em>${esc(tName(n.target))}</em><span class="sp" style="flex:1"></span>
       <span class="rb" data-act="m-prev">${ico('prev', 20)}</span><span class="rb" data-act="m-toggle">${ico(n.state === 'PLAYING' ? 'pause' : 'play', 20)}</span><span class="rb" data-act="m-next">${ico('next', 20)}</span></div>` : '<div style="flex:1"></div>';
   const t = ts.sort((a, b) => tLeft(a) - tLeft(b))[0];
@@ -2645,8 +2748,8 @@ function gLastMinute(ts) {
   const t = ts.filter(t => t.state === 'run' && tLeft(t) <= 60 && tLeft(t) > 0).sort((a, b) => tLeft(a) - tLeft(b))[0];
   if (!t) return;
   try {
-    gTicker = gTicker || new (window.AudioContext || window.webkitAudioContext)();
-    const c = gTicker, o = c.createOscillator(), v = c.createGain(), t0 = c.currentTime, last10 = tLeft(t) <= 10;
+    const c = gTicker = sndCtx(); if (!c || c.state !== 'running') return;
+    const o = c.createOscillator(), v = c.createGain(), t0 = c.currentTime, last10 = tLeft(t) <= 10;
     o.type = 'sine'; o.frequency.value = last10 ? 1560 : 1320; v.gain.setValueAtTime(0, t0);
     v.gain.linearRampToValueAtTime((D.night ? .025 : .05) * (last10 ? 1.6 : 1), t0 + .004); v.gain.exponentialRampToValueAtTime(.0001, t0 + .05);
     o.connect(v).connect(c.destination); o.start(t0); o.stop(t0 + .06);
@@ -2675,7 +2778,8 @@ function gOpen(k, el) {
 function gAct(name, ds, el) {
   if (name === 'g-open') return gOpen(ds.k, el);
   if (name === 'g-back') return closeView();
-  if (name === 'g-home') { closeView(); return gTouch(); }
+  if (name === 'g-home') return goHome();
+  if (name === 'g-pin') return setPin(!pinned);
   if (name === 'g-timer') { const t = gTimers().find(x => String(x.id) === ds.id); if (t) return tAct({ op: t.state === 'ring' ? 'ack' : 'pause', id: t.id }); }
 }
 // press feedback on everything tappable
@@ -2686,9 +2790,11 @@ if (GL) {
     <div class="gh glass" id="gHero"></div><div class="gs" id="gStack"></div><div class="gr" id="gRib"></div><div class="gd" id="gDock"></div>`;
   document.body.appendChild(g);
   const h = document.createElement('div'); h.className = 'ghint'; h.id = 'gHint'; h.innerHTML = 'Торкніться розділу внизу <em>· або проведіть вбік · панель сховається за 20 с</em>'; document.body.appendChild(h);
-  const nav = document.createElement('div'); nav.className = 'vnav';
-  nav.innerHTML = `<div class="gbtn glass" data-act="g-back">${ico('back', 20)}Назад</div><div class="gbtn glass" data-act="g-home">${ico('home', 20)}</div>`;
-  $('view').prepend(nav);
+  const nav = document.createElement('div'); nav.id = 'hnav'; nav.className = 'home';
+  nav.innerHTML = `<div class="hb hhome" data-act="g-home">${ico('home', 20)}Додому</div><div class="hb hpin" data-act="g-pin" aria-label="Закріпити екран">${ico('pin', 20)}</div>`;
+  document.body.appendChild(nav);
+  const t = document.createElement('div'); t.id = 'htoast'; document.body.appendChild(t);
+  setTimeout(hnavSync, 0);
   setInterval(gTick, 1000);
 }
 
@@ -2704,14 +2810,14 @@ function doorEl() {
   document.body.appendChild(el); return el;
 }
 function doorDong() {   // two soft notes, quieter at night
-  try { chimeUrl.door = chimeUrl.door || chimeWav([659, 523]); const a = new Audio(chimeUrl.door); a.volume = D && D.night ? .25 : .55; a.play().catch(() => {}); } catch (_) {}
+  try { chimeUrl.door = chimeUrl.door || chimeWav([659, 523]); snd('door', chimeUrl.door, D && D.night ? .25 : .55); } catch (_) {}
 }
 function renderDoor() {
   const d = D && D.door, now = Date.now() / 1000;
   const show = !!(d && d.at && d.at > doorSeen && now - d.at < 90);
-  if (!show) { if (doorShown) { const el = $('door'); el && el.classList.remove('on'); doorShown = 0; } return; }
+  if (!show) { if (doorShown) { const el = $('door'); el && el.classList.remove('on'); doorShown = 0; hnavSync(); } return; }
   const el = doorEl();
-  if (doorShown !== d.at) { doorShown = d.at; doorSnap = null; el.classList.add('on'); doorDong(); beacon('door-show');
+  if (doorShown !== d.at) { doorShown = d.at; doorSnap = null; el.classList.add('on'); doorDong(); beacon('door-show'); hnavSync();
     const im = $('doorImg'); im.classList.remove('has'); im.style.backgroundImage = ''; }
   $('doorWhere').textContent = d.name || 'Двері';
   const ago = Math.max(0, Math.round(now - d.at)); $('doorAgo').textContent = ago < 5 ? 'щойно' : ago < 60 ? `${ago} с тому` : '1 хв тому';
