@@ -271,7 +271,7 @@ def send_up(up: dict) -> None:
 
 
 def code_files(tests: bool = False) -> list[Path]:
-    files = [p for p in BOT.glob("*.py") if p.name not in HOME_ONLY and not p.name.startswith("test_")]
+    files = [p for p in BOT.glob("*.py") if p.name not in HOME_ONLY and not p.name.startswith(("test_", "_"))]   # _name.py: scratch files
     files += [BOT / n for n in ("miniapp.html", "whatsnew.json", "requirements.txt", "VERSION") if (BOT / n).exists()]
     files += [p for p in HERE.iterdir() if p.suffix in (".py", ".sh", ".md", ".service", ".path", ".caddy")]
     files += [BOT / n for n in HUB_WEB if (BOT / n).exists()]

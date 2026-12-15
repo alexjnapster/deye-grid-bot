@@ -50,3 +50,5 @@ screens/luma-tv/projector/*.txt
 .local/
 patches/
 .state/
+_ttest_*
+_scratch_*
