@@ -48,7 +48,7 @@ PY
 "$BT/aapt2" compile --dir res -o build/resources.zip
 "$BT/aapt2" compile --dir build/overlay -o build/overlay.zip
 # shared release number (./release.sh writes deye-grid-bot/VERSION) appended to the app's own version name
-REL_V="$(tr -d '[:space:]' < "$(cd "$(dirname "${BASH_SOURCE[0]}")" && git rev-parse --show-toplevel 2>/dev/null || echo /nonexistent)/VERSION" 2>/dev/null || true)"
+REL_V="$(tr -d '[:space:]' < "$(git rev-parse --show-toplevel 2>/dev/null || echo /nonexistent)/VERSION" 2>/dev/null || true)"
 APP_VN="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' AndroidManifest.xml | head -1)"
 "$BT/aapt2" link -o build/resources.apk -I "$ANDROID_JAR" --manifest AndroidManifest.xml ${REL_V:+--version-name "$APP_VN+$REL_V" --replace-version} --java build/generated --auto-add-overlay build/resources.zip -R build/overlay.zip
 find src build/generated -name '*.java' > build/sources.txt

@@ -1894,3 +1894,29 @@ def test_weekly_battery_report_and_monthly_report(server, tmp_path):
     mt = b.month_text(m)
     assert "Підсумок місяця" in mt and "грн" in mt
     asyncio.run(b.deye.close())
+
+
+def test_schedule_lines_say_how_often_the_schedule_holds(server, tmp_path):
+    b = _bot(server, tmp_path)
+    today, now_m, tomorrow = b._now_min()
+    b.sched = _Sched({today: [[0, 1440]], tomorrow: [[0, 120]]})
+    b.state.grid = "on"
+    b.outage_prediction = lambda: {"cuts": [], "unplanned": [], "history": 17, "base_pct": 16}
+    line = b.schedule_next()
+    assert "але світло є" in line and "справджується ~16%" in line
+    b.outage_prediction = lambda: {"cuts": [], "unplanned": [], "history": 2, "base_pct": 50}
+    assert "справджується" not in b.schedule_next()                 # too little history to judge
+    asyncio.run(b.deye.close())
+
+
+def test_widget_shows_outage_odds():
+    import sys as _s
+    from pathlib import Path as _P
+    _s.path.insert(0, str(_P(__file__).parent / "cloud"))
+    import widget
+    now = time.time()
+    live = {"written": now, "online": True, "grid": "on", "since": now - 3600, "soc": 90,
+            "outage_forecast": {"history": 17, "cuts": [{"start": now + 3600, "end": now + 7200, "confidence": 16}]}}
+    assert "ймовірність ~16%" in widget.summary(live, None, now)["next_outage"]["text"]
+    live["outage_forecast"]["history"] = 2
+    assert "ймовірність" not in widget.summary(live, None, now)["next_outage"]["text"]

@@ -3580,19 +3580,41 @@ class GridBot:
         today, now_m, tomorrow = self._now_min()
         hm = lambda m: f"{m // 60:02d}:{m % 60:02d}"
         days = self.sched.days
+        uk = self.cfg.lang == "uk"
         if today in days:
             for a, b in days[today]:
                 if a <= now_m < b:
                     end = b
                     if b >= 1440 and tomorrow in days and days[tomorrow] and days[tomorrow][0][0] == 0:
                         end = days[tomorrow][0][1]
-                    return t["sch_now_off"].format(t=hm(end % 1440))
+                    line = t["sch_now_off"].format(t=hm(end % 1440))
+                    if self.state.grid == "on":
+                        line += ", але світло є" if uk else ", but the power is on"
+                    return line + self.schedule_odds(today, a)
             for a, b in days[today]:
                 if a > now_m:
-                    return t["sch_next_off"].format(t=hm(a), day="")
+                    return t["sch_next_off"].format(t=hm(a), day="") + self.schedule_odds(today, a)
         if tomorrow in days and days[tomorrow]:
-            return t["sch_next_off"].format(t=hm(days[tomorrow][0][0]), day=t["sch_tomorrow"])
+            a = days[tomorrow][0][0]
+            return t["sch_next_off"].format(t=hm(a), day=t["sch_tomorrow"]) + self.schedule_odds(tomorrow, a)
         return None
+
+    def schedule_odds(self, day: str, minute: int) -> str:
+        """« · справджується ~16%»: how often planned cuts really happened lately (user 2026-12-15: the
+        schedule held only ~13-19%). Empty until there are 5+ past planned cuts to judge by."""
+        try:
+            p = self.outage_prediction()
+        except Exception:
+            return ""
+        if not p or (p.get("history") or 0) < 5:
+            return ""
+        start = (datetime.fromisoformat(day).replace(tzinfo=self.cfg.tz) + timedelta(minutes=minute)).timestamp()
+        conf = next((c.get("confidence") for c in p.get("cuts") or [] if abs(c["start"] - start) < 120), None)
+        if conf is None:
+            conf = p.get("base_pct")
+        if conf is None:
+            return ""
+        return (f" · справджується ~{conf}%" if self.cfg.lang == "uk" else f" · holds ~{conf}% of the time")
 
     def schedule_text(self) -> str:
         t, cfg = self.t, self.cfg

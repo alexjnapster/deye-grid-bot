@@ -126,6 +126,9 @@ def summary(live: dict | None, church: dict | None, now: float | None = None) ->
         nxt["text"] = (f"⚡ За графіком відключення до {when(nxt['end'], now)}"
                        + (" (світло поки є)" if on is True else "") if nxt["now"]
                        else f"⚡ Відключення {when(nxt['start'], now)}–{hm(nxt['end'])}")
+        hist = (live.get("outage_forecast") or {}).get("history") or 0
+        if nxt.get("confidence") is not None and hist >= 5:
+            nxt["text"] += f" · ймовірність ~{nxt['confidence']}%"
     out = {"start": None, "end": None, "now": False, "text": "⚡ Відключень за графіком немає"} if not nxt else nxt
 
     a = live.get("air_alert") or {}

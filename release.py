@@ -497,6 +497,14 @@ def status(quiet=False) -> dict:
     except Exception as e:
         s["server page"] = f"? ({type(e).__name__})"
     s["widget"] = widget_version()
+    for d in tv_devices():                       # TV apps, when a TV is on adb (read only)
+        for pkg in TV_PKGS:
+            out = adb("shell", "dumpsys", "package", pkg, serial=d).stdout
+            m = re.search(r"versionName=(\S+)", out)
+            if m:
+                s[f"TV {d.split(':')[0]} {pkg}"] = m.group(1)
+    if not tv_devices():
+        s["TV apps"] = "no TV on adb (turn on wireless debugging to update or check them)"
     pend = pending()
     s["unreleased edits"] = str(len(pend))
     if not quiet:

@@ -29,7 +29,7 @@ s = open(p, encoding="utf-8").read().replace("__DASHBOARD_URL__", v).replace("__
 PY
 "$BT/aapt2" compile --dir "$B/res" -o "$B/flat/res.zip"
 # shared release number (./release.sh writes deye-grid-bot/VERSION) appended to the app's own version name
-REL_V="$(tr -d '[:space:]' < "$(cd "$(dirname "${BASH_SOURCE[0]}")" && git rev-parse --show-toplevel 2>/dev/null || echo /nonexistent)/VERSION" 2>/dev/null || true)"
+REL_V="$(tr -d '[:space:]' < "$(git rev-parse --show-toplevel 2>/dev/null || echo /nonexistent)/VERSION" 2>/dev/null || true)"
 APP_VN="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' "$APP/AndroidManifest.xml" | head -1)"
 "$BT/aapt2" link -I "$JAR" --manifest "$APP/AndroidManifest.xml" ${REL_V:+--version-name "$APP_VN+$REL_V" --replace-version} --java "$B/gen" \
   --min-sdk-version 24 --target-sdk-version 34 -o "$B/unsigned.apk" "$B/flat/res.zip"
