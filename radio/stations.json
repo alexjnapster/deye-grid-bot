@@ -1,0 +1,359 @@
+[
+ {
+  "id": "ur1",
+  "name": "Українське Радіо",
+  "group": "Новини й розмови",
+  "url": "https://radio.ukr.radio/ur1-mp3",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "promin",
+  "name": "Радіо Промінь",
+  "group": "Музика",
+  "url": "https://radio.ukr.radio/ur2-mp3",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "kultura",
+  "name": "Радіо Культура",
+  "group": "Новини й розмови",
+  "url": "https://radio.ukr.radio/ur3-mp3",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "kazky",
+  "name": "Українське Радіо: Казки",
+  "group": "Для дітей",
+  "url": "https://radio.ukr.radio/urkazka-mp3",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "hromadske",
+  "name": "Громадське радіо",
+  "group": "Новини й розмови",
+  "url": "https://hromadske.radio/radio_https_upstream",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "nv",
+  "name": "Радіо НВ",
+  "group": "Новини й розмови",
+  "url": "https://online-radio.nv.ua/radionv.mp3",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "news",
+  "name": "Єдині новини",
+  "group": "Новини й розмови",
+  "url": "https://online-news.radioplayer.ua/RadioNews",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "svoboda",
+  "name": "Радіо Свобода",
+  "group": "Новини й розмови",
+  "url": "https://n04.radiojar.com/hcrb063nn3quv",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "hitfm",
+  "name": "Хіт FM",
+  "group": "Музика",
+  "url": "https://online.hitfm.ua/HitFM_HD",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "hitfm_ukr",
+  "name": "Хіт FM Українські хіти",
+  "group": "Музика",
+  "url": "https://online.hitfm.ua/HitFM_Ukr",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "hitfm_best",
+  "name": "Хіт FM Найбільші хіти",
+  "group": "Музика",
+  "url": "https://online.hitfm.ua/HitFM_Best",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "kiss",
+  "name": "Kiss FM",
+  "group": "Музика",
+  "url": "https://online.kissfm.ua/KissFM_HD",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "kiss_ukr",
+  "name": "Kiss FM Ukrainian",
+  "group": "Музика",
+  "url": "https://online.kissfm.ua/KissFM_Ukr_HD",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "kiss_deep",
+  "name": "Kiss FM Deep",
+  "group": "Музика",
+  "url": "https://online.kissfm.ua/KissFM_Deep",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "kiss_digital",
+  "name": "Kiss FM Digital",
+  "group": "Музика",
+  "url": "https://online.kissfm.ua/KissFM_Digital_HD",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "roks",
+  "name": "Radio ROKS",
+  "group": "Рок",
+  "url": "https://online.radioroks.ua/RadioROKS_HD",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "roks_ukr",
+  "name": "Radio ROKS Український рок",
+  "group": "Рок",
+  "url": "https://online.radioroks.ua/RadioROKS_Ukr_HD",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "roks_ballads",
+  "name": "Radio ROKS Rock Ballads",
+  "group": "Рок",
+  "url": "https://online.radioroks.ua/RadioROKS_Ballads",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "roks_classic",
+  "name": "Radio ROKS Classic Rock",
+  "group": "Рок",
+  "url": "https://online.radioroks.ua/RadioROKS_ClassicRock_HD",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "roks_new",
+  "name": "Radio ROKS New Rock",
+  "group": "Рок",
+  "url": "https://online.radioroks.ua/RadioROKS_NewRock_HD",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "roks_heavy",
+  "name": "Radio ROKS Hard'n'Heavy",
+  "group": "Рок",
+  "url": "https://online.radioroks.ua/RadioROKS_HardnHeavy_HD",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "rockradio",
+  "name": "РокРадіо UA",
+  "group": "Рок",
+  "url": "https://rockradioua.online:8433/rock_256",
+  "type": "audio/aac"
+ },
+ {
+  "id": "relax",
+  "name": "Радіо Relax",
+  "group": "Спокійне",
+  "url": "https://online.radiorelax.ua/RadioRelax_HD",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "relax_instr",
+  "name": "Relax Instrumental",
+  "group": "Спокійне",
+  "url": "https://online.radiorelax.ua/RadioRelax_Instrumental_HD",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "relax_int",
+  "name": "Relax International",
+  "group": "Спокійне",
+  "url": "https://online.radiorelax.ua/RadioRelax_Int",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "melodia",
+  "name": "Мелодія FM",
+  "group": "Музика",
+  "url": "https://online.melodiafm.ua/MelodiaFM",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "melodia_disco",
+  "name": "Мелодія FM Disco",
+  "group": "Музика",
+  "url": "https://online.melodiafm.ua/MelodiaFM_Disco",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "nashe",
+  "name": "Наше Радіо",
+  "group": "Музика",
+  "url": "https://online.nasheradio.ua/NasheRadio",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "jazz",
+  "name": "Radio Jazz",
+  "group": "Джаз",
+  "url": "https://online.radiojazz.ua/RadioJazz_HD",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "jazz_cover",
+  "name": "Radio Jazz Cover",
+  "group": "Джаз",
+  "url": "https://online.radiojazz.ua/RadioJazz_Cover_HD",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "jazz_gold",
+  "name": "Radio Jazz Gold",
+  "group": "Джаз",
+  "url": "https://online.radiojazz.ua/RadioJazz_Gold",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "bayraktar",
+  "name": "Радіо Байрактар",
+  "group": "Музика",
+  "url": "https://online.radiobayraktar.ua/RadioBayraktar_HD",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "lux",
+  "name": "Люкс FM",
+  "group": "Музика",
+  "url": "https://lux.radio.tvstitch.com/kyiv/lux_adv_sd",
+  "type": "audio/aac"
+ },
+ {
+  "id": "maximum",
+  "name": "Радіо Максимум",
+  "group": "Музика",
+  "url": "https://lux.radio.tvstitch.com/kyiv/max_adv_sd",
+  "type": "audio/aac"
+ },
+ {
+  "id": "nostalgie",
+  "name": "Radio Nostalgie",
+  "group": "Музика",
+  "url": "https://lux.radio.tvstitch.com/kyiv/nst_adv_sd",
+  "type": "audio/aac"
+ },
+ {
+  "id": "djfm",
+  "name": "DJFM",
+  "group": "Електроніка",
+  "url": "https://cast.fex.net/djfm_x",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "perets",
+  "name": "Перець FM",
+  "group": "Музика",
+  "url": "https://radio.urg.ua/radio-stilnoe",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "pryamyi",
+  "name": "Прямий FM",
+  "group": "Музика",
+  "url": "https://cast.mediaonline.net.ua/prmfm320",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "gold",
+  "name": "Radio Gold",
+  "group": "Музика",
+  "url": "https://online.radioplayer.ua/RadioGold",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "trek",
+  "name": "Радіо Трек",
+  "group": "Музика",
+  "url": "https://cast.radiotrek.rv.ua:8433/MP3_320",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "soma_groove",
+  "name": "SomaFM Groove Salad",
+  "group": "Lo-fi / Фон",
+  "url": "https://ice1.somafm.com/groovesalad-256-mp3",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "soma_drone",
+  "name": "SomaFM Drone Zone",
+  "group": "Lo-fi / Фон",
+  "url": "https://ice1.somafm.com/dronezone-256-mp3",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "soma_lush",
+  "name": "SomaFM Lush",
+  "group": "Lo-fi / Фон",
+  "url": "https://ice1.somafm.com/lush-128-mp3",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "soma_fluid",
+  "name": "SomaFM Fluid",
+  "group": "Lo-fi / Фон",
+  "url": "https://ice1.somafm.com/fluid-128-mp3",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "soma_deep",
+  "name": "SomaFM Deep Space One",
+  "group": "Lo-fi / Фон",
+  "url": "https://ice1.somafm.com/deepspaceone-128-mp3",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "soma_sonic",
+  "name": "SomaFM Sonic Universe (jazz)",
+  "group": "Lo-fi / Фон",
+  "url": "https://ice1.somafm.com/sonicuniverse-256-mp3",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "rey_lofi",
+  "name": "REYFM #lofi",
+  "group": "Lo-fi / Фон",
+  "url": "https://listen.reyfm.de/lofi_320kbps.mp3",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "chillhop",
+  "name": "I Love Chillhop",
+  "group": "Lo-fi / Фон",
+  "url": "https://ilm.stream27.radiohost.de/ilm_ilovechillhop_mp3-192",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "lautlofi",
+  "name": "laut.fm lofi",
+  "group": "Lo-fi / Фон",
+  "url": "https://stream.laut.fm/lofi",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "nightride",
+  "name": "Nightride FM Chillsynth",
+  "group": "Lo-fi / Фон",
+  "url": "https://stream.nightride.fm/chillsynth.mp3",
+  "type": "audio/mpeg"
+ },
+ {
+  "id": "isekoi",
+  "name": "ISEKOI Chill Zone",
+  "group": "Lo-fi / Фон",
+  "url": "https://public.isekoi-radio.com/listen/chill/radio.mp3",
+  "type": "audio/mpeg"
+ }
+]

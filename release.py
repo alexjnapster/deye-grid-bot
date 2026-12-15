@@ -7,6 +7,7 @@
                                  untouched for 2 min) and only apps already installed there
     ./release.sh --dry-run       tests and the plan only, nothing shipped
     ./release.sh --hold macapp   leave a folder that another thread is still editing out of this release
+    ./release.sh --restart-hub   also restart hubcast (after a .env change: camera names, settings)
     ./release.sh status          which version every part runs right now
     ./release.sh rollback [VER]  ship the previous release (or VER) again, everywhere, in one step
     ./release.sh list            past releases
@@ -452,7 +453,7 @@ def ship(args: list[str], rollback_to: str | None = None) -> None:
 
     try:
         deploy_server(ver, bool(bot_py))
-        deploy_hub(diff if "*" not in diff else {"hub.html", "hubcast.py"})
+        deploy_hub((diff if "*" not in diff else {"hub.html", "hubcast.py"}) | ({"hubcast.py"} if "--restart-hub" in args else set()))
         deploy_widget()                  # every release, so the widget's version always matches
         smoke(ver)
     except SystemExit:

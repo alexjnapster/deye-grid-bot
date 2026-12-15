@@ -60,6 +60,7 @@ HERE = Path(__file__).resolve().parent
 log = logging.getLogger("hubcast")
 
 DASHCAST_APP = "84912283"
+DMR_APP = "CC1AD845"   # Google's Default Media Receiver
 RX_NS = "urn:x-cast:dev.deye.hub"   # our receiver's message channel: hubcast sends it the page key
 IDLE_APPS = {None, "", "E8C28D3C"}  # nothing / Backdrop (the ambient home screen)
 IDLE_NAMES = {"backdrop", "ambient", "photo frame", "home screen"}
@@ -135,6 +136,298 @@ class Timers:
             return True
 
 
+class Music:
+    """Radio on the house's Cast speakers, driven from the Hub's music page through our Cast app's message channel
+    (the page lives on the server; only this Mac can reach the speakers). Stations: radio/stations.json (checked
+    list). Nothing plays and no volume changes unless the page asks; volumes are capped at 80 %."""
+    KINDS = ("audio", "group")
+    VMAX = 0.8
+
+    def __init__(self, hub: "Hub"):
+        self.hub, self.lock = hub, threading.Lock()
+        self.path = HERE / ".state" / "music.json"
+        try:
+            self.saved: Dict[str, Any] = json.loads(self.path.read_text())
+        except Exception:
+            self.saved = {}
+        try:
+            self.stations: List[Dict[str, Any]] = json.loads((HERE / "radio" / "stations.json").read_text())
+        except Exception:
+            self.stations = []
+        self.devs: Dict[str, Any] = {}      # name -> Chromecast (speakers, groups and the Hub)
+        self.members: Dict[str, List[str]] = {}
+        self.found_at = 0.0
+        self.playing: Dict[str, Any] = {}   # station, target, since, mode (group | fallback | cast)
+        self.sleep_until = 0.0
+        self.to_page: Optional[Any] = None    # set by the Supervisor: sends a message to our page on the Hub
+        self.on_msg: Optional[Any] = None     # set by the Supervisor: a message from our page in a group session
+        self.group_ctl: Dict[str, Any] = {}   # group name -> (rx, media) controllers of our app on it
+        self.dmr_at = 0.0                     # when hubcast last started the Default Media Receiver anywhere
+        self.group_at = 0.0                   # when hubcast last ran our app on a group (the Hub leads it)
+        self.group_end = 0.0                  # when hubcast itself closed that group session
+        self.page_msg: Optional[Dict[str, Any]] = None
+        threading.Thread(target=self._loop, name="music", daemon=True).start()
+
+    def _save(self) -> None:
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_text(json.dumps(self.saved, ensure_ascii=False))
+        except OSError:
+            pass
+
+    def _loop(self) -> None:
+        while True:
+            try:
+                if time.time() - self.found_at > 600 or not self.devs:
+                    self.discover()
+                if self.sleep_until and time.time() >= self.sleep_until:
+                    self.sleep_until = 0.0
+                    log.info("music: sleep timer ended, stopping")
+                    self.act({"op": "stop"})
+            except Exception as e:
+                log.info("music: %s", e)
+            time.sleep(10)
+
+    def discover(self) -> None:
+        import pychromecast
+        from pychromecast.controllers.multizone import MultizoneController
+        casts, browser = pychromecast.get_chromecasts(timeout=10)
+        names = {str(c.cast_info.uuid): c.cast_info.friendly_name for c in casts}
+        devs, members = {}, {}
+        for c in casts:
+            ci = c.cast_info
+            if ci.cast_type not in self.KINDS and "hub" not in (ci.model_name or "").lower():
+                continue
+            old = self.devs.get(ci.friendly_name)
+            if old is not None:
+                devs[ci.friendly_name] = old
+            else:
+                try:
+                    c.wait(timeout=10)
+                    devs[ci.friendly_name] = c
+                except Exception:
+                    continue
+            if ci.cast_type == "group":
+                try:
+                    mz = MultizoneController(ci.uuid)
+                    devs[ci.friendly_name].register_handler(mz)
+                    mz.update_members()
+                    time.sleep(1.5)
+                    members[ci.friendly_name] = [names.get(str(u), "?") for u in mz.members]
+                except Exception:
+                    members[ci.friendly_name] = self.members.get(ci.friendly_name, [])
+        with self.lock:
+            self.devs, self.members, self.found_at = devs, members, time.time()
+        log.info("music: %d speakers and groups found", len(devs))
+
+    GROUP_WAIT = 8.0   # a group LOAD that is not PLAYING by then falls back
+
+    def _has_hub(self, name: str) -> bool:
+        """A group that includes the Hub: our app runs on it (the Hub leads, the speakers follow in sync)."""
+        dev = self.devs.get(name)
+        if dev is None or dev.cast_info.cast_type != "group":
+            return False
+        hubs = {n for n, c in self.devs.items() if "hub" in (c.cast_info.model_name or "").lower()}
+        return bool(set(self.members.get(name, [])) & hubs)
+
+    def _controllers(self, name: str, dev: Any) -> Tuple[Any, Any]:
+        """Our app's message channel and its media channel on a group (registered once per group)."""
+        if name in self.group_ctl:
+            return self.group_ctl[name]
+        from pychromecast.controllers import BaseController
+        from pychromecast.controllers.media import MediaController
+        app, music = self.hub.cfg.cast_app, self
+
+        class Rx(BaseController):
+            def receive_message(self, _message, data: dict) -> bool:
+                if music.on_msg is not None:
+                    threading.Thread(target=music.on_msg, args=(data, self), daemon=True).start()
+                return True
+
+        class Media(MediaController):
+            def __init__(self) -> None:
+                super().__init__()
+                self.supporting_app_id = app
+
+        rx, media = Rx(RX_NS, app), Media()
+        dev.register_handler(rx)
+        dev.register_handler(media)
+        self.group_ctl[name] = (rx, media)
+        return rx, media
+
+    def _meta(self, st: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
+        logo = ""
+        if self.hub.cfg.cast_url.startswith("https://"):
+            pu = urlparse(self.hub.cfg.cast_url)
+            logo = f"{pu.scheme}://{pu.netloc}/radio/{st['id']}.png"
+        return logo, {"metadataType": 3, "title": st["name"], "artist": st.get("group", ""),
+                      "images": [{"url": logo}] if logo else []}
+
+    def _play_group(self, name: str, dev: Any, st: Dict[str, Any]) -> bool:
+        """Our app on the group (the Hub keeps our dashboard, key in a Cast message) and the station through its CAF
+        player: one LIVE stream, played in sync by the Hub and the speakers. True once it is PLAYING (≤ 8 s)."""
+        app = self.hub.cfg.cast_app
+        rx, media = self._controllers(name, dev)
+        self.group_at = time.time()
+        if dev.app_id != app:
+            done = threading.Event()
+            dev.socket_client.receiver_controller.launch_app(app, callback_function=lambda *a: done.set())
+            done.wait(15)
+        try:
+            k = (parse_qs(urlparse(self.hub.cfg.cast_url).query).get("k") or [""])[0]
+            rx.send_message({"k": k, "group": name})
+        except Exception as e:
+            log.info("music: group key not sent (%s)", e)
+        logo, meta = self._meta(st)
+        media.play_media(st["url"], st.get("type") or "audio/mpeg", title=st["name"], thumb=logo or None,
+                         stream_type="LIVE", metadata=meta)
+        end = time.time() + self.GROUP_WAIT
+        while time.time() < end:
+            time.sleep(0.5)
+            if getattr(media.status, "player_state", None) == "PLAYING":
+                return True
+        log.info("music: %s did not reach PLAYING in %.0f s (%s)", name, self.GROUP_WAIT,
+                 getattr(media.status, "player_state", None))
+        self._stop_group(name)
+        return False
+
+    def _stop_group(self, name: str) -> None:
+        dev, ctl = self.devs.get(name), self.group_ctl.get(name)
+        try:
+            if ctl is not None:
+                ctl[1].stop()
+        except Exception:
+            pass
+        try:
+            if dev is not None and dev.app_id == self.hub.cfg.cast_app:
+                self.group_end = time.time()
+                dev.quit_app()
+        except Exception:
+            pass
+
+    def _fallback_dev(self) -> Any:
+        """MUSIC_FALLBACK_GROUP (default «for new hub»), else the biggest group without the Hub in it."""
+        want = self.hub.cfg.music_fallback
+        dev = self.devs.get(want) or next((c for n, c in self.devs.items() if n.strip() == want), None)
+        if dev is not None:
+            return dev
+        hubs = {n for n, c in self.devs.items() if "hub" in (c.cast_info.model_name or "").lower()}
+        groups = [(len(self.members.get(n, [])), n) for n, c in self.devs.items()
+                  if c.cast_info.cast_type == "group" and not set(self.members.get(n, [])) & hubs]
+        return self.devs[max(groups)[1]] if groups else None
+
+    def _page_audio(self, st: Optional[Dict[str, Any]]) -> None:
+        """The Hub's own audio element on our page (fallback only): a station, or None to stop. Kept in page_msg and
+        sent again whenever our page is (re)opened on the Hub (Supervisor.rx_key)."""
+        self.page_msg = {"audio": {"url": st["url"], "type": st.get("type") or "audio/mpeg", "id": st["id"]} if st else None}
+        if self.to_page is None:
+            return
+        try:
+            self.to_page(self.page_msg)
+        except Exception as e:
+            log.info("music: page audio message not sent now (%s); sent when the page is back", e)
+
+    def _media(self, name: str, dev: Any) -> Any:
+        if self.playing.get("mode") == "group" and name in self.group_ctl:
+            return self.group_ctl[name][1]
+        return dev.media_controller
+
+    def station(self, sid: str) -> Optional[Dict[str, Any]]:
+        return next((x for x in self.stations if x.get("id") == sid), None)
+
+    def state(self) -> Dict[str, Any]:
+        targets = []
+        for name, c in sorted(self.devs.items(), key=lambda kv: (kv[1].cast_info.cast_type != "group", kv[0])):
+            st = c.status
+            targets.append({"name": name, "kind": c.cast_info.cast_type, "hub": "hub" in (c.cast_info.model_name or "").lower(),
+                            "vol": round(getattr(st, "volume_level", 0) or 0, 2) if st else None,
+                            "muted": bool(getattr(st, "volume_muted", False)) if st else False,
+                            "app": getattr(st, "display_name", None) if st else None,
+                            "members": self.members.get(name, [])})
+        now = {}
+        t = self.devs.get(self.playing.get("target", ""))
+        if t is not None:
+            ms = self._media(self.playing.get("target", ""), t).status
+            md = getattr(ms, "media_metadata", None) or {}
+            now = dict(self.playing, state=getattr(ms, "player_state", "UNKNOWN"), title=md.get("title") or "",
+                       artist=md.get("artist") or md.get("subtitle") or "")
+        return {"targets": targets, "now": now, "sleep_until": self.sleep_until,
+                "last": {k: self.saved.get(k) for k in ("station", "target")}, "ok": bool(self.stations)}
+
+    def act(self, a: Dict[str, Any]) -> Dict[str, Any]:
+        op = str(a.get("op") or "")
+        name = str(a.get("target") or self.playing.get("target") or self.saved.get("target") or "")
+        dev = self.devs.get(name)
+        if op == "play":
+            st = self.station(str(a.get("station") or self.saved.get("station") or ""))
+            if st is None or dev is None:
+                return {"error": "no station or speaker"}
+            if self.playing.get("target") and (self.playing["target"] != name or self.playing.get("mode") == "fallback"):
+                self.act({"op": "stop"})
+            mode = "cast"
+            if self.hub.cfg.cast_app and self._has_hub(name):
+                mode = "group" if self._play_group(name, dev, st) else "fallback"
+            if mode == "fallback":
+                fb = self._fallback_dev()
+                if fb is None:
+                    return dict(self.state(), error="група не запустилась")
+                logo, meta = self._meta(st)
+                fb.media_controller.play_media(st["url"], st.get("type") or "audio/mpeg", title=st["name"],
+                                               thumb=logo or None, stream_type="LIVE", metadata=meta)
+                self.dmr_at = time.time()
+                self._page_audio(st)
+                log.info("music: fallback to %s and the Hub's own audio", fb.cast_info.friendly_name)
+            elif mode == "cast":
+                logo, meta = self._meta(st)
+                dev.media_controller.play_media(st["url"], st.get("type") or "audio/mpeg", title=st["name"],
+                                                thumb=logo or None, stream_type="LIVE", metadata=meta)
+                self.dmr_at = time.time()
+            self.playing = {"station": st["id"], "target": name, "since": time.time(), "mode": mode}
+            self.saved.update(station=st["id"], target=name)
+            self._save()
+            log.info("music: playing a station on %s (%s)", name, mode)
+        elif op in ("next", "prev"):
+            ids = [x["id"] for x in self.stations]
+            cur = self.playing.get("station") or self.saved.get("station") or (ids[0] if ids else "")
+            if cur in ids:
+                return self.act({"op": "play", "target": name, "station": ids[(ids.index(cur) + (1 if op == "next" else -1)) % len(ids)]})
+        elif op == "stop" and dev is not None:
+            mode = self.playing.get("mode")
+            if mode == "group":
+                self._stop_group(name)
+            elif mode == "fallback":
+                fb = self._fallback_dev()
+                try:
+                    if fb is not None:
+                        fb.media_controller.stop()
+                except Exception:
+                    pass
+                self._page_audio(None)
+            else:
+                try:
+                    dev.media_controller.stop()
+                except Exception:
+                    pass
+            self.playing, self.sleep_until = {}, 0.0
+        elif op == "pause" and dev is not None:
+            self._media(name, dev).pause()
+        elif op == "resume" and dev is not None:
+            self._media(name, dev).play()
+        elif op == "vol" and dev is not None:
+            v = max(0.0, min(self.VMAX, float(a.get("level") or 0)))
+            dev.set_volume(v)
+            self.saved.setdefault("vols", {})[name] = v
+            self._save()
+        elif op == "mute" and dev is not None:
+            dev.set_volume_muted(bool(a.get("on")))
+        elif op == "sleep":
+            m = int(float(a.get("min") or 0))
+            self.sleep_until = time.time() + m * 60 if 0 < m <= 240 else 0.0
+        elif op == "rescan":
+            self.found_at = 0.0
+        return self.state()
+
+
 def hub_file() -> Path:
     """The page the screens get: the released copy (./release.sh puts it in .release/) when there is one, so
     edits to hub.html reach the Hub only with a release (one reload per release), else hub.html itself."""
@@ -157,13 +450,10 @@ def status_page(hub: Any, key: str) -> bytes:
     import html as _h
     d = hub.cfg.data
     def rj(n: str) -> Dict[str, Any]:
-        # the data folder first; on the server it holds only links to the screens' files, the rest is in the bot folder
-        for folder in (d, HERE.parent.parent):
-            try:
-                return json.loads((folder / n).read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-        return {}
+        try:
+            return json.loads((d / n).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
     now = time.time()
     ago = lambda t: "—" if not t else (f"{int(now - t)} с тому" if now - t < 120 else f"{int((now - t) // 60)} хв тому")
     rel, health, wd, live = release_version(), rj("cloud-health.json"), rj("watchdog.json"), rj("live.json")
@@ -262,6 +552,12 @@ class Cfg:
         # Our own Cast receiver (Cast Developer Console app id; the page is <HUB_CAST_URL host>/cast/receiver.html and lets
         # the Hub's touch screen through). Empty: DashCast as before. A launch that fails falls back to DashCast for 6 h.
         self.cast_app = g("HUB_CAST_APP_ID", "").strip().upper()
+        # The id the Hub reports while it leads a speaker group running our app (the group session's copy of it):
+        # that is our dashboard too, never something to step aside for or relaunch over. More ids: comma-separated.
+        self.cast_group_apps = {x.strip().upper() for x in g("HUB_CAST_GROUP_APP_IDS", "531A4F84").split(",") if x.strip()}
+        # Radio on a group that includes the Hub ("Kitchen All") plays through our app in sync; when that does not reach
+        # PLAYING in 8 s it falls back to this speakers-only group plus the Hub's own audio on the page.
+        self.music_fallback = g("MUSIC_FALLBACK_GROUP", "for new hub").strip()
         self.queue = g("SCHEDULE_QUEUE", "1.1")
         self.city = g("SCHEDULE_CITY", "дніпро").lower()
         # Where the bot's files are (live.json, schedule.json, history.db; church.json is written there too).
@@ -928,6 +1224,102 @@ def church_key(cfg: Cfg) -> Tuple[str, str]:
     return url.group(0), key.group(0)
 
 
+class ChurchScreen:
+    """The Hub as a paired Church UA screen (the same flow as the church kiosk app): it makes its own random token,
+    asks for a pairing code, shows it on the church page until a manager claims it in Church UA «Екрани», then
+    reads the screen feed (approved prayers) and extras (birthdays, baptism days, anniversaries: day and month).
+    The token lives in CHURCH_SCREEN_TOKEN or .state/church_screen.json (0600); it and names are never logged.
+    Pairing runs only where HUB_CHURCH_PAIR=1 (one instance: the one the Hub shows)."""
+
+    def __init__(self, cfg: Cfg):
+        self.cfg, self.lock = cfg, threading.Lock()
+        self.path = HERE / ".state" / "church_screen.json"
+        try:
+            self.st: Dict[str, Any] = json.loads(self.path.read_text())
+        except Exception:
+            self.st = {}
+        env_tok = os.getenv("CHURCH_SCREEN_TOKEN", "").strip()
+        if env_tok:
+            self.st["token"] = env_tok
+        self.pair_on = os.getenv("HUB_CHURCH_PAIR", "") == "1"
+        self.view: Dict[str, Any] = {}
+        self.at = 0.0
+
+    def _save(self) -> None:
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix(".tmp")
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                json.dump(self.st, f)
+            os.replace(tmp, self.path)
+        except OSError as e:
+            log.warning("church screen state not saved (%s)", type(e).__name__)
+
+    def _rpc(self, name: str, body: Dict[str, Any]) -> Any:
+        url, key = church_key(self.cfg)
+        return http_get(f"{url}/rest/v1/rpc/{name}", headers={"apikey": key, "Authorization": f"Bearer {key}"},
+                        method="POST", body=body)
+
+    def get(self) -> Dict[str, Any]:
+        now = time.time()
+        wait = 20 if self.view.get("pair") else 300
+        if now - self.at >= wait and self.lock.acquire(blocking=False):   # refresh in the background: never slow the page
+            self.at = now
+
+            def run() -> None:
+                try:
+                    self.view = self._refresh()
+                except Exception as e:
+                    log.info("church screen: %s", type(e).__name__)
+                finally:
+                    self.lock.release()
+            threading.Thread(target=run, name="church-screen", daemon=True).start()
+        return self.view
+
+    def _refresh(self) -> Dict[str, Any]:
+        tok = self.st.get("token")
+        if tok:
+            feed = self._rpc("get_screen_feed", {"_token": tok}) or {}
+            status = feed.get("status")
+            if status == "active":
+                if not self.st.get("paired"):
+                    self.st.update(paired=True, code=None)
+                    self._save()
+                    log.info("church screen: paired")
+                f = feed.get("feed") or {}
+                ex = (self._rpc("get_screen_extras", {"_token": tok}) or {}).get("extras") or {}
+                cel = [{k: c.get(k) for k in ("kind", "first_name", "last_initial", "with_name", "day", "month",
+                                                 "days_until", "is_today")} for c in (ex.get("celebrations") or [])][:20]
+                pr = [{"key": x.get("key"), "title": x.get("title") or "", "body": x.get("body") or ""}
+                      for x in (f.get("prayers") or [])][:8]
+                return {"celebrations": cel, "prayers": pr, "at": time.time()}
+            if status == "revoked" or (status == "unknown" and self.st.get("paired")):
+                log.info("church screen: %s; pairing again", status)
+                self.st = {}
+                self._save()
+                tok = None
+            elif status != "unknown":
+                return self.view
+        if not self.pair_on:
+            return {}
+        if not tok:
+            self.st = {"token": secrets.token_urlsafe(32)}
+            self._save()
+        code = self.st.get("code")
+        if not code or time.time() > float(self.st.get("code_until") or 0) - 30:
+            r = self._rpc("create_pair_code", {"_token": self.st["token"]}) or {}
+            code = r.get("code")
+            exp = r.get("expires_at")
+            try:
+                until = datetime.fromisoformat(str(exp).replace("Z", "+00:00")).timestamp()
+            except Exception:
+                until = time.time() + 600
+            self.st.update(code=code, code_until=until)
+            self._save()
+        return {"pair": {"code": code, "until": self.st.get("code_until")}} if code else {}
+
+
 def fetch_church(cfg: Cfg) -> Dict[str, Any]:
     url, key = church_key(cfg)
     hdr = {"apikey": key, "Authorization": f"Bearer {key}"}
@@ -1366,6 +1758,7 @@ class Hub:
         self.church = Cached(300, shared("church", lambda: fetch_church(cfg)), "church")  # Church UA every 5 min (was 15)
         self.cams = Cameras(cfg)
         self.timers = Timers(HERE / ".state" / "timers.json")
+        self.church_screen = ChurchScreen(cfg)
         self.cast_state: Dict[str, Any] = {}
         self._good: Dict[str, Tuple[float, Dict[str, Any]]] = {}  # name -> (mtime, last good value)
         self._payload: Dict[bool, Tuple[float, bytes, bytes]] = {}
@@ -1520,6 +1913,7 @@ class Hub:
             "release": release_version(),
             "played": self.cast_state.get("played"),
             "timers": self.timers.view(now),
+            "church_screen": self.church_screen.get(),
         }
 
 
@@ -1616,6 +2010,14 @@ def make_handler(hub: Hub, key: str):
                 return self._send(414, b"too long", "text/plain")
             u = urlparse(self.path)
             q = parse_qs(u.query)
+            if u.path.startswith("/radio/") and re.fullmatch(r"/radio/[a-z0-9_]{1,32}\.png", u.path):   # station logos (public)
+                f = HERE / "radio" / "logos" / u.path.rsplit("/", 1)[1]
+                if f.is_file():
+                    return self._send(200, f.read_bytes(), "image/png", {"Cache-Control": "public, max-age=604800"})
+                return self._send(404, b"", "image/png")
+            if u.path == "/radio/stations.json":
+                f = HERE / "radio" / "stations.json"
+                return self._send(200, f.read_bytes() if f.is_file() else b"[]", "application/json; charset=utf-8")
             if u.path == "/cast/receiver.html":   # our Cast receiver: the page only, its key comes in a Cast message
                 raw, gz = hub.page()
                 return self._send(200, raw, "text/html; charset=utf-8", {"Cache-Control": "no-cache"}, gz=gz)
@@ -1684,6 +2086,7 @@ class Supervisor:
         self.dash = None
         self.rx = None
         self.rx_at = 0.0
+        self.music: Optional[Music] = None
         self.browser = None
         self.ours_since: Optional[float] = None
         self.hold_until = 0.0
@@ -1738,16 +2141,75 @@ class Supervisor:
     def rx_on(self, now: float) -> bool:
         return bool(self.hub.cfg.cast_app and self.rx is not None and now >= getattr(self, "rx_off_until", 0))
 
+    def _music(self) -> "Music":
+        if self.music is None:
+            self.music = Music(self.hub)
+            self.music.to_page = self.to_page
+            self.music.on_msg = self.on_rx
+        return self.music
+
+    def to_page(self, msg: Dict[str, Any]) -> None:
+        """A message to our page on the Hub: its own session, or the group session it leads while one runs."""
+        m = self.music
+        if m is not None and m.playing.get("mode") == "group" and m.playing.get("target") in m.group_ctl:
+            m.group_ctl[m.playing["target"]][0].send_message(msg)
+        elif self.rx is not None:
+            self.rx.send_message(msg)
+
+    def on_rx(self, data: Dict[str, Any], reply: Any = None) -> None:
+        """A message from our app on the Hub: music commands (only this Mac reaches the speakers). From a group
+        session the answer goes back on that session's channel."""
+        m = data.get("music") if isinstance(data, dict) else None
+        if not isinstance(m, dict):
+            return
+        self._music()
+        try:
+            out = self.music.act(m)
+        except Exception as e:
+            log.info("music command failed (%s)", e)
+            out = dict(self.music.state(), error="команда не вдалася")
+        try:
+            (reply or self.rx).send_message({"music": out})
+        except Exception:
+            pass
+
     def rx_key(self) -> None:
         """Hand our receiver the page key (in a Cast message: never in the address the console stores)."""
         try:
             k = (parse_qs(urlparse(self.hub.cfg.cast_url).query).get("k") or [""])[0]   # the server page's own key
             self.rx.send_message({"k": k})
+            if self.music is not None and self.music.page_msg and self.music.page_msg.get("audio"):
+                self.rx.send_message(self.music.page_msg)   # the fallback radio, on the Hub's own speaker again
         except Exception as e:
             log.info("receiver key not sent (%s)", e)
 
     def ours_app(self, app: Any) -> bool:
-        return app == DASHCAST_APP or bool(self.hub.cfg.cast_app and app == self.hub.cfg.cast_app)
+        return app == DASHCAST_APP or bool(self.hub.cfg.cast_app and (app == self.hub.cfg.cast_app
+                                                                       or app in self.hub.cfg.cast_group_apps))
+
+    def close_own_dmr(self, now: float, app: Any) -> bool:
+        """A Default Media Receiver left on the Hub by hubcast itself (a group session of ours just ended, or our own
+        cast within 30 min) and not playing: close it so the dashboard comes back. Anyone else's is left alone."""
+        m = self.music
+        if app != DMR_APP or m is None or now - max(m.group_at, m.dmr_at) > 1800:
+            self._dmr_seen = None
+            return False
+        try:
+            state = getattr(self.cast.media_controller.status, "player_state", "UNKNOWN") or "UNKNOWN"
+        except Exception:
+            state = "UNKNOWN"
+        if state in ("PLAYING", "BUFFERING", "PAUSED"):
+            self._dmr_seen = None
+            return False
+        self._dmr_seen = getattr(self, "_dmr_seen", None) or now
+        if now - self._dmr_seen < 10:   # give it 10 s: it may be about to play
+            return False
+        self._dmr_seen = None
+        log.info("Closing a leftover Default Media Receiver (ours, not playing)")
+        self.cast.quit_app()
+        self.hold_until = now + 4
+        self.last_cast = 0.0
+        return True
 
     def _host(self) -> Optional[str]:
         ci = getattr(self.cast, "cast_info", None)
@@ -1837,7 +2299,14 @@ class Supervisor:
         self.rx = None
         if self.hub.cfg.cast_app:
             from pychromecast.controllers import BaseController
-            self.rx = BaseController(RX_NS, self.hub.cfg.cast_app)
+            sup = self
+
+            class Rx(BaseController):
+                def receive_message(self, _message, data: dict) -> bool:
+                    threading.Thread(target=sup.on_rx, args=(data,), daemon=True).start()
+                    return True
+
+            self.rx = Rx(RX_NS, self.hub.cfg.cast_app)
             self.cast.register_handler(self.rx)
         try:
             self.cast.register_status_listener(self)
@@ -1885,7 +2354,9 @@ class Supervisor:
             self.last_cast = 0.0  # our own reopen: not limited by the 2-minute rule
             log.info("hub.html changed: reopening the page on the Hub")
             return
-        if self.recheck_target(now, ours):
+        if self.close_own_dmr(now, app):
+            return
+        if self.recheck_target(now, ours and app not in self.hub.cfg.cast_group_apps):
             return
         want = self.hub.want_cast()
         self.hub.cast_state.update(app=app, app_name=disp, ours=ours, want=want, mode=self.hub.cfg.mode,
@@ -1912,11 +2383,21 @@ class Supervisor:
             self.paused_since = None
             if self.ours_since is None:
                 self.ours_since = now
+            if not want and self.music is not None and self.music.playing.get("mode") == "group":
+                return   # the radio runs in this session: the dashboard goes when the music stops
             if not want:
                 log.info("Stopping the dashboard (mode %s)", self.hub.cfg.mode)
                 self.cast.quit_app()
                 self.ours_since = None
                 self.hold_until = now + 30
+            return
+        if idle and self.music is not None and now - self.music.group_end < 60:
+            # Our own group session just closed (radio stopped or fell back): the dashboard comes straight back,
+            # no "closed by hand" backoff.
+            self.music.group_end = 0.0
+            self.ours_since, self.left_at, self.yielded_to, self.other_ended = None, None, None, None
+            self.hold_until, self.last_cast = 0.0, 0.0
+            self._cast_now(now, "our group session ended")
             return
         if self.ours_since is not None and idle and self.left_at is None:
             # We just left the screen. Another app often appears only a few seconds later (the Hub passes
