@@ -4,12 +4,14 @@ import SwiftUI
 // MARK: - «Пікове навантаження»: per-minute peak grid current over 24 h (peaks.json, cloud/peaks.py)
 
 /// peaks.json, written by cloud/mirror.py from the verified home Wi-Fi reads:
-/// rows [minute_ts, peak_amps, second_of_peak, peak_kva, avg_amps] (oldest first), "now" {amps, kva, volts, at}.
+/// rows [minute_ts, peak_amps, second_of_peak, peak_kva, avg_amps, peak_kw_est] (oldest first; older rows have 5 values),
+/// "now" {amps, kva, volts, at, pf}. peak_kw_est = kVA × the cloud's power factor (cloud/peaks.py), or null.
 struct PeakData: Equatable {
-    struct Row: Equatable { let t: Date; let amps: Double; let at: Date; let kva: Double; let avg: Double }
+    struct Row: Equatable { let t: Date; let amps: Double; let at: Date; let kva: Double; let avg: Double; let kw: Double? }
     var rows: [Row]
     var nowAmps: Double?
     var nowKVA: Double?
+    var pf: Double?
     var volts: Double?
     var nowAt: Date?
 
@@ -17,13 +19,13 @@ struct PeakData: Equatable {
         guard let d = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let raw = d["rows"] as? [[Any]] else { return nil }
         rows = raw.compactMap { r in
-            guard r.count == 5, let m = num(r[0]), let a = num(r[1]), let s = num(r[2]), let k = num(r[3]), let v = num(r[4])
+            guard r.count >= 5, let m = num(r[0]), let a = num(r[1]), let s = num(r[2]), let k = num(r[3]), let v = num(r[4])
             else { return nil }
             let t = Date(timeIntervalSince1970: m)
-            return Row(t: t, amps: a, at: t.addingTimeInterval(s), kva: k, avg: v)
+            return Row(t: t, amps: a, at: t.addingTimeInterval(s), kva: k, avg: v, kw: r.count > 5 ? num(r[5]) : nil)
         }
         let n = d["now"] as? [String: Any]
-        nowAmps = num(n?["amps"]); nowKVA = num(n?["kva"]); volts = num(n?["volts"])
+        nowAmps = num(n?["amps"]); nowKVA = num(n?["kva"]); volts = num(n?["volts"]); pf = num(n?["pf"])
         nowAt = num(n?["at"]).map { Date(timeIntervalSince1970: $0) }
         if rows.isEmpty { return nil }
     }
@@ -44,7 +46,7 @@ struct PeakLoadCard: View {
         var next: Span { self == .day ? .six : self == .six ? .hour : .day }
     }
 
-    struct Bar: Identifiable { let t: Date; let amps: Double; let peakAt: Date; let kva: Double; var id: Date { t } }
+    struct Bar: Identifiable { let t: Date; let amps: Double; let peakAt: Date; let kva: Double; let kw: Double?; var id: Date { t } }
 
     var body: some View {
         Group {
@@ -88,7 +90,7 @@ struct PeakLoadCard: View {
         for r in d.rows where w.contains(r.t) {
             let k = Date(timeIntervalSince1970: (r.t.timeIntervalSince1970 / span.bucket).rounded(.down) * span.bucket)
             if let b = out[k], b.amps >= r.amps { continue }
-            out[k] = Bar(t: k, amps: r.amps, peakAt: r.at, kva: r.kva)
+            out[k] = Bar(t: k, amps: r.amps, peakAt: r.at, kva: r.kva, kw: r.kw)
         }
         return out.values.sorted { $0.t < $1.t }
     }
@@ -119,7 +121,7 @@ struct PeakLoadCard: View {
             }
             if let t = dayTop {
                 HStack(spacing: 4) {
-                    Text("Пік за добу \(Int(t.amps.rounded())) А · \(String(format: "%.1f", t.kva)) кВА о \(Fmt.time(t.at, tz: store.tz))")
+                    Text("Пік за добу \(Int(t.amps.rounded())) А · \(String(format: "%.1f", t.kva)) кВА\(kwText(t.kw, " ")) о \(Fmt.time(t.at, tz: store.tz))")
                     Spacer()
                     if let a = d.nowAmps, let at = d.nowAt, store.now.timeIntervalSince(at) < 120 {
                         Text("зараз \(Int(a.rounded())) А").foregroundStyle(.secondary)
@@ -146,7 +148,7 @@ struct PeakLoadCard: View {
                 if let h = hover {
                     RuleMark(x: .value("час", h.t)).foregroundStyle(.secondary.opacity(0.35))
                         .annotation(position: .top, alignment: .center, spacing: 2) {
-                            Text("\(Fmt.time(h.peakAt, tz: store.tz)) · \(Int(h.amps.rounded())) А · \(String(format: "%.1f", h.kva)) кВА")
+                            Text("\(Fmt.time(h.peakAt, tz: store.tz)) · \(Int(h.amps.rounded())) А · \(String(format: "%.1f", h.kva)) кВА\(vsLimits(h.kw))")
                                 .font(Typo.micro.weight(.semibold)).monospacedDigit()
                                 .padding(.horizontal, 5).padding(.vertical, 2)
                                 .background(Capsule().fill(Palette.card2))
@@ -156,7 +158,7 @@ struct PeakLoadCard: View {
                         .symbolSize(24).foregroundStyle(Palette.orange)
                         .annotation(position: t.t.timeIntervalSince(w.lowerBound) > (w.upperBound.timeIntervalSince(w.lowerBound)) * 0.75 ? .leading : .trailing,
                                     alignment: .center, spacing: 3) {
-                            Text("\(Fmt.time(t.peakAt, tz: store.tz)) · \(Int(t.amps.rounded())) А")
+                            Text("\(Fmt.time(t.peakAt, tz: store.tz)) · \(Int(t.amps.rounded())) А\(kwText(t.kw, " "))")
                                 .font(Typo.micro.weight(.semibold)).monospacedDigit().foregroundStyle(Palette.orange)
                                 .padding(.horizontal, 4).padding(.vertical, 1)
                                 .background(Capsule().fill(Palette.card2))
@@ -225,6 +227,19 @@ struct PeakLoadCard: View {
             t += step
         }
         return out
+    }
+
+    /// " ≈ 2.7 кВт" when the estimate exists (peaks.json 6th value), else "".
+    func kwText(_ kw: Double?, _ lead: String) -> String {
+        guard let kw else { return "" }
+        return "\(lead)≈ \(String(format: "%.1f", kw)) кВт"
+    }
+
+    /// Tooltip: the estimate against the limits in kW, e.g. " ≈ 5.8 кВт · 92% з 6.3 · 83% з 7".
+    func vsLimits(_ kw: Double?) -> String {
+        guard let kw else { return "" }
+        let parts = limitsKW().map { l in "\(Int((kw / l * 100).rounded()))% з \(String(format: l.truncatingRemainder(dividingBy: 1) == 0 ? "%.0f" : "%.1f", l))" }
+        return kwText(kw, " · ") + " · " + parts.joined(separator: " · ")
     }
 
     var barWidth: CGFloat { span == .day ? 2 : span == .six ? 1.5 : 3 }

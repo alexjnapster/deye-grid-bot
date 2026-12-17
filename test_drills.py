@@ -118,11 +118,11 @@ def test_peaks_per_minute_from_verified_fresh_reads_only(tmp_path):
     for s, a in ((0, 5.0), (5, 16.0), (10, 9.0), (55, 7.0)):
         assert pk.add(t0 + s, a, 200.0)
     assert not pk.add(t0 + 55, 30.0, 200.0)                                     # the same read twice
-    assert pk.rows == [[t0, 16.0, 5, 3.2, 9.25]]
+    assert pk.rows == [[t0, 16.0, 5, 3.2, 9.25, None]]                          # no power factor yet: no kW
     pk.add(t0 + 65, 4.0, 190.0)
     pk.add(t0 + 185, 6.0, 190.0)                                                 # minutes 2 and 3 were a gap
     assert [r[0] for r in pk.rows] == [t0, t0 + 60, t0 + 180]
-    assert pk.now == {"amps": 6.0, "kva": 1.14, "volts": 190.0, "at": t0 + 185}
+    assert pk.now == {"amps": 6.0, "kva": 1.14, "volts": 190.0, "at": t0 + 185, "pf": None}
     pk.save(t0 + 186)
     d = json.loads((tmp_path / "peaks.json").read_text())
     assert d["v"] == 1 and len(d["rows"]) == 3 and d["now"]["amps"] == 6.0
@@ -154,3 +154,30 @@ def test_verifier_checks_grid_current_apart(monkeypatch):
     assert v.state["verified"] and v.state["amps_verified"]
     v.check(dict(base, GridCurrentL1L2=5.5), cloud(now + 40, 40.0), now=now + 40)       # nowhere near
     assert v.state["verified"] and not v.state["amps_verified"]
+
+
+def test_peaks_real_power_estimate_from_cloud_power_factor(tmp_path):
+    """peak_kw_est = peak kVA x the cloud's power factor (grid W / (V x A)): only from a cloud reading under 6 min
+    old and above 2 A, clamped 0.3-1.0, carried 30 min, then none; old 5-value rows still load."""
+    import peaks as P
+    t0 = 1_800_000_000.0 - (1_800_000_000 % 60)
+    live = lambda age, w, v, a: {"collected_at": t0 - age, "values": {
+        "TotalGridPower": [str(w), "W"], "GridVoltageL1L2": [str(v), "V"], "GridCurrentL1L2": [str(a), "A"]}}
+    assert P.cloud_pf(live(30, 680, 194, 5.12), t0) == 0.685
+    assert P.cloud_pf(live(30, 3020, 192.9, 16.2), t0) == 0.966
+    assert P.cloud_pf(live(400, 3020, 192.9, 16.2), t0) is None                  # older than 6 min
+    assert P.cloud_pf(live(30, 50, 194, 1.5), t0) is None                       # too little current
+    assert P.cloud_pf(live(30, 50, 194, 5), t0) == 0.3                          # clamped
+    assert P.cloud_pf(live(30, 5000, 194, 5), t0) == 1.0
+    assert P.cloud_pf({}, t0) is None
+    # old file with 5-value rows: still read, 6th value missing
+    (tmp_path / "peaks.json").write_text(json.dumps({"v": 1, "rows": [[t0 - 60, 10.0, 3, 2.0, 8.0]]}))
+    pk = P.Peaks(tmp_path / "peaks.json")
+    assert pk.rows == [[t0 - 60, 10.0, 3, 2.0, 8.0, None]]
+    assert pk.update_pf(live(30, 680, 194, 5.12), t0) == 0.685
+    pk.add(t0 + 5, 20.0, 200.0)
+    assert pk.rows[-1] == [t0, 20.0, 5, 4.0, 20.0, 2.74] and pk.now["pf"] == 0.685
+    assert pk.update_pf(live(1000, 0, 0, 0), t0 + 1000) == 0.685                # stale cloud: last pf carried
+    assert pk.update_pf(live(2000, 0, 0, 0), t0 + 1900) is None                 # over 30 min: none
+    pk.add(t0 + 1900, 30.0, 200.0)
+    assert pk.rows[-1][5] is None and pk.now["pf"] is None

@@ -494,6 +494,11 @@ class LocalReader:
             if self.peaks is None:
                 self.peaks = Peaks(BOT / "peaks.json")
             r = usable(json.loads(data), now)
+            if r:
+                try:
+                    self.peaks.update_pf(json.loads((BOT / "live.json").read_text()), now)   # cloud's power factor
+                except (OSError, ValueError):
+                    self.peaks.update_pf({}, now)
             if r and self.peaks.add(*r):
                 self.peaks.save(now)
         except Exception as e:
