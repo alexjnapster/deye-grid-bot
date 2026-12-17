@@ -29,3 +29,11 @@ Weather and daylight use the configured city center of Dnipro, independently of 
 Installed-app icons are cached across ordinary resumes. Package add/remove/change events invalidate the cache; updates refresh labels and icons even when package count is unchanged. Discovery counters are available in the activity dump.
 
 Boot handover handles stock Home root-window events and retries within eight seconds of an early service bind. It still preserves dialogs and other apps and never wakes the display. Service diagnostics retain only bounded package/class names, no screen contents.
+
+## 2.5.1-local12 (2026-12-18)
+
+- Hub fallback: after the cloud server, the Mac page and then any LAN hubs from the build (`LUMA_HUB_FALLBACK`, else `.local/hub_fallback.txt`, else `192.168.86.216`; `none` turns it off) are asked with the Mac page's port, path and key. The host that answered last is tried first and remembered.
+- A saved answer older than 75 s no longer shows as live after a restart: the row says «Немає зв’язку · дані N тому» until the first poll answers. The wording no longer names the Mac.
+- No «…» anywhere: lists drop whole items as «A +1» (`Fit.noEllipsis`); names and titles fade out at the edge instead.
+- Toasts: kind `yellow` / `threat` uses true yellow #FFD60A.
+- Tests: `tools/FitTest.java` (overflow and fallback hosts); `tools/DevicesTest.java` package fixed so it compiles again.

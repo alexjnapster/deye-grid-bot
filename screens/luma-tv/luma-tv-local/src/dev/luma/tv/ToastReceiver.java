@@ -75,6 +75,8 @@ public final class ToastReceiver extends BroadcastReceiver {
         int accent; String glyph;
         if ("alert".equals(kind)) { accent = 0xFFFF453A; glyph = "siren"; }
         else if ("clear".equals(kind)) { accent = 0xFF34C759; glyph = "siren"; }
+        // alerts.in.ua yellow level: true yellow #FFD60A, never amber.
+        else if ("yellow".equals(kind) || "threat".equals(kind)) { accent = 0xFFFFD60A; glyph = "siren"; }
         else if ("grid-off".equals(kind)) { accent = 0xFFFF9F0A; glyph = "bolt-off"; }
         else if ("door".equals(kind)) { accent = 0xFFFFC46E; glyph = "home"; }
         else { accent = 0xFF34C759; glyph = "bolt"; }
@@ -92,7 +94,7 @@ public final class ToastReceiver extends BroadcastReceiver {
         Glyph g = new Glyph(app).kind(glyph).color(Color.WHITE);
         LinearLayout.LayoutParams gl = new LinearLayout.LayoutParams(Math.round(13 * u), Math.round(13 * u)); gl.rightMargin = Math.round(8 * u);
         pill.addView(g, gl);
-        TextView t = new TextView(app); t.setText(text); t.setTextColor(Color.WHITE); t.setSingleLine(true); t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        TextView t = new TextView(app); t.setText(text); t.setTextColor(Color.WHITE); t.setSingleLine(true); Fit.noEllipsis(t);
         t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 14 * u); t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         t.setIncludeFontPadding(false);
         pill.addView(t);

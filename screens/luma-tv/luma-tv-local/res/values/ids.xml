@@ -1,0 +1,5 @@
+<resources>
+    <!-- Fit.noEllipsis: the full text of a label and the shortened text shown in its place. -->
+    <item type="id" name="fit_full"/>
+    <item type="id" name="fit_shown"/>
+</resources>

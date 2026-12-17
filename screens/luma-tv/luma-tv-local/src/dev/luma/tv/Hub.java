@@ -23,8 +23,12 @@ final class Hub {
     private static final Handler MAIN=new Handler(Looper.getMainLooper());
     private static final ArrayList<Listener> LISTENERS=new ArrayList<>();
     private static String api, cloud;
+    /** The Mac fallback and any other LAN hubs (the Orange Pi), tried in turn; the one that answered last goes first.
+     *  Hosts come from the build (res string hub_fallback: comma-separated host or host:port, e.g. 192.168.86.216),
+     *  each asked with the baked page's own port, path and key. Never shown on screen. */
+    private static final ArrayList<String> LAN=new ArrayList<>();
     /** The cloud server answers first; after it fails, the Mac's hub is used and the server is asked again every 2 min. */
-    private static long cloudDownSince;static String source="";
+    private static volatile long cloudDownSince;static String source="";
     private static SharedPreferences prefs;
     private static JSONObject last;
     private static long lastOkElapsed;
@@ -38,9 +42,17 @@ final class Hub {
         if(prefs!=null)return;
         prefs=c.getApplicationContext().getSharedPreferences("luma_hub",Context.MODE_PRIVATE);
         String p=page(c);
-        if(p.startsWith("http")){try{URL u=new URL(p);api=u.getProtocol()+"://"+u.getAuthority()+"/api/hub?"+(u.getQuery()==null?"":u.getQuery());}catch(Exception ignored){}}
+        if(p.startsWith("http")){try{URL u=new URL(p);api=u.getProtocol()+"://"+u.getAuthority()+"/api/hub?"+(u.getQuery()==null?"":u.getQuery());LAN.add(api);
+            for(String h:fallbackHosts(c)){String a=HubHosts.withHost(u,h);if(a!=null&&!LAN.contains(a))LAN.add(a);}}catch(Exception ignored){}}
         try{String cp=c.getString(R.string.hub_cloud).trim();if(cp.startsWith("https")){URL u=new URL(cp);cloud=u.getProtocol()+"://"+u.getAuthority()+"/api/hub?"+(u.getQuery()==null?"":u.getQuery());}}catch(Exception ignored){}
         try{String raw=prefs.getString("json","");if(!raw.isEmpty())last=new JSONObject(raw);}catch(Exception ignored){}
+        String good=prefs.getString("lan_ok","");int i=LAN.indexOf(good);if(i>0){LAN.remove(i);LAN.add(0,good);}
+        // A saved answer from long ago must not look live while the first poll is still on its way.
+        online=last!=null&&ageSeconds()*1000<OFFLINE_AFTER;
+    }
+    static java.util.List<String> fallbackHosts(Context c){
+        String raw="";try{raw=c.getString(R.string.hub_fallback);}catch(Exception ignored){}
+        return HubHosts.parse(raw);
     }
     /** The last answer (possibly from a previous run), or null. */
     static JSONObject last(Context c){init(c);return last;}
@@ -75,18 +87,21 @@ final class Hub {
     }
     private static void poll(){
         if(loading||(api==null&&cloud==null))return;loading=true;polls++;
-        final String mac=api,srv=cloud;final boolean tryCloud=srv!=null&&(cloudDownSince==0||SystemClock.elapsedRealtime()-cloudDownSince>120000);
+        final ArrayList<String> lan=new ArrayList<>(LAN);final String srv=cloud;final boolean tryCloud=srv!=null&&(cloudDownSince==0||SystemClock.elapsedRealtime()-cloudDownSince>120000);
         WidgetBoard.IO.execute(()->{
             JSONObject got=null;String from="";
             if(tryCloud){got=fetch(srv,6000);if(got!=null){from="cloud";cloudDownSince=0;}else if(cloudDownSince==0)cloudDownSince=SystemClock.elapsedRealtime();else cloudDownSince=SystemClock.elapsedRealtime();}
-            if(got==null){got=fetch(mac,8000);if(got!=null)from="mac";}
-            final JSONObject done=got;final String src=from;
+            String lanOk=null;
+            for(int i=0;got==null&&i<lan.size();i++){got=fetch(lan.get(i),i==0?8000:5000);if(got!=null){from=i==0&&lan.get(0).equals(api)?"mac":"lan";lanOk=lan.get(i);}}
+            final JSONObject done=got;final String src=from,okLan=lanOk;
             MAIN.post(()->{
                 loading=false;
                 if(done!=null){
                     done.remove("details");done.remove("history"); // not used here; keeps the saved copy small
                     source=src;last=done;lastOkElapsed=SystemClock.elapsedRealtime();online=true;
-                    prefs.edit().putString("json",done.toString()).apply();
+                    SharedPreferences.Editor e=prefs.edit().putString("json",done.toString());
+                    if(okLan!=null&&!okLan.equals(LAN.isEmpty()?null:LAN.get(0))){LAN.remove(okLan);LAN.add(0,okLan);e.putString("lan_ok",okLan);}
+                    e.apply();
                 }else{
                     failures++;
                     online=lastOkElapsed!=0&&SystemClock.elapsedRealtime()-lastOkElapsed<OFFLINE_AFTER;

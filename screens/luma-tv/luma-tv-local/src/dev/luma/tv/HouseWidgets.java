@@ -151,7 +151,7 @@ final class HouseWidgets extends FrameLayout {
             float inset=(SCENE_W-SCENE_D)/2;
             disc=new View(activity);addView(disc,pos(SCENE_D,SCENE_D,inset,0));
             glyph=new SceneIcon(activity);glyph.setKind(icon);addView(glyph,pos(26,26,(SCENE_W-26)/2,(SCENE_D-26)/2));
-            label=text(name,12.5f,ink(0xE6));label.setGravity(Gravity.CENTER);label.setSingleLine(true);label.setEllipsize(android.text.TextUtils.TruncateAt.END);addView(label,pos(SCENE_W,16,0,SCENE_D+10));
+            label=text(name,12.5f,ink(0xE6));label.setGravity(Gravity.CENTER);label.setSingleLine(true);Fit.noEllipsis(label,false);addView(label,pos(SCENE_W,16,0,SCENE_D+10));
             setPivotX(px(SCENE_W/2));setPivotY(px(SCENE_D/2));
             paint();
             setOnFocusChangeListener((v,f)->{focused=f;paint();if(f)callbacks.focusHome(name,callbacks.sceneDetail(id,name));
