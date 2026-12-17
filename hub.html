@@ -2601,6 +2601,43 @@ function frameDiag() {
       const since = Math.round((performance.now() - rafLastAt) / 1000), clk = Date.now() - clkSeen.at < 70000 ? 1 : 0;
       res(`dg-r${n - 1}-t${drift}-l${since}-a${an}-c${clk}-v${visN}${document.hidden ? 'h' : 'v'}-z${frzN}`); }, 2000); });
 }
+// Lite mode that follows the screen (batch 6f). On the Hub a dimmed screen gives the page no frames at all while its
+// timers run on time; a load in that state used to read 0 fps and latch the lighter look for the whole session.
+// Now: 0 frames is never a reason for lite (0 + timers on time = «not drawn», beaconed as -dark); lite only for slow
+// but nonzero frames; and
+// lite is re-checked every 3 min (one 1 s count: costs nothing while no frames come) and left after 2 good samples.
+// At most one switch per 10 min. fps-wake-NN marks frames coming back after 5+ min without any.
+const LITE = { pending: false, good: 0, low: 0, lastSwitch: -1e9, wakeSent: false };
+const LITE_GAP = 10 * 60000;
+const notDrawn = s => s.f === 0 && s.drift < 500;
+async function probeFrames(ms) {   // rAF count, and how late a plain timer over the same window fired (its own timer:
+  const t0 = performance.now();      // sampleFps ends late on purpose when no frames come)
+  const late = new Promise(r => setTimeout(() => r(Math.max(0, Math.round(performance.now() - t0 - ms))), ms));
+  const [f, drift] = await Promise.all([sampleFps(ms), late]);
+  return { f, drift };
+}
+function liteSet(on, now) { document.body.classList.toggle('lite', on); LITE.lastSwitch = now; LITE.good = LITE.low = 0; LITE.pending = !on; }
+// One step of the policy for a sample {f, drift} at time now (ms) with gap = ms since any frame before it.
+// Returns the beacons to send. Pure apart from the body class, so it can be driven with simulated time.
+function liteStep(smp, now, gap) {
+  const out = [], lite = document.body.classList.contains('lite'), may = now - LITE.lastSwitch >= LITE_GAP;
+  if (smp.f > 0 && gap >= 5 * 60000) { if (!LITE.wakeSent) out.push(`fps-wake-${smp.f}`); LITE.wakeSent = true; }
+  else if (smp.f > 0) LITE.wakeSent = false;
+  if (smp.f === 0) { LITE.good = LITE.low = 0; return out; }   // no frames (not drawn, or timers throttled too): nothing to learn
+  if (lite) {
+    LITE.good = smp.f >= 50 ? LITE.good + 1 : 0;
+    if (LITE.good >= 2 && may) { liteSet(false, now); out.push(`fps-unlite-${smp.f}`); }
+  } else if (LITE.pending) {   // no decision yet (a dark load, or the full look just came back): two slow samples → lite
+    if (smp.f >= 50) { LITE.low = 0; LITE.pending = false; }
+    else if (++LITE.low >= 2 && may) { liteSet(true, now); out.push(`fps-lite-${smp.f}`); }
+  }
+  return out;
+}
+async function liteCheck() {
+  if (TEST || TV) return;
+  const gap = performance.now() - rafLastAt, smp = await probeFrames(1000);
+  liteStep(smp, performance.now(), gap).forEach(b => beacon(b));
+}
 function sampleFps(ms) {   // never hangs: where frames are paused (a hidden page) a timer ends the sample with what it counted
   return new Promise(res => { let n = 0, done = false; const t0 = performance.now();
     const end = () => { if (!done) { done = true; res(Math.round(n * 1000 / Math.max(1, performance.now() - t0))); } };
@@ -2622,17 +2659,22 @@ function visFlags() {   // what each source says about the screen: the page's ow
   layBeacon();
   // Measured on the Hub 2026-12-14: live blur 22 fps → pre-rendered glass + composited comets 58 fps.
   B.classList.toggle('pre', !blurWanted);
-  const f = await sampleFps(5000);
-  if (!TV && !TEST) beacon(`fps-${blurWanted ? 'blur' : 'pre'}-${f}`);
+  const s0 = await probeFrames(5000), f = s0.f;
+  if (!TV && !TEST) beacon(`fps-${blurWanted ? 'blur' : 'pre'}-${f}${notDrawn(s0) ? '-dark' : ''}`);
   // Under 50 fps: blur is already off, so the next step down is the lighter look (no aurora drift, comets, sweeps);
   // measured again so the log shows whether that was enough.
   // One low reading is not enough (the first seconds after a load or a reconnect are busy): three in a row, 10 s apart.
-  if (f < 50) {
+  // No frames at all with healthy timers is a screen that is not drawn (dimmed Hub), not a slow one: no decision
+  // then; the 3-minute check decides once frames come (batch 6f).
+  if (f === 0) LITE.pending = true;   // 0 frames is never «slow»: -dark in the beacon when the timers were on time
+  else if (f < 50) {
     const more = [];
-    for (let i = 0; i < 2; i++) { await new Promise(r => setTimeout(r, 10000)); more.push(await sampleFps(4000)); }
-    if (!TV && !TEST) beacon(`fps-recheck-${more.join('-')}`);
-    if (more.every(x => x < 50)) { B.classList.add('lite'); const f2 = await sampleFps(4000); if (!TV && !TEST) beacon(`fps-lite-${f2}`); }
+    for (let i = 0; i < 2; i++) { await new Promise(r => setTimeout(r, 10000)); more.push(await probeFrames(4000)); }
+    if (!TV && !TEST) beacon(`fps-recheck-${more.map(x => x.f).join('-')}`);
+    if (more.some(x => x.f === 0)) LITE.pending = true;
+    else if (more.every(x => x.f < 50)) { liteSet(true, performance.now()); const f2 = await sampleFps(4000); if (!TV && !TEST) beacon(`fps-lite-${f2}`); }
   }
+  setInterval(liteCheck, 3 * 60000);
   if (/[?&]probe=1/.test(location.search) || PROBE_ONCE) {   // which motion costs what, on the real Hub (one-off diagnostics)
     const out = [];
     for (const c of ['p-cm', 'p-wi', 'p-clk', 'p-al', 'p-fx']) { B.classList.add(c); out.push(c.slice(2) + await sampleFps(3000)); }
