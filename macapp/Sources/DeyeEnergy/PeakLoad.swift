@@ -104,6 +104,9 @@ struct PeakLoadCard: View {
         let top = bs.max { $0.amps < $1.amps }
         let dayTop = d.rows.filter { $0.t > store.now.addingTimeInterval(-86400) }.max { $0.amps < $1.amps }
         let yMax = max((top?.amps ?? 0) * 1.2, (limits.last?.amps ?? 30) * 1.25, 5)
+        // the top-peak label points toward the middle; the limit labels sit at the far edge on the other side,
+        // so the two never meet wherever the peak is
+        let peakRight = top.map { $0.t.timeIntervalSince(w.lowerBound) > w.upperBound.timeIntervalSince(w.lowerBound) / 2 } ?? false
         let hover = hoverAt.flatMap { h in bs.min { abs($0.t.timeIntervalSince(h)) < abs($1.t.timeIntervalSince(h)) } }
         VStack(alignment: .leading, spacing: Space.s) {
             HStack {
@@ -134,7 +137,7 @@ struct PeakLoadCard: View {
                     RuleMark(y: .value("ліміт", l.amps))
                         .foregroundStyle(Palette.red.opacity(l.kw == limits.first?.kw ? 0.75 : 0.45))
                         .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                        .annotation(position: l.kw == limits.last?.kw ? .top : .bottom, alignment: .trailing, spacing: 1) {
+                        .annotation(position: l.kw == limits.last?.kw ? .top : .bottom, alignment: peakRight && hover == nil ? .leading : .trailing, spacing: 1) {
                             Text("\(String(format: l.kw.truncatingRemainder(dividingBy: 1) == 0 ? "%.0f" : "%.1f", l.kw)) кВт ≈ \(Int(l.amps.rounded())) А")
                                 .font(Typo.micro).foregroundStyle(Palette.red.opacity(0.85))
                         }
@@ -156,7 +159,7 @@ struct PeakLoadCard: View {
                 } else if let t = top {
                     PointMark(x: .value("Час", t.t), y: .value("Пік, А", t.amps))
                         .symbolSize(24).foregroundStyle(Palette.orange)
-                        .annotation(position: t.t.timeIntervalSince(w.lowerBound) > (w.upperBound.timeIntervalSince(w.lowerBound)) * 0.75 ? .leading : .trailing,
+                        .annotation(position: peakRight ? .leading : .trailing,
                                     alignment: .center, spacing: 3) {
                             Text("\(Fmt.time(t.peakAt, tz: store.tz)) · \(Int(t.amps.rounded())) А\(kwText(t.kw, " "))")
                                 .font(Typo.micro.weight(.semibold)).monospacedDigit().foregroundStyle(Palette.orange)
