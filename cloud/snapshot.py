@@ -21,7 +21,8 @@ import gzip, io, json, os, re, sqlite3, struct, sys, tarfile, tempfile, time
 from pathlib import Path
 
 BOT = Path(__file__).resolve().parent.parent
-SHARED = ["live.json", "schedule.json", "stations.json", "cloud-health.json", "tuning_suggestion.json", "settings.json"]
+SHARED = ["live.json", "schedule.json", "stations.json", "cloud-health.json", "tuning_suggestion.json", "settings.json",
+          "stations_wanted.json"]   # a screen shows the stations: the Anker reader at home streams (anker_wanted.py)
 UP = {"church.json", "anker.json", "local.json", "watchdog.json", "nightly.json", "livelan_status.json"}   # local.json: home Wi-Fi inverter reads (read only); watchdog/nightly: Mac checks for the status page
 REQUEST = re.compile(r"^[a-z0-9_]+\.(request|dismiss)$")   # menu bar requests, any kind
 CAM_UP = re.compile(r"^cams/(cams\.json|[0-9]{1,2}\.jpg|door\.json|door\.jpg)$")   # camera frames from home for the server page

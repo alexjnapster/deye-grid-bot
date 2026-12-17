@@ -400,7 +400,7 @@ function render() {
   if (d.schedule) {
     $('schedCard').style.display = '';
     $('schedTitle').textContent = `${t.sched} ${d.schedule.queue}`;
-    $('schedNext').textContent = d.schedule.next || '';
+    $('schedNext').textContent = (d.schedule.stale ? '⚠️ ' + d.schedule.stale + (d.schedule.next ? ' · ' : '') : '') + (d.schedule.next || '');
     const box = $('days'); box.innerHTML = '';
     const now = new Date(), nowM = now.getHours() * 60 + now.getMinutes();
     [['today', d.schedule.today], ['tomorrow', d.schedule.tomorrow]].forEach(([k, day]) => {

@@ -74,3 +74,21 @@ def test_release_reads_pytest_failures():
     import release
     out = "FAILED test_bot.py::test_a - AssertionError\nERROR cloud/release-check/test_x.py::test_b\n1 failed, 2 passed"
     assert release.failed_ids(out) == {"test_bot.py::test_a", "test_x.py::test_b"}
+
+
+def test_hub_poll_marks_stations_wanted_only_when_shown(tmp_path):
+    """A Hub client reading /api/hub while the page shows station chips asks the Anker reader to stream
+    (stations_wanted.local.json, by "hub"); no stations, no file; rewritten at most every 10 s."""
+    import anker_wanted as W
+    from types import SimpleNamespace
+    live = {"stations": {}}
+    h = SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), live=lambda: live)
+    assert not hubcast.Hub.mark_stations(h, now=1000.0)
+    assert not (tmp_path / W.WANTED_LOCAL).exists()
+    live["stations"] = {"units": [{"name": "F3800", "soc": 80}]}
+    assert hubcast.Hub.mark_stations(h, now=1000.0)
+    j = json.loads((tmp_path / W.WANTED_LOCAL).read_text())
+    assert j == {"at": 1000.0, "by": "hub"}
+    assert not hubcast.Hub.mark_stations(h, now=1005.0)       # within 10 s: not rewritten
+    assert hubcast.Hub.mark_stations(h, now=1011.0)
+    assert W.plan(tmp_path, 1050.0, 0, False)[2]              # the reader goes fast

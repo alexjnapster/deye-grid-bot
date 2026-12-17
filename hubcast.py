@@ -1,7 +1,8 @@
 """Nest Hub dashboard: a read-only LAN web page plus a cast supervisor.
 
 Runs on the Mac next to the bot, as its own process (launchd com.deye-hubcast).
-It never touches the inverter and never writes the bot's files.
+It never touches the inverter and never writes the bot's files, except stations_wanted.local.json
+(a Hub client shows the stations: anker_wanted.py).
 
   * Serves hub.html and /api/hub on the LAN (default port 8790). Every request
     needs the random key in hub_token.txt, so other devices on the Wi-Fi can't
@@ -2314,10 +2315,27 @@ class Hub:
                 return old[1]
             return {}
 
+    def mark_stations(self, now: Optional[float] = None) -> bool:
+        """A Hub client is reading the page data and the page shows the station chips: tell anker_reader.py to
+        stream live values (stations_wanted.local.json, by "hub"; anker_wanted.py keeps it to one write per 10 s)."""
+        try:
+            units = (self.live().get("stations") or {}).get("units") or []
+        except Exception:
+            return False
+        if not units:
+            return False
+        try:
+            import anker_wanted
+            return anker_wanted.mark(self.cfg.data, "hub", local=True, now=now)
+        except Exception as e:
+            log.debug("stations mark: %s", e)
+            return False
+
     def payload_bytes(self, tv: bool = False) -> Tuple[bytes, bytes]:
         """JSON and its gzip, built at most once every 3 s however many clients poll."""
         now = time.time()
         self.cams.wanted_until = now + 75
+        self.mark_stations(now)
         at, raw, gz = self._payload.get(tv, (0.0, b"", b""))
         if now - at < 3 and raw:
             return raw, gz

@@ -78,6 +78,33 @@ class ParseResult:
     day_posts: dict[str, int] = field(default_factory=dict)
     notices: list[Notice] = field(default_factory=list)
     emergencies: list[Emergency] = field(default_factory=list)
+    bad_days: dict[str, str] = field(default_factory=dict)   # 'YYYY-MM-DD' -> why the parsed plan looks wrong
+    bad_posts: dict[str, int] = field(default_factory=dict)
+    posts_seen: int | None = None        # parse_posts sets it; 0 = the page had no posts at all
+
+
+def implausible(raw: list[tuple[str, str, str, str]]) -> str | None:
+    """Why the parsed ranges of one day can't be right, or None. Keeps a garbled or half-edited post from
+    replacing a good plan (2026-12-17)."""
+    if not raw:
+        return "no ranges"
+    if len(raw) > 12:
+        return f"{len(raw)} ranges"
+    ranges = []
+    for a, b, c, e in raw:
+        h1, m1, h2, m2 = int(a), int(b), int(c), int(e)
+        if h1 > 24 or h2 > 24 or m1 > 59 or m2 > 59 or (h1 == 24 and m1) or (h2 == 24 and m2):
+            return f"bad time {a}:{b}-{c}:{e}"
+        s0, e0 = h1 * 60 + m1, h2 * 60 + m2
+        if e0 <= s0:
+            return f"backwards range {a}:{b}-{c}:{e}"
+        if e0 - s0 < 10:
+            return f"{e0 - s0} min range"
+        ranges.append((s0, e0))
+    ranges.sort()
+    if any(ranges[i][0] < ranges[i - 1][1] for i in range(1, len(ranges))):
+        return "overlapping ranges"
+    return None
 
 
 def _clean(fragment: str) -> str:
@@ -130,7 +157,7 @@ def _minutes(h: str, m: str) -> int:
 
 
 def parse_posts(posts: list[Post], queue: str, tz: ZoneInfo, city: str = "") -> ParseResult:
-    res = ParseResult()
+    res = ParseResult(posts_seen=len(posts))
     q = re.escape(queue)
     block_re = re.compile(r"Черга\s*" + q + r"(?![\d.])\s*:?\s*\n((?:[^\n]*\d{1,2}:\d{2}\s*[-–—]\s*\d{1,2}:\d{2}[^\n]*\n?)+)",
                           re.IGNORECASE)
@@ -140,9 +167,17 @@ def parse_posts(posts: list[Post], queue: str, tz: ZoneInfo, city: str = "") -> 
             d = _post_date(text, p.posted, tz)
             m = block_re.search(text)
             if d and m:
-                ranges = [(_minutes(a, b), _minutes(c, e)) for a, b, c, e in RANGE_RE.findall(m.group(1))]
+                raw = RANGE_RE.findall(m.group(1))
+                why = implausible(raw)
+                if why:
+                    res.bad_days[d.isoformat()] = why     # keep the last good plan for this day
+                    res.bad_posts[d.isoformat()] = p.id
+                    continue
+                ranges = [(_minutes(a, b), _minutes(c, e)) for a, b, c, e in raw]
                 res.days[d.isoformat()] = sorted(r for r in ranges if r[1] > r[0])
                 res.day_posts[d.isoformat()] = p.id
+                res.bad_days.pop(d.isoformat(), None)     # a later good post fixes an earlier garbled one
+                res.bad_posts.pop(d.isoformat(), None)
                 continue
         low = text.lower()
         if ("екстрен" in low or "аварійн" in low) and "відключен" in low and ("скасов" in low or "застосов" in low):
@@ -189,12 +224,20 @@ class ScheduleStore:
         self.last_post = 0
         self.reminded: list[str] = []
         self.emergency: dict[str, dict] = {}  # city ('' = region) -> {"active", "since", "post"}
+        self.stale = False                    # the last check could not be trusted: the plan shown is the saved one
+        self.stale_reason = ""
+        self.saved_at: float | None = None    # when the plan was last confirmed by a good read
+        self.bad: dict[str, str] = {}         # days whose newest post looked wrong (the older plan is kept)
         try:
             d = json.loads(path.read_text())
             self.days = {k: [tuple(r) for r in v] for k, v in d.get("days", {}).items()}
             self.last_post = int(d.get("last_post", 0))
             self.reminded = list(d.get("reminded", []))
             self.emergency = dict(d.get("emergency", {}))
+            self.stale = bool(d.get("stale"))
+            self.stale_reason = str(d.get("stale_reason") or "")
+            self.saved_at = d.get("saved_at")
+            self.bad = dict(d.get("bad_days") or {})
         except (OSError, ValueError):
             pass
 
@@ -204,7 +247,26 @@ class ScheduleStore:
         self.reminded = self.reminded[-50:]
         import safeio
         safeio.write_json(self.path, {"days": self.days, "last_post": self.last_post, "reminded": self.reminded,
-                                      "emergency": self.emergency}, indent=1)
+                                      "emergency": self.emergency, "stale": self.stale,
+                                      "stale_reason": self.stale_reason or None, "saved_at": self.saved_at,
+                                      "bad_days": self.bad}, indent=1)
+
+    def mark_stale(self, why: str) -> None:
+        """Keep the last good plan, but say it is not fresh (screens: «збережено о HH:MM · не оновлено»)."""
+        if not self.stale or self.stale_reason != why:
+            self.stale, self.stale_reason = True, why
+            self.save()
+
+    def stale_text(self, tz, lang: str = "uk") -> str | None:
+        if not self.stale:
+            return None
+        if self.saved_at:
+            from datetime import datetime as _dt
+            t = _dt.fromtimestamp(self.saved_at, tz)
+            today = _dt.now(tz).date()
+            when = f"{t:%H:%M}" if t.date() == today else f"{t:%d.%m %H:%M}"
+            return f"збережено о {when} · не оновлено" if lang == "uk" else f"saved at {when} · not updated"
+        return "не оновлено" if lang == "uk" else "not updated"
 
     def emergency_active(self, wanted_city: str) -> dict | None:
         """The active emergency that concerns us (region-wide or our city), if any."""
@@ -212,7 +274,12 @@ class ScheduleStore:
         return max(hits, key=lambda v: v.get("post", 0)) if hits else None
 
     def merge(self, res: ParseResult) -> tuple[list[str], list[str], list[Notice], list[Emergency]]:
-        """Apply a parse. Returns (new dates, changed dates, new notices, emergency changes)."""
+        """Apply a parse. Returns (new dates, changed dates, new notices, emergency changes).
+        An empty read (no posts at all) or a day whose plan looks wrong keeps the saved plan and marks it stale."""
+        import time as _time
+        if res.posts_seen == 0:
+            self.mark_stale("no posts")              # the channel page came back empty or changed its layout
+            return [], [], [], []
         new, changed = [], []
         first_run = self.last_post == 0
         em_changes = []
@@ -233,8 +300,20 @@ class ScheduleStore:
             elif list(old) != list(ranges):
                 changed.append(day)
             self.days[day] = ranges
+        for d, w in res.bad_days.items():
+            if res.bad_posts.get(d, 0) > self.last_post:
+                self.bad[d] = w
+        for d in res.days:
+            if res.day_posts.get(d, 0) > self.last_post:
+                self.bad.pop(d, None)                # a good plan for that day arrived
+        today = date.today().isoformat()
+        self.bad = {d: w for d, w in self.bad.items() if d >= today}
+        if self.bad:
+            self.stale, self.stale_reason = True, "; ".join(f"{d}: {w}" for d, w in sorted(self.bad.items()))[:200]
+        else:
+            self.stale, self.stale_reason, self.saved_at = False, "", _time.time()
         notices = [n for n in res.notices if n.post_id > self.last_post]
-        top = max([self.last_post, *res.day_posts.values(), *(n.post_id for n in res.notices),
+        top = max([self.last_post, *res.day_posts.values(), *res.bad_posts.values(), *(n.post_id for n in res.notices),
                    *(e.post_id for e in res.emergencies)])
         self.last_post = top
         self.save()

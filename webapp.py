@@ -215,6 +215,9 @@ class MiniApp:
             return web.json_response({"error": "slow down"}, status=429, headers={"Retry-After": "5"})
         self.served += 1
         b = self.bot
+        if (getattr(request, "query", None) or {}).get("stations") and b.stations.enabled:
+            import anker_wanted                    # a stations card is on screen: live Anker values for ~90 s
+            anker_wanted.mark(b.stations.dir, "miniapp")
         d = b.live_dict()
         d.pop("values", None)        # ~200 raw inverter keys the app never shows: most of the payload
         d.update(self._heavy_parts())
@@ -223,7 +226,8 @@ class MiniApp:
             d["schedule"] = {"queue": b.cfg.schedule_queue, "today": today, "tomorrow": tomorrow,
                              "days": {k: b.sched.days.get(k, None) for k in (today, tomorrow)},
                              "next": _plain(b.schedule_next() or ""),
-                             "emergency": _plain(b.emergency_banner() or "")}
+                             "emergency": _plain(b.emergency_banner() or ""),
+                             "stale": b.sched.stale_text(b.cfg.tz, b.cfg.lang)}
         try:
             d["forecast"] = b.soc_forecast()
         except Exception as e:

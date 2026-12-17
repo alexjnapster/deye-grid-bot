@@ -2226,3 +2226,99 @@ def test_charging_check_cleared_when_grid_not_on(server, tmp_path):
         assert b.live_dict()["charge"].get("charging_check") is None and b._charging is None
         await b.deye.close()
     asyncio.run(go())
+
+
+# ---- schedule safety + on-demand Anker live data (2026-12-17) -----------------------------------------
+def test_schedule_keeps_last_good_plan_on_a_garbled_or_empty_read(tmp_path):
+    from datetime import date as _d, datetime as _dt, timedelta as _td
+    from zoneinfo import ZoneInfo
+    import schedule as S
+    tz = ZoneInfo("Europe/Kyiv")
+    day = _d.today() + _td(days=1)
+    label = f"{day.day} {list(S.MONTHS)[day.month - 1]}"
+    posted = _dt.now(tz)
+    good = S.Post(100, posted, f"Графік на {label}\nЧерга 1.1:\n08:00-12:00\n16:00-20:00")
+    store = S.ScheduleStore(tmp_path / "schedule.json")
+    store.last_post = 1                                     # not the first run
+    store.merge(S.parse_posts([good], "1.1", tz))
+    assert store.days[day.isoformat()] == [(480, 720), (960, 1200)] and not store.stale and store.saved_at
+    saved = store.saved_at
+    # a garbled edit of the same day: times out of range / backwards -> the good plan stays, marked stale
+    for i, body in enumerate(["08:00-12:00\n25:00-26:00", "12:00-08:00", "08:00-08:05",
+                              "08:00-12:00\n10:00-14:00"]):
+        bad = S.Post(101 + i, posted, f"Графік на {label}\nЧерга 1.1:\n{body}")
+        res = S.parse_posts([bad], "1.1", tz)
+        assert day.isoformat() in res.bad_days and day.isoformat() not in res.days
+        new, changed, _, _ = store.merge(res)
+        assert not new and not changed and store.days[day.isoformat()] == [(480, 720), (960, 1200)]
+        assert store.stale and store.saved_at == saved
+    # still stale on the next ordinary check (no new post about that day)
+    store.merge(S.parse_posts([S.Post(200, posted, "Просто новина")], "1.1", tz))
+    assert store.stale
+    on_disk = json.loads((tmp_path / "schedule.json").read_text())
+    assert on_disk["stale"] is True and on_disk["saved_at"] == saved and on_disk["days"]
+    txt = store.stale_text(tz, "uk")
+    assert txt.startswith("збережено о ") and txt.endswith("· не оновлено")
+    # reload keeps the flag
+    again = S.ScheduleStore(tmp_path / "schedule.json")
+    assert again.stale and again.saved_at == saved and again.bad
+    # a corrected post clears it
+    fix = S.Post(300, posted, f"Графік на {label}\nЧерга 1.1:\n09:00-13:00")
+    _, changed, _, _ = store.merge(S.parse_posts([fix], "1.1", tz))
+    assert changed == [day.isoformat()] and not store.stale and store.saved_at > saved
+    # an empty page (no posts at all: Telegram layout change) keeps everything and marks stale
+    store.merge(S.parse_posts([], "1.1", tz))
+    assert store.stale and store.stale_reason == "no posts" and store.days[day.isoformat()] == [(540, 780)]
+    # garbled then corrected within one read: the correction wins, not stale
+    st2 = S.ScheduleStore(tmp_path / "s2.json"); st2.last_post = 1
+    st2.merge(S.parse_posts([S.Post(10, posted, f"{label}\nЧерга 1.1:\n12:00-08:00"),
+                             S.Post(11, posted, f"{label}\nЧерга 1.1:\n10:00-11:00")], "1.1", tz))
+    assert st2.days[day.isoformat()] == [(600, 660)] and not st2.stale
+
+
+def test_schedule_stale_shows_in_bot_text_and_live(server, tmp_path):
+    b = _bot(server, tmp_path, schedule_channel="cek_info", schedule_queue="1.1")
+    b.sched = __import__("schedule").ScheduleStore(tmp_path / "schedule.json")
+    b.sched.saved_at = time.time() - 3600
+    b.sched.mark_stale("no posts")
+    assert "не оновлено" in b.schedule_text() and "збережено о" in b.schedule_text()
+    assert b.live_dict()["schedule_stale"]["text"].endswith("не оновлено")
+    asyncio.run(b.deye.close())
+
+
+def test_anker_live_data_only_while_a_screen_looks(tmp_path):
+    import anker_wanted as W
+    now = 1_000_000.0
+    # nobody looks: one short snapshot every 8 min (fresh enough for the 10 min stale limit / low-battery alerts)
+    due, timeout, fast = W.plan(tmp_path, now, 0, False)
+    assert due and timeout == 90 and not fast
+    assert not W.plan(tmp_path, now + 300, now, False)[0]
+    assert W.plan(tmp_path, now + 480, now, False)[0]
+    # the server (Telegram /stations, Mini App) marks it: fast at once, every 60 s, streaming without gaps
+    assert W.mark(tmp_path, "telegram", now=now + 100)
+    assert not W.mark(tmp_path, "telegram", now=now + 105)        # not rewritten within 10 s
+    due, timeout, fast = W.plan(tmp_path, now + 101, now, False)
+    assert due and fast and timeout == 120
+    assert not W.plan(tmp_path, now + 130, now + 101, True)[0]
+    assert W.plan(tmp_path, now + 161, now + 101, True)[0]
+    # a Mac screen (local file) counts too; after 90 s without marks it goes slow again
+    W.mark(tmp_path, "menubar", local=True, now=now + 150)
+    assert W.plan(tmp_path, now + 200, now + 161, True)[2]
+    assert not W.plan(tmp_path, now + 241, now + 161, True)[2]
+    # garbage in the files never breaks the reader
+    (tmp_path / W.WANTED).write_text("{oops")
+    assert W.wanted_at(tmp_path) == now + 150
+
+
+def test_stations_command_marks_anker_wanted(server, tmp_path):
+    import anker_wanted as W
+    b = _bot(server, tmp_path)
+    b.stations.anker = True
+    b.stations.dir = tmp_path
+    up = Obj(effective_chat=Obj(id=1), effective_user=Obj(id=1), effective_message=Msg(1), callback_query=None)
+    async def go():
+        b.stations.refresh = lambda: asyncio.sleep(0)
+        await b.cmd_stations(up, Obj(args=[]))
+        await b.deye.close()
+    asyncio.run(go())
+    assert time.time() - W.wanted_at(tmp_path) < 5

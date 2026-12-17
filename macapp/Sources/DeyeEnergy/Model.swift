@@ -606,6 +606,26 @@ final class Store: ObservableObject {
         tick()
         historyIfChanged()
         if panelVisible && settingsWanted && Date().timeIntervalSince(lastSettings) >= 3600 { Task { await readSettings() } }
+        markStationsWanted()
+    }
+
+    /// The stations card is on screen: tell anker_reader.py to stream live values (anker_wanted.py contract:
+    /// stations_wanted.local.json = {"at": epoch, "by": "menubar"}, counts 90 s, rewritten at most every 10 s,
+    /// atomically). Runs from the 5 s heartbeat while the panel is open; stops by itself when it closes.
+    private var lastStationsMark = Date.distantPast
+    private func markStationsWanted() {
+        guard panelVisible, !live.stations.isEmpty else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastStationsMark) >= 10 else { return }
+        let url = dir.appendingPathComponent("stations_wanted.local.json")
+        if let d = try? Data(contentsOf: url),
+           let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+           let at = (j["at"] as? NSNumber)?.doubleValue,
+           now.timeIntervalSince1970 - at < 10 { lastStationsMark = now; return }   // someone (hubcast) marked just now
+        let body: [String: Any] = ["at": now.timeIntervalSince1970, "by": "menubar"]
+        guard let data = try? JSONSerialization.data(withJSONObject: body) else { return }
+        do { try data.write(to: url, options: .atomic); lastStationsMark = now }   // temp file + rename
+        catch { Log.error("stations-mark", error.localizedDescription) }
     }
 
     /// The folder watcher saw the bot write something (already coalesced to one call per 300 ms).
@@ -623,6 +643,7 @@ final class Store: ObservableObject {
     private func panelOpened() {
         tick()
         historyIfChanged()
+        markStationsWanted()
     }
 
     /// The settings page asks for fresh inverter settings (cloud call) at most every 10 minutes.

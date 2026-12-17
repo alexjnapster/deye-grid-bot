@@ -7,7 +7,8 @@ Runs on its own (it needs Python 3.12+, the bot runs on an older Python):
 Read-only. It logs in with ANKER_EMAIL / ANKER_PASSWORD from .env, listens to
 the stations' live data over Anker's MQTT cloud, and every few minutes asks the
 stations to send live values (the same "realtime" request the Anker app makes
-while you look at a station). It never sends a setting or switch command.
+while you look at a station): often while a screen shows the stations, otherwise a short
+snapshot every 8 minutes (anker_wanted.py). It never sends a setting or switch command.
 
 Anker has no public API: this uses the community library
 https://github.com/thomluther/anker-solix-api and can break when Anker changes
@@ -27,6 +28,7 @@ from pathlib import Path
 from aiohttp import ClientSession
 from dotenv import load_dotenv
 
+import anker_wanted
 from anker_solix_api.api import AnkerSolixApi
 from anker_solix_api.mqtt_factory import SolixMqttDeviceFactory
 
@@ -72,7 +74,9 @@ async def run(once: bool = False) -> None:
     country = os.getenv("ANKER_COUNTRY", "UA").strip().upper()
     if not email or not password:
         sys.exit("Set ANKER_EMAIL and ANKER_PASSWORD in .env")
-    trigger_every = max(60, int(os.getenv("ANKER_TRIGGER_SECONDS", "240")))
+    # on demand (2026-12-17): fast only while a screen shows the stations (anker_wanted.py), else short snapshots
+    fast = max(30, int(os.getenv("ANKER_FAST_SECONDS", "60")))
+    slow = max(120, min(540, int(os.getenv("ANKER_SLOW_SECONDS", os.getenv("ANKER_TRIGGER_SECONDS", "480")))))
     async with ClientSession() as web:
         api = AnkerSolixApi(email, password, country, web, log)
         await api.update_sites()
@@ -91,14 +95,19 @@ async def run(once: bool = False) -> None:
         mq = {sn: dev for sn, dev in mq.items() if dev is not None}
         seen: dict = {}
         last_trigger = 0.0
+        was_fast = False
         last_devices = time.time()
         while True:
             now = time.time()
-            if now - last_trigger >= trigger_every:
+            due, timeout, is_fast = anker_wanted.plan(HERE, now, last_trigger, was_fast, fast, slow)
+            if is_fast != was_fast:
+                log.info("Anker live data: %s", "fast (a screen shows the stations)" if is_fast else "slow snapshots")
+            was_fast = is_fast
+            if due:
                 last_trigger = now
                 for sn, dev in mq.items():
-                    try:  # ask for live values for the next trigger_every+60 s; changes nothing on the station
-                        await dev.realtime_trigger(timeout=trigger_every + 60)
+                    try:  # ask for live values for `timeout` s; changes nothing on the station
+                        await dev.realtime_trigger(timeout=timeout)
                     except Exception as e:
                         log.warning("Realtime request to %s failed: %s", sn, e)
             if api.mqttsession is None or not api.mqttsession.is_connected():

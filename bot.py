@@ -1586,6 +1586,10 @@ class GridBot:
                         d["soc_forecast"] = {k: fc[k] for k in ("min", "empty_at", "full_at", "assumed_off")}
                         d["soc_forecast"]["points"] = fc["points"][::2]       # 30 min steps for screens
                 d["status_text"] = _plain_html(self.status_line(r)) if r is not None else None
+                if self.sched:
+                    d["schedule_stale"] = ({"text": self.sched.stale_text(self.cfg.tz, self.cfg.lang),
+                                            "saved_at": self.sched.saved_at, "reason": self.sched.stale_reason}
+                                           if self.sched.stale else None)
                 d["house_off"] = self.house_off(r) if r is not None else None
             except Exception as e:
                 log.debug("screen fields: %s", e)
@@ -4148,6 +4152,9 @@ class GridBot:
         t, cfg = self.t, self.cfg
         today, _, tomorrow = self._now_min()
         out = [t["sch_title"].format(q=cfg.schedule_queue)]
+        stale = self.sched.stale_text(cfg.tz, cfg.lang)
+        if stale:                                   # the last read looked wrong or empty: the saved plan is shown
+            out.append(f"⚠️ <i>{html.escape(stale)}</i>")
         banner = self.emergency_banner()
         if banner:
             out.append(banner)
@@ -6746,6 +6753,9 @@ class GridBot:
             await update.callback_query.answer()
         if not self.allowed(update.effective_chat.id, update.effective_user.id if update.effective_user else None):
             return await self.deny(update)
+        if self.stations.enabled:
+            import anker_wanted                    # someone looks: the Anker reader at home streams for ~90 s
+            anker_wanted.mark(self.stations.dir, "telegram")
         if self.stations.enabled and time.time() - (self.stations.updated or 0) > 30:
             try:
                 await self.stations.refresh()
