@@ -718,6 +718,14 @@ body.lite #vin.fresh * { animation: none !important; }
 .vdays .wi * { animation: none !important; } .vdays div { flex: 1; padding: 10px 14px; border-radius: 16px; background: rgba(255,255,255,.06); font-size: 18px; color: var(--ink2); font-weight: 600; }
 .vdays div b { color: var(--ink); font-size: 22px; display: block; }
 .vpw > svg { width: 100%; height: 300px; overflow: visible; } .vpw > svg.sh { height: 214px; }
+.vpw { position: relative; } .vpw > svg.hid { display: none; }
+.vsafe { display: none; gap: 6px; margin-top: 8px; flex-wrap: nowrap; overflow: hidden; } .vsafe.on { display: flex; }
+.vsafe span { flex: none; height: 32px; padding: 0 12px; border-radius: 16px; display: flex; align-items: center; font-size: 14px; font-weight: 680; white-space: nowrap;
+  color: #cfe0ff; background: rgba(138,180,255,.12); box-shadow: inset 0 0 0 1px rgba(138,180,255,.22); }
+.vsafe.blk span:first-child { color: #ffc46b; background: rgba(255,179,64,.14); box-shadow: inset 0 0 0 1px rgba(255,179,64,.3); }
+.pwm { position: absolute; right: 8px; top: 2px; z-index: 2; height: 40px; padding: 0 16px; border-radius: 20px; display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 720; color: var(--ink);
+  background: rgba(14,16,22,.72); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); box-shadow: inset 0 0 0 1px rgba(255,255,255,.16), 0 0 18px rgba(255,179,64,.18); }
+.pwm i { width: 8px; height: 8px; border-radius: 50%; background: rgba(255,255,255,.28); } .pwm i.on { background: #ffb340; box-shadow: 0 0 8px rgba(255,179,64,.9); }
 .vctl svg { flex: none; width: 22px; height: 22px; overflow: visible; }   /* icons in the charge row: never the chart's size */
 /* «Зарядити зараз», the grid cap and the live numbers: one row between the chart and the figures */
 .vctl { display: flex; gap: 12px; margin-top: 12px; height: 62px; align-items: stretch; }
@@ -2075,7 +2083,7 @@ function goHome() {
   addEventListener('pointerdown', e => { y0 = e.clientY < 36 ? e.clientY : -1; x0 = e.clientX; }, { passive: true, capture: true });
   addEventListener('pointerup', e => { if (y0 >= 0 && e.clientY - y0 > 90 && Math.abs(e.clientX - x0) < 120 && (view || doorShown)) goHome(); y0 = -1; }, { passive: true, capture: true });
 })();
-function closeView() { clearTimeout(viewTimer); clearInterval(viewCamTimer); try { liveStop(); LC.snd = false; LC.off = false; } catch (_) {} view = ''; $('view').classList.remove('show'); hnavSync(); setTimeout(() => { if (!view) document.body.classList.remove('viewing'); }, 650); }
+function closeView() { pwMode = 'bat'; clearTimeout(viewTimer); clearInterval(viewCamTimer); try { liveStop(); LC.snd = false; LC.off = false; } catch (_) {} view = ''; $('view').classList.remove('show'); hnavSync(); setTimeout(() => { if (!view) document.body.classList.remove('viewing'); }, 650); }
 const wRange = (days, d) => { const ds = (days || []).slice(0, 7), lo = Math.min(...ds.map(x => x.min)), hi = Math.max(...ds.map(x => x.max)), sp = Math.max(1, hi - lo);
   return `left:${((d.min - lo) / sp * 100).toFixed(1)}%;right:${((hi - d.max) / sp * 100).toFixed(1)}%`; };   // the week's range: where this day sits
 function drawView(kind, refresh) {
@@ -2119,8 +2127,9 @@ function drawView(kind, refresh) {
     const mx = Math.max(1000, ...pts.map(x => x[3] || 0)), load = pts.filter(x => x[3] != null).map(x => `${X(x[0])},${(290 - x[3] / mx * 200).toFixed(1)}`).join(' ');
     const offs = ((D.history || {}).off_spans || []).map(([a, b]) => `<rect x="${X(Math.max(a, t0))}" y="0" width="${(X(b) - X(Math.max(a, t0))).toFixed(1)}" height="300" fill="rgba(255,179,64,.12)"/>`).join('');
     const rd = D.smart && D.smart.readiness;
-    v.innerHTML = `<div class="vh"><b>${fpts.length ? 'Батарея · 18 год і прогноз' : 'Енергія · 24 год'}</b>${holdNow() ? `<span class="chk" title="${esc(holdNow().text || '')}">⏸ Утримую зарядку · ${esc(holdNow().label || '')}</span>` : chk() || houseOff() ? `<span class="chk" title="${esc((chk() || houseOff()).text || '')}">${esc(chk() ? chkShort(chk()) : 'Будинок вимкнено · лише інвертор ~' + Math.round(houseOff().idle_w || 0) + ' Вт')}</span>` : `<span style="font-size:15px"><b style="color:#7ef0b5;font-size:10px;vertical-align:2px">●</b> батарея, % &nbsp; <b style="color:#9cc3ff;font-size:10px;vertical-align:2px">●</b> дім, кВт (до ${(mx / 1000).toFixed(1).replace('.', ',')})</span>`}</div>
-      <div class="vpw"><svg class="sh" viewBox="0 0 1000 300" preserveAspectRatio="none">${offs}<polygon points="${load.trim().split(' ')[0].split(',')[0]},290 ${load} ${load.trim().split(' ').pop().split(',')[0]},290" fill="rgba(156,195,255,.10)"/><polyline points="${load}" fill="none" stroke="#9cc3ff" stroke-width="2" opacity=".85"/>${[0, .25, .5, .75, 1].map(f => { const t = t0 + f * span; return `<text x="${(f * 1000).toFixed(0)}" y="298" text-anchor="${f === 0 ? 'start' : f === 1 ? 'end' : 'middle'}" fill="rgba(255,255,255,.45)" font-size="15" font-weight="600">${hm(t)}</text>`; }).join('')}<polyline points="${soc}" fill="none" stroke="#7ef0b5" stroke-width="3.5"/>${fOff}${nowLine}${fsoc ? `<polyline points="${fsoc}" fill="none" stroke="#7ef0b5" stroke-width="3" stroke-dasharray="2 7" stroke-linecap="round" opacity=".9"/>` : ''}</svg>${cnHtml()}
+    if (!pkOk()) pwMode = 'bat'; const pk = pwMode !== 'bat';
+    v.innerHTML = `<div class="vh"><b>${pk ? pkTitle() : fpts.length ? 'Батарея · 18 год і прогноз' : 'Енергія · 24 год'}</b>${holdNow() ? `<span class="chk" title="${esc(holdNow().text || '')}">⏸ Утримую зарядку · ${esc(holdNow().label || '')}</span>` : chk() || houseOff() ? `<span class="chk" title="${esc((chk() || houseOff()).text || '')}">${esc(chk() ? chkShort(chk()) : 'Будинок вимкнено · лише інвертор ~' + Math.round(houseOff().idle_w || 0) + ' Вт')}</span>` : `<span style="font-size:15px"><b style="color:#7ef0b5;font-size:10px;vertical-align:2px">●</b> батарея, % &nbsp; <b style="color:#9cc3ff;font-size:10px;vertical-align:2px">●</b> дім, кВт (до ${(mx / 1000).toFixed(1).replace('.', ',')})</span>`}</div>
+      <div class="vpw">${pwPill()}${pk ? peaksSvg() : ''}<svg class="sh${pk ? ' hid' : ''}" viewBox="0 0 1000 300" preserveAspectRatio="none">${offs}<polygon points="${load.trim().split(' ')[0].split(',')[0]},290 ${load} ${load.trim().split(' ').pop().split(',')[0]},290" fill="rgba(156,195,255,.10)"/><polyline points="${load}" fill="none" stroke="#9cc3ff" stroke-width="2" opacity=".85"/>${[0, .25, .5, .75, 1].map(f => { const t = t0 + f * span; return `<text x="${(f * 1000).toFixed(0)}" y="298" text-anchor="${f === 0 ? 'start' : f === 1 ? 'end' : 'middle'}" fill="rgba(255,255,255,.45)" font-size="15" font-weight="600">${hm(t)}</text>`; }).join('')}<polyline points="${soc}" fill="none" stroke="#7ef0b5" stroke-width="3.5"/>${fOff}${nowLine}${fsoc ? `<polyline points="${fsoc}" fill="none" stroke="#7ef0b5" stroke-width="3" stroke-dasharray="2 7" stroke-linecap="round" opacity=".9"/>` : ''}</svg>${cnHtml()}${safeHtml()}
       <div class="row"><div>Батарея<b>${p.soc != null ? Math.round(p.soc) + '%' : '—'}</b></div>
       <div>${p.grid === 'off' ? 'Вистачить на' : 'Якщо зникне'}<b>${p.grid === 'off' && leftHours(p) ? '≈ ' + hrs(leftHours(p)) : learnedH() ? '≈ ' + hrs(learnedH()) : rd && rd.hours ? '≈ ' + hrs(rd.hours) : leftHours(p) ? '≈ ' + hrs(leftHours(p)) : '—'}</b></div>
       ${fc && fc.min != null ? `<div>Мінімум за прогнозом<b>${Math.round(fc.min)}%</b></div>` : `<div>Дім зараз<b>${kw(p.load_w)}</b></div>`}<div>Сьогодні<b>${p.today_use != null ? String(p.today_use).replace('.', ',') + ' кВт·год' : '—'}</b></div></div></div>`;
@@ -2450,6 +2459,7 @@ function doAct(name, ds, el) {
   if (name.startsWith('g-')) return gAct(name, ds, el);
   if (view) { clearTimeout(viewTimer); viewTimer = setTimeout(closeView, 60000); }
   const fire = () => { if (el) { el.classList.remove('fire'); void el.offsetWidth; el.classList.add('fire'); } };
+  if (name === 'pw-mode') { pwMode = PWM[(PWM.indexOf(pwMode) + 1) % PWM.length]; return drawView('power', true); }
   if (name === 'cam-live') { if (liveOn() || LC.state === 'wait') { LC.off = true; liveStop(); } else { LC.off = false; delete LC.fail[vCam]; liveSync(); } return camAge(); }
   if (name === 'cam-snd') { LC.snd = !LC.snd; const vd = $('vlive'); if (vd) { vd.muted = !LC.snd; vd.play().catch(() => {}); } liveCtl(); return camAge(); }
   if (name === 'cn-ask') { cnSheetSync(); return $('cnSheet').classList.add('on'); }
@@ -2893,6 +2903,51 @@ const CHK = { weak_grid: 'слабка мережа', over_limit: 'понад л
 const chk = () => { const c = D && D.smart && D.smart.charging_check; return c && c.ok === false && D.power && D.power.grid === 'on' ? c : null; };
 const chkShort = c => 'Не заряджається · ' + (CHK[c.reason] || 'перевірте інвертор');
 // ---- «Зарядити зараз» (the bot's time-limited request; never an inverter write), grid cap, live numbers ----
+// ---- grid-current peaks (peaks.json: per-minute peak amps from the bot's 5 s reads) ----
+let pwMode = 'bat';   // the energy chart: battery & home | peaks 24 h | peaks 2 h (tap the chart's pill)
+const PWM = ['bat', 'p24', 'p2'];
+const pkOk = () => !!(D && D.peaks && Array.isArray(D.peaks.a) && D.peaks.a.length);
+function pkVolts() { const p = D.power || {}, n = D.peaks && D.peaks.now; const v = +(p.voltage || (LIVE && LIVE.grid_v) || (n && n.volts) || 0); return v >= 150 && v <= 260 ? v : 230; }
+function pkLimits() {   // the grid caps, drawn as amps at the present voltage
+  const g = D.grid_preset || {}, v = pkVolts(), ks = [...new Set([g.effective_kw, g.limit_kw, 7].filter(k => +k > 0).map(k => +(+k).toFixed(1)))].sort((a, b) => a - b);
+  return ks.map(k => ({ kw: k, a: k * 1000 / v }));
+}
+function peaksSvg() {
+  const P = D.peaks, now = Date.now() / 1000, two = pwMode === 'p2', span = two ? 7200 : 86400, t0 = now - span, X = t => (t - t0) / span * 1000;
+  const lim = pkLimits(), top = Math.max(10, (P.max24 || 0) * 1.08, ...lim.map(l => l.a * 1.12)), Y = a => 282 - a / top * 262;
+  let body = '';
+  if (two) {   // the last 2 h: one bar per minute, coloured against the lowest cap; the average as a line
+    const lo = lim.length ? lim[0].a : top, w = 1000 / 120 * .72;
+    for (const r of P.rec || []) { if (r[0] < t0 - 60) continue; const a = +r[1] || 0, x = X(r[0]);
+      const c = a > lo ? '#ff5a5a' : a > lo * .8 ? '#ffb340' : '#5fd3a8';
+      body += `<rect x="${(x - w / 2).toFixed(1)}" y="${Y(a).toFixed(1)}" width="${w.toFixed(1)}" height="${(282 - Y(a)).toFixed(1)}" rx="2" fill="${c}" opacity=".9"/>`; }
+    const avg = (P.rec || []).filter(r => r[0] >= t0 - 60 && r[4] != null).map(r => `${X(r[0]).toFixed(1)},${Y(+r[4]).toFixed(1)}`).join(' ');
+    if (avg) body += `<polyline points="${avg}" fill="none" stroke="#9cc3ff" stroke-width="2.2" opacity=".9"/>`;
+  } else {   // 24 h: the peak per minute as a filled step line (1440 points)
+    let d = '', open = false;
+    P.a.forEach((a, i) => { const t = P.t0 + i * 60; if (t < t0) return;
+      if (a == null) { if (open) { d += 'V282 '; open = false; } return; }
+      const x = X(t).toFixed(1), y = Y(a).toFixed(1); d += open ? `L${x},${y} ` : `M${x},282 L${x},${y} `; open = true; });
+    if (open) d += 'V282';
+    body += `<path d="${d}" fill="rgba(255,179,64,.22)" stroke="#ffb340" stroke-width="1.6" stroke-linejoin="round"/>`;
+  }
+  const lines = lim.map((l, k) => `<line x1="0" x2="1000" y1="${Y(l.a).toFixed(1)}" y2="${Y(l.a).toFixed(1)}" stroke="${k === lim.length - 1 ? 'rgba(255,90,90,.75)' : 'rgba(255,210,122,.7)'}" stroke-width="1.6" stroke-dasharray="7 6"/>
+    <text x="8" y="${(Y(l.a) - 6).toFixed(1)}" fill="${k === lim.length - 1 ? '#ff8a8a' : '#ffd27a'}" font-size="15" font-weight="700">${String(l.kw).replace('.', ',')} кВт · ${Math.round(l.a)} А</text>`).join('');
+  const ticks = [0, .25, .5, .75, 1].map(f => { const t = t0 + f * span; return `<text x="${(f * 1000).toFixed(0)}" y="298" text-anchor="${f === 0 ? 'start' : f === 1 ? 'end' : 'middle'}" fill="rgba(255,255,255,.45)" font-size="15" font-weight="600">${hm(t)}</text>`; }).join('');
+  const mx = pkMax(), mxl = mx ? `<text x="992" y="${Math.max(86, Y(mx) - 8).toFixed(1)}" text-anchor="end" fill="#fff" font-size="16" font-weight="760">макс ${String(mx.toFixed(1)).replace('.', ',')} А</text>` : '';
+  return `<svg class="sh pk" viewBox="0 0 1000 300" preserveAspectRatio="none">${body}${lines}${mxl}${ticks}</svg>`;
+}
+function pkTitle() { const two = pwMode === 'p2';
+  return `Піки струму · ${two ? '2 год' : '24 год'}`; }
+function pkMax() { const P = D.peaks, two = pwMode === 'p2', rows = two ? (P.rec || []).filter(r => r[0] >= Date.now() / 1000 - 7200) : [];
+  return two ? Math.max(0, ...rows.map(r => +r[1] || 0)) : P.max24 || 0; }
+const pwPill = () => pkOk() ? `<div class="pwm" data-act="pw-mode">${PWM.map(m => `<i class="${m === pwMode ? 'on' : ''}"></i>`).join('')}${pwMode === 'bat' ? 'Піки струму' : pwMode === 'p24' ? '2 год' : 'Батарея'} ⇄</div>` : '';
+function pkNowTxt() {   // the grid current now: the live reading at home, else the bot's last 5 s read (fresh)
+  if (LIVE && Date.now() - liveAt < 4000 && LIVE.source === 'local' && LIVE.grid_w != null && LIVE.grid_v > 100) { const a = Math.abs(LIVE.grid_w) / LIVE.grid_v;
+    return `${String(a.toFixed(1)).replace('.', ',')} А · ${String((Math.abs(LIVE.grid_w) / 1000).toFixed(1)).replace('.', ',')} кВА`; }
+  const n = D.peaks && D.peaks.now; if (!n || n.amps == null || Date.now() / 1000 - n.at > 180) return '';
+  return `${String((+n.amps).toFixed(1)).replace('.', ',')} А · ${String((+n.kva || 0).toFixed(1)).replace('.', ',')} кВА`;
+}
 let cnSent = null, LIVE = null, liveAt = 0, liveAsk = 0, liveBusy = false;
 const holdNow = () => { const h = D && D.hold; return h && (h.label || h.text) ? h : null; };
 const cnNow = () => { const c = D && D.charge_now; return c && c.status ? c : null; };
@@ -2922,21 +2977,26 @@ function cnHtml() {
   const gp = D.grid_preset, cap = gp && (gp.effective_kw || gp.value || gp.limit_kw);
   const live = LIVE && t - liveAt < 4000 && LIVE.source === 'local', p = D.power || {};
   const ago = D.now ? Math.max(0, Math.round(t / 1000 - (p.collected_at || D.now))) : null;
-  const lv = live ? `<span><i></i>Наживо · локально</span><small>мережа ${kw(LIVE.grid_w)} · ${LIVE.grid_v != null ? Math.round(LIVE.grid_v) + ' В' : '—'} · ${LIVE.grid_hz != null ? String((+LIVE.grid_hz).toFixed(2)).replace('.', ',') + ' Гц' : '—'}</small>`
-    : `<span><i></i>Хмара${ago != null ? ' · ' + (ago < 90 ? ago + ' с' : dur(ago)) + ' тому' : ''}</span><small>наживо лише вдома</small>`;
-  const sf = D.safety, sa = [];   // safeguards 2026-12-17: alerts first, then the step status
-  if (sf && sf.standby) sa.push(`⏸ Очікування при наявній мережі · ${Math.round(sf.standby.v)} В`);
-  if (sf && sf.near_shutdown) sa.push(`🪫 Батарея на межі · ${Math.round(sf.near_shutdown.soc)}%${sf.near_shutdown.minutes != null ? ' · ≈ ' + sf.near_shutdown.minutes + ' хв' : ''}`);
-  if (sf && sf.outside_change) sa.push('🛠 Налаштування змінили не через бота');
-  if (sf && sf.restore_climb) sa.push('↗ Повернення налаштувань кроками по 5 А');
-  if (sf && sf.steps && sf.steps.amps != null) sa.push(`🪜 ${sf.steps.amps} А · +5 А після стабільних ${Math.max(1, Math.round((sf.steps.hold_s || 60) / 60))} хв`);
-  if (sa.length) st = `<div class="cns${sf.standby || sf.near_shutdown ? ' blk' : ''}"><i></i><span>${esc(sa.join(' · '))}</span></div>` + st;
-  return `<div class="vctl"><div class="cn">${st}</div>${cap ? `<div class="cap">Ліміт мережі&nbsp;<b>${String(cap).replace('.', ',')} кВт</b></div>` : ''}<div class="lv${live ? ' on' : ''}">${lv}</div></div>`;
+  const pa = pkNowTxt();
+  const lv = live ? `<span><i></i>Наживо · локально</span><small>${pa || 'мережа ' + kw(LIVE.grid_w)} · ${LIVE.grid_v != null ? Math.round(LIVE.grid_v) + ' В' : '—'} · ${LIVE.grid_hz != null ? String((+LIVE.grid_hz).toFixed(2)).replace('.', ',') + ' Гц' : '—'}</small>`
+    : `<span><i></i>Хмара${ago != null ? ' · ' + (ago < 90 ? ago + ' с' : dur(ago)) + ' тому' : ''}</span><small>${pa ? 'струм ' + pa : 'наживо лише вдома'}</small>`;
+  return cnRow(st, cap, live, lv);
 }
+function safeHtml() {   // the bot's safeguards (2026-12-17): their own line under the charge row, short chips (full text on hold)
+  const sf = D.safety, sa = [];   // alerts first, then the step status: [short, full]
+  if (sf && sf.standby) sa.push([`⏸ Очікування · ${Math.round(sf.standby.v)} В`, `Очікування при наявній мережі · ${Math.round(sf.standby.v)} В`]);
+  if (sf && sf.near_shutdown) sa.push([`🪫 На межі · ${Math.round(sf.near_shutdown.soc)}%${sf.near_shutdown.minutes != null ? ' · ≈ ' + sf.near_shutdown.minutes + ' хв' : ''}`, 'Батарея на межі вимкнення']);
+  if (sf && sf.outside_change) sa.push(['🛠 Змінено не ботом', 'Налаштування змінили не через бота']);
+  if (sf && sf.restore_climb) sa.push(['↗ Повернення кроками', 'Повернення налаштувань кроками по 5 А']);
+  if (sf && sf.steps && sf.steps.amps != null) sa.push([`🪜 ${sf.steps.amps} А · +5 А / ${Math.max(1, Math.round((sf.steps.hold_s || 60) / 60))} хв`, `${sf.steps.amps} А, +5 А після стабільних ${Math.max(1, Math.round((sf.steps.hold_s || 60) / 60))} хв`]);
+  return `<div class="vsafe${sa.length ? ' on' : ''}${sf && (sf.standby || sf.near_shutdown) ? ' blk' : ''}">${sa.map(([a, b]) => `<span title="${esc(b)}">${esc(a)}</span>`).join('')}</div>`;
+}
+const cnRow = (st, cap, live, lv) => `<div class="vctl"><div class="cn">${st}</div>${cap ? `<div class="cap">Ліміт мережі&nbsp;<b>${String(cap).replace('.', ',')} кВт</b></div>` : ''}<div class="lv${live ? ' on' : ''}">${lv}</div></div>`;
 function cnSheetSync() { const p = document.querySelector('#cnSheet p'); if (!p) return; const h = holdNow();
   p.textContent = h ? `Зараз інвертор у захисті (${h.label}): бот утримує команди зарядки. Запит чекатиме й почне діяти, щойно захист зніметься; автоналаштування й захисти лишаються.`
     : 'Бот попросить автоматику заряджати на обраний час. Автоналаштування й усі захисти лишаються ввімкненими; скасувати можна будь-коли.'; }
-function cnPaint() { const o = document.querySelector('#vin .vctl'); if (o) { const h = cnHtml(); if (o.outerHTML !== h) o.outerHTML = h; } }
+function cnPaint() { const o = document.querySelector('#vin .vctl'); if (o) { const h = cnHtml(); if (o.outerHTML !== h) o.outerHTML = h; }
+  const f = document.querySelector('#vin .vsafe'); if (f) { const h = safeHtml(); if (f.outerHTML !== h) f.outerHTML = h; } }
 function onLive(j) { LIVE = j; liveAt = Date.now(); if (viewKind === 'power' && view) { cnPaint();
   const sb = document.querySelector('#vin .vpw .row > div:first-child b'); if (sb && j.soc != null) sb.textContent = Math.round(j.soc) + '%'; } }
 function liveWant(on) { try { if (rxCtx && rxSender) rxCtx.sendCustomMessage('urn:x-cast:dev.deye.hub', rxSender, { live: { on } }); } catch (_) {} }

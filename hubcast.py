@@ -2404,7 +2404,8 @@ class Hub:
             # «Зарядити зараз» (the bot's time-limited request, charge_now.py) and the grid-cap preset: as the bot wrote them.
             "charge_now": live.get("charge_now") if isinstance(live.get("charge_now"), dict) else None,
             "grid_preset": live.get("grid_preset") if isinstance(live.get("grid_preset"), dict) else None,
-            "hold": live.get("hold") if isinstance(live.get("hold"), dict) else None,   # F56 hold: the bot holds charge orders
+            "hold": live.get("hold") if isinstance(live.get("hold"), dict) else None,
+            "peaks": peaks_view(self._json("peaks.json")),   # grid-current peaks per minute (bot's 5 s reads), compact   # F56 hold: the bot holds charge orders
             # safeguards 2026-12-17: standby / near shutdown / outside change alerts and the +5 A step status
             "safety": live.get("safety") if isinstance(live.get("safety"), dict) else None,
             # The page's own version: an open screen reloads itself when hub.html changes (new design in ~30 s).
@@ -2421,6 +2422,31 @@ _SEEN: Dict[Tuple[str, str], float] = {}
 # The receiver page's heartbeat (/api/alive, once a minute): when it last came and what it said. Read by the Mac's
 # supervisor (Supervisor.alive_check) to tell a page that is really on screen and working from a stale Cast status.
 _ALIVE: Dict[str, Any] = {}
+
+
+def peaks_view(pk: Dict[str, Any], now: Optional[float] = None) -> Optional[Dict[str, Any]]:
+    """peaks.json (rows [minute_ts, peak_amps, second_of_peak, peak_kva, avg_amps], 24 h, + now) for the Hub, small:
+    24 h as one peak-amps list per minute from t0 (null where no minute), the last 2 h in full, and "now" when fresh."""
+    rows = pk.get("rows") if isinstance(pk, dict) else None
+    if not isinstance(rows, list) or not rows:
+        return None
+    now = now or time.time()
+    good = sorted((r for r in rows if isinstance(r, list) and len(r) >= 5 and isinstance(r[0], (int, float))
+                   and now - 86400 - 60 <= r[0] <= now + 120), key=lambda r: r[0])
+    if not good:
+        return None
+    t0 = int(good[0][0]) // 60 * 60
+    a: List[Optional[float]] = [None] * ((int(good[-1][0]) // 60 * 60 - t0) // 60 + 1)
+    for r in good:
+        i = (int(r[0]) // 60 * 60 - t0) // 60
+        if 0 <= i < len(a) and isinstance(r[1], (int, float)):
+            a[i] = round(max(a[i] or 0.0, float(r[1])), 1)
+    rec = [[int(r[0]), r[1], r[2], r[3], r[4]] for r in good if r[0] >= now - 7200 - 60]
+    n = pk.get("now") if isinstance(pk.get("now"), dict) else None
+    fresh = n if n and isinstance(n.get("at"), (int, float)) and now - n["at"] < 180 else None
+    return {"t0": t0, "a": a, "rec": rec,
+            "now": {k: fresh.get(k) for k in ("amps", "kva", "volts", "at")} if fresh else None,
+            "max24": max((x for x in a if x is not None), default=None)}
 
 
 def write_request(folder: Path, name: str, body: Dict[str, Any]) -> None:
