@@ -26,7 +26,7 @@ DEFAULT_MINUTES = 30
 CHOICES = (15, 30, 60)
 FRESH_S = 180                 # telemetry older than this is "unknown"
 CHARGING_W = 50               # battery power below -50 W = charging (Deye sign: negative = charge)
-SOURCES = ("widget", "miniapp", "telegram", "hub")
+SOURCES = ("widget", "miniapp", "telegram", "hub", "auto")
 SHOW_ENDED_S = 600            # an expired / cancelled request stays visible this long
 
 REASONS = {   # veto -> (uk, en) for every screen

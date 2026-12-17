@@ -2924,6 +2924,13 @@ function cnHtml() {
   const ago = D.now ? Math.max(0, Math.round(t / 1000 - (p.collected_at || D.now))) : null;
   const lv = live ? `<span><i></i>Наживо · локально</span><small>мережа ${kw(LIVE.grid_w)} · ${LIVE.grid_v != null ? Math.round(LIVE.grid_v) + ' В' : '—'} · ${LIVE.grid_hz != null ? String((+LIVE.grid_hz).toFixed(2)).replace('.', ',') + ' Гц' : '—'}</small>`
     : `<span><i></i>Хмара${ago != null ? ' · ' + (ago < 90 ? ago + ' с' : dur(ago)) + ' тому' : ''}</span><small>наживо лише вдома</small>`;
+  const sf = D.safety, sa = [];   // safeguards 2026-12-17: alerts first, then the step status
+  if (sf && sf.standby) sa.push(`⏸ Очікування при наявній мережі · ${Math.round(sf.standby.v)} В`);
+  if (sf && sf.near_shutdown) sa.push(`🪫 Батарея на межі · ${Math.round(sf.near_shutdown.soc)}%${sf.near_shutdown.minutes != null ? ' · ≈ ' + sf.near_shutdown.minutes + ' хв' : ''}`);
+  if (sf && sf.outside_change) sa.push('🛠 Налаштування змінили не через бота');
+  if (sf && sf.restore_climb) sa.push('↗ Повернення налаштувань кроками по 5 А');
+  if (sf && sf.steps && sf.steps.amps != null) sa.push(`🪜 ${sf.steps.amps} А · +5 А після стабільних ${Math.max(1, Math.round((sf.steps.hold_s || 60) / 60))} хв`);
+  if (sa.length) st = `<div class="cns${sf.standby || sf.near_shutdown ? ' blk' : ''}"><i></i><span>${esc(sa.join(' · '))}</span></div>` + st;
   return `<div class="vctl"><div class="cn">${st}</div>${cap ? `<div class="cap">Ліміт мережі&nbsp;<b>${String(cap).replace('.', ',')} кВт</b></div>` : ''}<div class="lv${live ? ' on' : ''}">${lv}</div></div>`;
 }
 function cnSheetSync() { const p = document.querySelector('#cnSheet p'); if (!p) return; const h = holdNow();

@@ -2405,6 +2405,8 @@ class Hub:
             "charge_now": live.get("charge_now") if isinstance(live.get("charge_now"), dict) else None,
             "grid_preset": live.get("grid_preset") if isinstance(live.get("grid_preset"), dict) else None,
             "hold": live.get("hold") if isinstance(live.get("hold"), dict) else None,   # F56 hold: the bot holds charge orders
+            # safeguards 2026-12-17: standby / near shutdown / outside change alerts and the +5 A step status
+            "safety": live.get("safety") if isinstance(live.get("safety"), dict) else None,
             # The page's own version: an open screen reloads itself when hub.html changes (new design in ~30 s).
             "page_v": int(hub_file().stat().st_mtime),
             "release": release_version(),

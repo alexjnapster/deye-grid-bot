@@ -1637,6 +1637,7 @@ struct ChargeCard: View {
             ChargeLiveHeader()
             ChargePlanRow()
             HoldBanner()                                                       // F56 hold (ChargeNow.swift)
+            SafetyBanner()                                                     // safeguards 2026-12-17 (Safety.swift)
             if store.live.charge.live { ChargeNowCard(); GridPresetChips() }   // ⚡ ChargeNow.swift
             // bands: voltage thresholds and the current each one allows; the band the grid voltage is in now is outlined
             let here = voltageBand(c)

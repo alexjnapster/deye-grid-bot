@@ -671,27 +671,35 @@ def test_real_mode_backup_confirm_and_restore(server, tmp_path):
         MOCK["bodies"].clear()
         cfg.charge_max_amps = 105
         await b.backup_settings()
-        await b.ensure_max_current(ctx)
-        assert [bd["value"] for p, bd in MOCK["bodies"] if p == "/v1.0/order/battery/parameter/update"] == [105]
+        await b.ensure_max_current(ctx)                           # 2026-12-17: tells, never raises it itself
+        assert [bd["value"] for p, bd in MOCK["bodies"] if p == "/v1.0/order/battery/parameter/update"] == []
         await b.apply_charge(ctx, Decision(1, 25, "up", 160.0))
         await asyncio.gather(*ctx.tasks)
         paths = [p for p, _ in MOCK["bodies"]]
         assert "/v1.0/config/battery" in paths and "/v1.0/strategy/dynamicControl" in paths
         assert paths.index("/v1.0/config/battery") < paths.index("/v1.0/strategy/dynamicControl")  # backup first
         assert b._backup_file.exists() and b._backup_grid_amps() == (True, 40)
+        gc = [bd.get("gridChargeAmpere") for p, bd in MOCK["bodies"] if p == "/v1.0/strategy/dynamicControl"]
+        assert gc == [5] and b._applied_amps == 5                 # unknown start: 5 A, never 25 at once
         texts = [t for _, t in ctx.bot.sent]
-        assert any("25 А" in t for t in texts) and any("підтвердив" in t for t in texts)
-        # restore via the menu bar request file
+        assert any("5 А" in t for t in texts) and any("підтвердив" in t for t in texts)
+        # restore via the menu bar request file: peak off at once, the raises climb in checked 5 A steps
         MOCK["bodies"].clear()
         (tmp_path / "charge_restore.request").write_text("")
         await b.check_restore_request(ctx)
-        body = [bd for p, bd in MOCK["bodies"] if p == "/v1.0/strategy/dynamicControl"][-1]
-        assert body["gridChargeAmpere"] == 40
-        mx = [bd for p, bd in MOCK["bodies"] if p == "/v1.0/order/battery/parameter/update"]
-        assert mx and mx[-1]["value"] == 70                       # max charge current put back
-        assert any(p == "/v1.0/order/gridPeakShaving/control" for p, _ in MOCK["bodies"])
+        assert any(p == "/v1.0/order/gridPeakShaving/control" and bd.get("action") == "off" for p, bd in MOCK["bodies"])
+        assert not [bd for p, bd in MOCK["bodies"] if p == "/v1.0/order/battery/parameter/update" and bd["value"] > 10]
+        assert b._climb and b._climb["targets"] == {"MAX_CHARGE_CURRENT": 70, "GRID_CHARGE_AMPS": 40}
         assert cfg.charge_mode == "test" and b._pause_file.exists()
         assert not (tmp_path / "charge_restore.request").exists()
+        b.steps.connected = b.steps.seen = True
+        for _ in range(20):                                       # each hold passes: one +5 A step per key
+            b.steps.t = (b.steps.t or time.time()) + b.steps.hold_s + 1
+            await b.restore_climb_tick(ctx)
+        mx = [bd["value"] for p, bd in MOCK["bodies"] if p == "/v1.0/order/battery/parameter/update"]
+        gc = [bd["gridChargeAmpere"] for p, bd in MOCK["bodies"] if p == "/v1.0/strategy/dynamicControl"]
+        assert mx[-1] == 70 and gc[-1] == 40 and b._climb is None
+        assert all(y - x <= 5 for x, y in zip([5] + mx, mx)) and all(y - x <= 5 for x, y in zip([5] + gc, gc)), (mx, gc)
         # pause survives a restart
         cfg2 = make_cfg(server, tmp_path)
         cfg2.charge_mode = "on"

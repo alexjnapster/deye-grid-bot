@@ -421,6 +421,8 @@ class MiniApp:
             ctx = type("Ctx", (), {"bot": self._app.bot, "application": self._app})()
             msg = await b.pause_control(ctx, "miniapp")
             return web.json_response({"ok": True, "message": _plain(msg)})
+        if what == "peak_test":              # safe peak shaving: the owner's one watched test (2026-12-17)
+            return web.json_response({"ok": True, "message": _plain(await b.peak_test_start("miniapp"))})
         if what == "charge_now":             # ⚡ a time-limited priority request (never manual, never a direct write)
             d = b.charge_now_request(body.get("minutes", 30), "miniapp")
             return web.json_response({"ok": True, "charge_now": d, "message": (d or {}).get("text")})

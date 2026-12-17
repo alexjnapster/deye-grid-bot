@@ -67,6 +67,8 @@ def test_b1_read_back_dropped_after_restore_and_pause(server, tmp_path):
         calls = []
         cur = _fakes(b, calls)
         ctx = Ctx()
+        b.steps.last = {"MAX_CHARGE_CURRENT": 70}         # the step policy knows the inverter had 70 A
+        b.steps.connected = b.steps.seen = True
         cur["max"] = 40                                  # the inverter does not show our 5 A yet
         b._read_back(ctx, 5)
         await b.restore_settings("widget")               # the owner restores before the read-back fires
@@ -154,32 +156,18 @@ def test_b2_order_log_proxy_keeps_test_swaps_and_failures():
     assert control_log.order_id({"data": {"orderId": 5}}) == ("5", None)
 
 
-# ---- B3: grid-limit mode keeps "start from 5 A"; its own unconfirmed value is not a manual change -------------
-def test_b3_grid_limit_holds_reset_and_no_false_manual(server, tmp_path):
+# ---- B3/B4 (2026-12-17): the grid_limit mode is retired; its own unconfirmed value is still not a manual change --
+def test_b3_no_false_manual_after_own_unconfirmed_value(server, tmp_path):
     async def go():
-        b = _live_bot(server, tmp_path, charge_strategy="grid_limit", charge_max_amps=95, charge_min_amps=5,
-                      charge_step_amps=5, grid_limit_kw=6.3)
+        b = _live_bot(server, tmp_path, charge_max_amps=95, charge_min_amps=5, charge_step_amps=5)
         calls = []
         cur = _fakes(b, calls)
         ctx = Ctx()
         b.state.grid, b.state.since = "on", time.time() - 3600
-        b._cache = (time.time(), _reading(200))
-        await b.grid_limit_step(ctx, 200, time.time())
-        assert ("MAX_CHARGE_CURRENT", 95) in calls
-        calls.clear()
-        msg = await b.reset_ramp(ctx, "widget")
-        assert ("MAX_CHARGE_CURRENT", 5) in calls and "хв" in msg
-        calls.clear()
-        await b.grid_limit_step(ctx, 200, time.time() + 60)          # next tick: the hold keeps 5 A
-        assert ("MAX_CHARGE_CURRENT", 95) not in calls and b._applied_amps == 5
-        # five taps in a row: one order, not five
-        calls.clear()
-        await b.reset_ramp(ctx, "widget")
-        assert not [c for c in calls if c[0] == "MAX_CHARGE_CURRENT"]
-        # the hold ends: back to the fixed value
-        await b.grid_limit_step(ctx, 200, time.time() + 3600)
-        assert ("MAX_CHARGE_CURRENT", 95) in calls
-        # inverter still shows the bot's own earlier 5 A, the 95 A is not confirmed: no pause
+        b._applied_amps = 10
+        b._note_own_write(5)
+        b._note_own_write(10)
+        # inverter still shows the bot's own earlier 5 A, the 10 A is not confirmed: no pause
         cur["max"] = 5
         b._applied_at = time.time() - 400
         b._max_verified = {"amps": 5, "at": time.time() - 500, "ok": True}
@@ -188,7 +176,7 @@ def test_b3_grid_limit_holds_reset_and_no_false_manual(server, tmp_path):
         await b.check_manual_override(ctx, time.time())
         assert b.cfg.charge_mode == "on"
         # a value the bot never wrote, after its own value was confirmed: that is manual
-        b._max_verified = {"amps": 95, "at": time.time(), "ok": True}
+        b._max_verified = {"amps": 10, "at": time.time(), "ok": True}
         cur["max"] = 40
         b._manual_checked = 0
         await b.check_manual_override(ctx, time.time())
@@ -197,22 +185,19 @@ def test_b3_grid_limit_holds_reset_and_no_false_manual(server, tmp_path):
     asyncio.run(go())
 
 
-# ---- B4: grid-limit mode with a soft-start preset keeps Max A through an outage ------------------------------
-def test_b4_outage_keeps_max_with_soft_preset(server, tmp_path):
+def test_b4_every_outage_goes_back_to_5a(server, tmp_path):
+    """Owner 2026-12-17 ("Every time we have off the grid start from 5A"): no mode keeps Max A through an outage,
+    and the soft-start preset (peak shaving) is gone."""
     async def go():
         b = _live_bot(server, tmp_path, charge_strategy="grid_limit", charge_max_amps=95, charge_min_amps=5,
                       charge_step_amps=5, grid_limit_kw=6.3, grid_soft_kw=1.0)
         calls = []
         _fakes(b, calls)
-        assert b.outage_keeps_max() and not b.outage_keeps_max(need_preset=True)
+        assert b.cfg.charge_strategy == "voltage"
+        assert not b.outage_keeps_max() and not b.outage_keeps_max(need_preset=True)
         b._applied_amps = 95
         await b.grid_soft_prepare(Ctx())
-        assert ("peak", 1000) in calls and b.outage_keeps_max(need_preset=True)
-        # without the soft preset the old 5 A rule stays
-        b.cfg.grid_soft_kw = 0
-        assert not b.outage_keeps_max()
-        b.cfg.grid_soft_kw, b.cfg.charge_strategy = 1.0, "voltage"
-        assert not b.outage_keeps_max()
+        assert calls == []
         await b.deye.close()
     asyncio.run(go())
 
@@ -401,7 +386,12 @@ def test_f56_hold_blocks_orders_resumes_and_restore_still_runs(server, tmp_path)
         assert b.charge_status_line(200).startswith("⏸ Утримую")
         # the owner's explicit restore still runs during the hold
         await b.restore_settings("widget")
-        assert ("MAX_CHARGE_CURRENT", 70) in calls and ("peak", None) in calls
+        assert ("peak", None) in calls and ("MAX_CHARGE_CURRENT", 70) not in calls   # never a jump (2026-12-17)
+        assert b._climb["targets"]["MAX_CHARGE_CURRENT"] == 70                       # climbs once it is stable
+        n = len(calls)
+        b.steps.connected, b.steps.t = True, time.time() + 9999
+        await b.restore_climb_tick(ctx)
+        assert len(calls) == n                                                       # F56 still holds the climb
         # another alarm (not F56): no hold
         b._alert_cache = None
         alerts[:] = [{"alertName": "F13_Grid_Mode_Change", "alertStartTime": time.time() - 30}]
@@ -418,9 +408,9 @@ def test_f56_hold_blocks_orders_resumes_and_restore_still_runs(server, tmp_path)
         clear = _good()
         await b.update_alarm_hold(clear, time.time())
         assert b.hold_reason() is None and b._applied_amps is None
-        await b.grid_limit_step(ctx, 200, time.time())
-        # the owner's "start from 5 A" asked during the hold is carried out now, with the grid limit
-        assert ("MAX_CHARGE_CURRENT", 5) in calls and ("peak", 4000) in calls
+        await b.steer_charge(ctx, None, clear, 200, time.time())
+        # the "start from 5 A" asked during the hold goes out as soon as F56 clears; never peak shaving
+        assert ("MAX_CHARGE_CURRENT", 5) in calls and not [c for c in calls if c[0] == "peak"]
         ev = [e["what"] for e in b.changes() if e.get("kind") == "control" and e["what"].startswith("hold")]
         assert ev == ["hold_start", "hold_end", "hold_start", "hold_end"]
         await b.deye.close()

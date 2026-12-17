@@ -205,6 +205,7 @@
     <div id="amps" class="big">—</div>
     <div id="bands" class="chips"></div>
     <div id="cap" class="kv"></div>
+    <div id="safeBox"></div>
     <div id="ownerBox" style="display:none">
       <div id="cnBox" class="cn">
         <div class="row between"><b data-t="cnTitle">⚡ Зарядити зараз</b><span id="cnStatus" class="sub"></span></div>
@@ -455,6 +456,7 @@ function render() {
     $('charge').innerHTML = ch.amps != null && g === 'on' ? `⚡ ${t.charging.toLowerCase()} <b>${ch.amps} ${t.A}</b>` : '';
     $('ownerBox').style.display = d.owner && ch.live ? '' : 'none';
     renderChargeNow(d);
+    renderSafety(d);
     $('restoreBtn').style.display = paused ? 'none' : '';
     $('resumeBtn').style.display = paused ? '' : 'none';
   }
@@ -546,6 +548,41 @@ function drawChart(d) {
 async function load() {
   try { D = await api('/api/state'); render(); $('err').style.display = 'none'; }
   catch (e) { if (e.message === 'forbidden') { $('err').textContent = t.forbidden; $('err').style.display = 'block'; } }
+}
+
+// Safeguards (owner 2026-12-17): standby / near shutdown / outside change alerts and the +5 A step status
+function esc(x) { return String(x == null ? '' : x).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c])); }
+function renderSafety(d) {
+  const s = d.safety, box = $('safeBox');
+  if (!s) { box.innerHTML = ''; return; }
+  const uk = LANG !== 'en', out = [];
+  const card = (icon, title, sub) => `<div class="cn"><b>${icon} ${esc(title)}</b>${sub ? `<div class="sub">${esc(sub)}</div>` : ''}</div>`;
+  if (s.standby) out.push(card('⏸', (uk ? 'Інвертор в очікуванні, хоча мережа є: ' : 'Inverter in standby with the grid present: ') + Math.round(s.standby.v) + ' V',
+    uk ? 'Реле мережі розімкнене, з мережі 0 Вт. Причину інвертор не повідомляє' : 'Grid relay open, 0 W from the grid. The inverter does not report why'));
+  if (s.near_shutdown) out.push(card('🪫', (uk ? 'Батарея майже на межі: ' : 'Battery close to its limit: ') + Math.round(s.near_shutdown.soc) + '%' +
+    (s.near_shutdown.minutes != null ? ' · ≈ ' + s.near_shutdown.minutes + (uk ? ' хв' : ' min') : ''),
+    (uk ? 'Споживання ' : 'Load ') + (s.near_shutdown.load_w / 1000).toFixed(2) + (uk ? ' кВт' : ' kW')));
+  if (s.outside_change && s.outside_change.changes) out.push(card('🛠', uk ? 'Налаштування змінили не через бота' : 'Settings changed outside the bot',
+    s.outside_change.changes.map(c => `${c.key}: ${c.old} → ${c.new}`).join(', ')));
+  if (s.restore_climb && s.restore_climb.targets) out.push(card('↗', uk ? 'Повернення налаштувань кроками по 5 А' : 'Restore in 5 A steps',
+    Object.entries(s.restore_climb.targets).map(([k, v]) => `${k} → ${v} A`).join(', ')));
+  const st = s.steps || {}, ru = s.rules || {};
+  let line = (uk ? `Кроки +5 А після стабільних ${Math.max(1, Math.round((ru.hold_s || 60) / 60))} хв (не нижче ${ru.hold_min_volts} В); нижче — −${ru.down_a} А`
+                 : `+5 A steps after ${Math.max(1, Math.round((ru.hold_s || 60) / 60))} stable min (never under ${ru.hold_min_volts} V); under it −${ru.down_a} A`);
+  if (st.amps != null) line += (uk ? ' · зараз ' : ' · now ') + st.amps + ' A';
+  if (st.next_step_in_s > 0) line += (uk ? ' · наступний крок через ' : ' · next step in ') + Math.ceil(st.next_step_in_s / 60) + (uk ? ' хв' : ' min');
+  if (st.last_problem) line += (uk ? ' · остання проблема: ' : ' · last problem: ') + st.last_problem;
+  out.push(`<div class="sub">🪜 ${esc(line)}</div>`);
+  const p = s.peak_safe || {};
+  if (p.enabled) out.push(`<div class="sub">${uk ? 'Безпечний peak shaving' : 'Safe peak shaving'}: ${p.on ? (uk ? 'увімкнено' : 'on') : (uk ? 'вимкнено' : 'off')}${p.why_not ? ' · ' + esc(p.why_not) : ''}</div>`);
+  if (p.enabled && !p.tested) out.push(`<div class="chips"><button class="chipBtn" id="peakTestBtn">${uk ? 'Тест безпечного peak shaving' : 'Safe peak-shaving test'}</button></div>`);
+  box.innerHTML = out.join('');
+  const pt = $('peakTestBtn');
+  if (pt) pt.onclick = async () => {
+    const r = await api('/api/action', { action: 'peak_test' });
+    tg ? tg.showAlert(r.message || 'OK') : alert(r.message || 'OK');
+    load();
+  };
 }
 
 // ⚡ Charge now + grid-cap presets (owner): requests only; the bot's controller and its protections decide

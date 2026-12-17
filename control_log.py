@@ -63,6 +63,22 @@ def describe(method: str, args: tuple, kwargs: dict) -> tuple[str, object]:
     return method.replace("set_", "").upper(), (a[0] if a else None)
 
 
+def with_value(method: str, args: tuple, kwargs: dict, value) -> tuple[tuple, dict]:
+    """The same order call with another amps value (the step policy lowered it)."""
+    a, kw = list(args), dict(kwargs)
+    if method == "set_battery_param":
+        if len(a) > 2:
+            a[2] = value
+        else:
+            kw["value"] = value
+    elif method == "set_grid_charge":
+        if len(a) > 1:
+            a[1] = value
+        else:
+            kw["amps"] = value
+    return tuple(a), kw
+
+
 class OrderHeld(Exception):
     """An order the bot did not send because charging commands are on hold (inverter alarm F56)."""
 
@@ -80,16 +96,18 @@ class OrderLog:
     """A transparent proxy for DeyeClient: attribute reads and writes go to the real client (tests swap methods on
     it), and the order methods are reported to sink(method, key, value, source, order_id, status, error)."""
 
-    def __init__(self, inner, sink, gate=None):
+    def __init__(self, inner, sink, gate=None, policy=None):
         object.__setattr__(self, "_inner", inner)
         object.__setattr__(self, "_sink", sink)
         object.__setattr__(self, "_gate", gate)     # gate() -> reason to hold every order now, or None
+        # policy: charge_safety.StepPolicy (2026-12-17): +5 A steps after a stable hold, never peak shaving on
+        object.__setattr__(self, "_policy", policy)
 
     def __getattr__(self, name):
         attr = getattr(self._inner, name)
         if name not in ORDER_METHODS or not callable(attr):
             return attr
-        sink, gate = self._sink, self._gate
+        sink, gate, policy = self._sink, self._gate, self._policy
 
         async def call(*args, **kwargs):
             key, val = describe(name, args, kwargs)
@@ -98,13 +116,26 @@ class OrderLog:
             if held:
                 _safe(sink, name, key, val, src, None, "held", held)
                 raise OrderHeld(held)
+            if policy is not None:
+                verdict, new, why = policy.decide(key, val)
+                if verdict == "hold":
+                    _safe(sink, name, key, val, src, None, "held", why)
+                    raise OrderHeld(why)
+                if verdict == "clamp":
+                    log.info("Order %s %s -> %s: %s", key, val, new, why)
+                    args, kwargs = with_value(name, args, kwargs, new)
+                    val = new
             try:
                 res = await attr(*args, **kwargs)
             except Exception as e:
                 _safe(sink, name, key, val, src, None, "failed", str(e))
                 raise
             oid, st = order_id(res)
+            if policy is not None:
+                policy.sent(key, val)
             _safe(sink, name, key, val, src, oid, st or "sent", None)
+            if isinstance(res, dict):
+                res = dict(res, sent_value=val)
             return res
         return call
 

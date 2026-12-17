@@ -126,6 +126,10 @@ class DeyeClient:
         self._token_expires = time.monotonic() + (expires_in - 300 if expires_in > 600 else 3600)
 
     async def _post(self, path: str, body: dict | None, _retry: bool = True, method: str = "POST") -> dict:
+        if method == "POST" and (path.startswith("/order/") or path.startswith("/strategy/")):
+            refused = order_refused(path, body or {})   # also a write that skips _command
+            if refused:
+                raise DeyeError(f"refused by the allowlist: {refused}")
         await self.authenticate()
         try:
             r = await self._http.request(
@@ -155,6 +159,9 @@ class DeyeClient:
     async def _command(self, path: str, body: dict) -> dict:
         """Deye runs one control order per inverter at a time ("command concurrent running").
         Send commands one by one, wait until the previous order is done, and retry a busy answer."""
+        refused = order_refused(path, body)          # owner 2026-12-17: the battery's own settings are never changed
+        if refused:
+            raise DeyeError(f"refused by the allowlist: {refused}")
         if getattr(self, "_cmd_lock", None) is None:
             self._cmd_lock = asyncio.Lock()
         async with self._cmd_lock:
@@ -325,3 +332,34 @@ def _json(r: httpx.Response) -> dict:
     if not isinstance(data, dict):
         raise DeyeError("Deye returned an unexpected response")
     return data
+
+
+# ---- the allowlist (owner 2026-12-17: "Make sure that we not changing that") ------------------------------------------
+# The only writes that may ever reach the inverter: the charge current (Max A Charge, grid-charge amps), grid charge
+# on/off, and grid peak shaving (on only in the owner's safe mode, which the bot checks before; "off" always). Battery
+# type / capacity / low, shutdown and restart %, discharge current, voltages, BMS / protocol, TOU, work mode, energy
+# pattern, solar sell and grid protection are refused here, whoever asks. The BMS ChargeCurrentLimit is read-only:
+# the battery decides it, the bot only keeps its own current at or below it.
+ALLOWED_ORDERS = {
+    "/strategy/dynamicControl": {"deviceSn", "gridChargeAction", "gridChargeAmpere"},
+    "/order/gridPeakShaving/control": {"deviceSn", "action", "power"},
+    "/order/battery/parameter/update": {"deviceSn", "paramterType", "value"},
+    "/order/battery/modeControl": {"deviceSn", "batteryModeType", "action"},
+}
+ALLOWED_BATTERY_PARAMS = ("MAX_CHARGE_CURRENT", "GRID_CHARGE_AMPERE")
+
+
+def order_refused(path: str, body: dict) -> str | None:
+    """None when this order is on the allowlist, else why it is refused."""
+    path = path.replace("/v1.0", "", 1) if path.startswith("/v1.0") else path
+    keys = ALLOWED_ORDERS.get(path)
+    if keys is None:
+        return f"{path} is not a write the bot may send"
+    extra = set(body or {}) - keys
+    if extra:
+        return f"{path} with {sorted(extra)}"
+    if path == "/order/battery/parameter/update" and body.get("paramterType") not in ALLOWED_BATTERY_PARAMS:
+        return f"battery parameter {body.get('paramterType')} is never changed"
+    if path == "/order/battery/modeControl" and body.get("batteryModeType") != "GRID_CHARGE":
+        return f"battery mode {body.get('batteryModeType')} is never changed"
+    return None
