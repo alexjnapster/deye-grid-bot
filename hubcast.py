@@ -1575,6 +1575,17 @@ def church_key(cfg: Cfg) -> Tuple[str, str]:
     return url.group(0), key.group(0)
 
 
+class ChurchRpcError(Exception):
+    """A Church UA RPC answered with an HTTP error: its name, status and PostgREST code (no token, no body)."""
+
+    def __init__(self, name: str, status: int, code: str = ""):
+        super().__init__(name, status, code)
+        self.name, self.status, self.code = name, status, code
+
+    def __str__(self) -> str:
+        return f"{self.name} HTTP {self.status}" + (f" {self.code}" if self.code else "")
+
+
 class ChurchScreen:
     """The Hub as a paired Church UA screen (the same flow as the church kiosk app): it makes its own random token,
     asks for a pairing code, shows it on the church page until a manager claims it in Church UA «Екрани», then
@@ -1595,6 +1606,8 @@ class ChurchScreen:
         self.pair_on = os.getenv("HUB_CHURCH_PAIR", "") == "1"
         self.view: Dict[str, Any] = {}
         self.at = 0.0
+        self.backoff: Dict[str, float] = {}   # rpc -> skip until (after an HTTP error: 30 min)
+        self.logged: Dict[str, str] = {}      # rpc -> the last error logged (each different one once)
 
     def _save(self) -> None:
         try:
@@ -1607,10 +1620,45 @@ class ChurchScreen:
         except OSError as e:
             log.warning("church screen state not saved (%s)", type(e).__name__)
 
+    BACKOFF_S = 1800
+
     def _rpc(self, name: str, body: Dict[str, Any]) -> Any:
         url, key = church_key(self.cfg)
-        return http_get(f"{url}/rest/v1/rpc/{name}", headers={"apikey": key, "Authorization": f"Bearer {key}"},
-                        method="POST", body=body)
+        try:
+            out = http_get(f"{url}/rest/v1/rpc/{name}", headers={"apikey": key, "Authorization": f"Bearer {key}"},
+                           method="POST", body=body)
+        except Exception as e:
+            resp = getattr(e, "response", None)
+            if resp is None:
+                raise
+            code = ""
+            try:
+                j = resp.json()
+                code = str(j.get("code") or "") if isinstance(j, dict) else ""   # PostgREST code (PGRST202 = no such function)
+            except Exception:
+                pass
+            raise ChurchRpcError(name, resp.status_code, code) from None
+        if name in self.logged:   # it works again: say so once
+            log.info("church screen: %s answers again", name)
+            self.logged.pop(name, None)
+        return out
+
+    def _rpc_soft(self, name: str, body: Dict[str, Any]) -> Any:
+        """An RPC the screen can live without (extras): after an HTTP error, skip it for 30 min, log each new error
+        once (RPC name, status, PostgREST code), and let the caller keep its last good data."""
+        if time.time() < self.backoff.get(name, 0):
+            return None
+        try:
+            return self._rpc(name, body)
+        except ChurchRpcError as e:
+            self.backoff[name] = time.time() + self.BACKOFF_S
+            self._log_once(e)
+            return None
+
+    def _log_once(self, e: "ChurchRpcError") -> None:
+        if self.logged.get(e.name) != str(e):
+            self.logged[e.name] = str(e)
+            log.info("church screen: %s (retry in %d min; logged once)", e, self.BACKOFF_S // 60)
 
     def get(self) -> Dict[str, Any]:
         now = time.time()
@@ -1621,6 +1669,9 @@ class ChurchScreen:
             def run() -> None:
                 try:
                     self.view = self._refresh()
+                except ChurchRpcError as e:   # the feed itself failed: keep the last view, back off, log once
+                    self.at = time.time() + self.BACKOFF_S - 300
+                    self._log_once(e)
                 except Exception as e:
                     log.info("church screen: %s", type(e).__name__)
                 finally:
@@ -1639,9 +1690,13 @@ class ChurchScreen:
                     self._save()
                     log.info("church screen: paired")
                 f = feed.get("feed") or {}
-                ex = (self._rpc("get_screen_extras", {"_token": tok}) or {}).get("extras") or {}
-                cel = [{k: c.get(k) for k in ("kind", "first_name", "last_initial", "with_name", "day", "month",
-                                                 "days_until", "is_today")} for c in (ex.get("celebrations") or [])][:20]
+                exr = self._rpc_soft("get_screen_extras", {"_token": tok})
+                if isinstance(exr, dict):
+                    ex = exr.get("extras") or {}
+                    cel = [{k: c.get(k) for k in ("kind", "first_name", "last_initial", "with_name", "day", "month",
+                                                     "days_until", "is_today")} for c in (ex.get("celebrations") or [])][:20]
+                else:   # extras unavailable (backing off): the last good celebrations stay
+                    cel = self.view.get("celebrations") or []
                 pr = [{"key": x.get("key"), "title": x.get("title") or "", "body": x.get("body") or ""}
                       for x in (f.get("prayers") or [])][:8]
                 return {"celebrations": cel, "prayers": pr, "at": time.time()}
@@ -2801,14 +2856,16 @@ def make_handler(hub: Hub, key: str):
                 if (q.get("q") or [""])[0] == "1":
                     at = _ALIVE.get("at")
                     raw = json.dumps({"age": round(time.time() - at) if at else None, "ok": _ALIVE.get("ok"),
-                                      "w": _ALIVE.get("w"), "up": round(time.time() - _STARTED)}).encode()
+                                      "w": _ALIVE.get("w"), "h": _ALIVE.get("h"), "cv": _ALIVE.get("cv"),
+                                      "up": round(time.time() - _STARTED)}).encode()
                     return self._send(200, raw, "application/json", {"Cache-Control": "no-store"})
                 def _int(name: str) -> Optional[int]:
                     try:
                         return int((q.get(name) or [""])[0])
                     except ValueError:
                         return None
-                _ALIVE.update(at=time.time(), ok=_int("ok"), h=_int("h"), w=_int("w"))
+                cv = (q.get("cv") or ["-"])[0][:1]   # receiver visibility: v(isible) / n(otvisible) / u(nknown) / -
+                _ALIVE.update(at=time.time(), ok=_int("ok"), h=_int("h"), w=_int("w"), cv=cv if cv in "vnu-" else "?")
                 return self._send(204, b"", "text/plain")
             if u.path == "/api/tap":  # touch probe: does a tap on the cast page reach it? (one line per 2 s at most)
                 if time.time() - _SEEN.get(("tap", ip), 0) > 2:

@@ -2260,7 +2260,7 @@ if (CASTRX) {
   // A start with a zero-size window (seen once: w0x0) draws nothing: reload if it is still zero after 8 s.
   setTimeout(() => { if (!innerWidth || !innerHeight) heal('w0'); }, 8000);
   // Heartbeat: once a minute, with the age of the last good data. The Mac relaunches our app when it stops (hubcast).
-  const alive = () => { if (!K || TEST) return; fetch(`/api/alive?k=${encodeURIComponent(K)}&ok=${lastOK ? Math.round((Date.now() - lastOK) / 1000) : -1}&h=${document.hidden ? 1 : 0}&w=${innerWidth}`, { cache: 'no-store' }).catch(() => {}); };
+  const alive = () => { if (!K || TEST) return; fetch(`/api/alive?k=${encodeURIComponent(K)}&ok=${lastOK ? Math.round((Date.now() - lastOK) / 1000) : -1}&h=${document.hidden ? 1 : 0}&cv=${(() => { try { return castCtx && castCtx.getVisibilityState ? castCtx.getVisibilityState()[0] : '-'; } catch (e) { return '-'; } })()}&w=${innerWidth}`, { cache: 'no-store' }).catch(() => {}); };
   setTimeout(alive, 15000); setInterval(alive, 60000);
 }
 // ---- «Громада»: Church UA screen data via hubcast (paired screen; approved prayers; day + month celebrations) ----
@@ -2580,9 +2580,18 @@ setInterval(() => {
 // Frame rate on the real screen: 5 s with live blur, then 5 s with pre-rendered glass, both reported to the
 // server log (the "before → after"). The page keeps pre-rendered glass unless ?glass=blur; if even that can't
 // keep up, it falls back to the lighter look. Measured again every 15 min while it runs.
-function sampleFps(ms) {
-  return new Promise(res => { let n = 0; const t0 = performance.now();
-    (function f() { n++; if (performance.now() - t0 < ms) requestAnimationFrame(f); else res(Math.round(n * 1000 / (performance.now() - t0))); })(); });
+function sampleFps(ms) {   // never hangs: where frames are paused (a hidden page) a timer ends the sample with what it counted
+  return new Promise(res => { let n = 0, done = false; const t0 = performance.now();
+    const end = () => { if (!done) { done = true; res(Math.round(n * 1000 / Math.max(1, performance.now() - t0))); } };
+    setTimeout(end, ms + 1500);
+    (function f() { if (done) return; n++; if (performance.now() - t0 < ms) requestAnimationFrame(f); else end(); })(); });
+}
+var castCtx = null;   // (var: alive() may read it before this line runs) the CAF receiver context, once the SDK is up
+function visFlags() {   // what each source says about the screen: the page's own flag can be wrong on a receiver
+  let v = document.hidden ? '-dh' : '';
+  try { if (castCtx) { const cv = castCtx.getVisibilityState && castCtx.getVisibilityState(), sb = castCtx.getStandbyState && castCtx.getStandbyState();
+    if (cv === 'notvisible') v += '-cnv'; if (sb === 'standby') v += '-sb'; } } catch (e) {}
+  return v;
 }
 (async function probe() {
   const B = document.body, blurWanted = /[?&]glass=blur/.test(location.search);
@@ -2609,7 +2618,9 @@ function sampleFps(ms) {
     ['p-cm', 'p-wi', 'p-clk', 'p-al', 'p-fx'].forEach(c => B.classList.remove(c));
     if (!TV && !TEST) beacon('fpsdiag-' + out.join('-'));
   }
-  setInterval(async () => { if (document.hidden) return; const f = await sampleFps(4000); if (!TV && !TEST) beacon(`fps-now-${f}${B.classList.contains('lite') ? '-lite' : ''}`); }, 15 * 60000);
+  // Every 15 min, hidden or not: on the Cast receiver document.hidden can stay true while the Hub shows the page,
+  // which silenced this reading. The flags say what the page (-dh), the receiver (-cnv) and standby (-sb) report.
+  setInterval(async () => { const f = await sampleFps(4000); if (!TV && !TEST) beacon(`fps-now-${f}${B.classList.contains('lite') ? '-lite' : ''}${visFlags()}`); }, 15 * 60000);
 })();
 
 // TV: scale the 1024×648 shell (tabs + page) to the screen, centred (zoom keeps text sharp)
@@ -3209,6 +3220,7 @@ if (CASTRX) {
   sdk.onload = () => {
     try {
       const ctx = cast.framework.CastReceiverContext.getInstance();
+      castCtx = ctx;
       ctx.addCustomMessageListener(NS, e => {
         const m = e.data || {};
         rxCtx = ctx; rxSender = e.senderId;
