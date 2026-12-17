@@ -127,10 +127,18 @@ final class GlanceRow extends FrameLayout implements Hub.Listener {
             String full=efm>0?"до 100% ≈ "+(efs.isEmpty()?dur(efm*60):efs):"";
             long fm=ef==null?0:ef.optLong("fast_minutes",0);
             String fast=fm>0?"на "+ef.optInt("fast_amps")+" А ≈ "+dur(fm*60):"";
-            String sub=bw>30&&left>0&&!gridOn?lasts:!full.isEmpty()?full:!ready.isEmpty()?ready:bw>30&&left>0?lasts:bw<-30?"заряджається":soc>=99?"повна":"у спокої";
+            // The light is on but the battery isn't charging (bot: weak grid, over the grid limit, BMS, relay). Shown after
+            // 5 min on the grid, never for the BMS resting near full. Rides on smart.charging_check from the Hub feed.
+            JSONObject cc=sm==null?null:sm.optJSONObject("charging_check");
+            String ccr=cc==null||cc.optBoolean("ok",true)?"":cc.optString("reason","not_charging");
+            if("bms_limit".equals(ccr)&&cc.optDouble("soc",0)>=90)ccr="";
+            if(!gridOn||p.optDouble("since",0)>now-300)ccr="";
+            String nc="weak_grid".equals(ccr)?"мережа слабка · вимкніть потужні прилади":"over_limit".equals(ccr)?"понад ліміт мережі · вимкніть прилад"
+                :"bms_limit".equals(ccr)?"BMS не дозволяє заряд":ccr.isEmpty()?"":"не заряджається";
+            String sub=!nc.isEmpty()?nc:bw>30&&left>0&&!gridOn?lasts:!full.isEmpty()?full:!ready.isEmpty()?ready:bw>30&&left>0?lasts:bw<-30?"заряджається":soc>=99?"повна":"у спокої";
             battery.glyph.level(soc/100f);battery.dot.progress(soc/100f);
-            battery.set("battery",soc+"%",sub,soc<25?0xFFFF453A:soc<50?0xFFFF9F0A:0xFF34C759,false,
-                "Батарея · "+soc+"%"+"\u001F"+(bw>30&&left>0?"Вистачить "+lasts.replace("≈ ","≈ на "):bw<-30||!full.isEmpty()?"Заряджається"+(full.isEmpty()?"":" · "+full+" · "+clock(ef.optLong("at"))):soc>=99?"Повна":"У спокої"),
+            battery.set("battery",soc+"%",sub,!nc.isEmpty()?0xFFFF9F0A:soc<25?0xFFFF453A:soc<50?0xFFFF9F0A:0xFF34C759,false,
+                "Батарея · "+soc+"%"+"\u001F"+(!nc.isEmpty()?cap(cc.optString("text",nc)):bw>30&&left>0?"Вистачить "+lasts.replace("≈ ","≈ на "):bw<-30||!full.isEmpty()?"Заряджається"+(full.isEmpty()?"":" · "+full+" · "+clock(ef.optLong("at"))):soc>=99?"Повна":"У спокої"),
                 join(stale?ago:"",tl!=null&&!tl.isNull("avg_load_w")&&bw>30?"середнє "+kw(tl.optDouble("avg_load_w"))+" за годину":"",bw<-30?kw(bw):"",fast));
         } else {battery.dot.progress(1f);battery.set("battery","—","немає даних",ink(0x66),false,"Батарея","Немає даних від інвертора");}
         // Air-raid alert, with its reason.
@@ -143,6 +151,18 @@ final class GlanceRow extends FrameLayout implements Hub.Listener {
             air.dot.progress(1f);
             boolean neptun="neptun".equals(a.optString("threat_source",""))&&!why.isEmpty();
             String near=on?nearby(a.optJSONArray("nearby")):"";
+            // alerts.in.ua yellow level (a threat nearby, no alert here): calm true yellow #FFD60A, no pulse, no sound.
+            boolean yel=!on&&"yellow".equals(a.optString("level",""));
+            if(yel){
+                JSONObject w=a.optJSONObject("warn");String wt=a.optString("warn_text","").trim();
+                if(wt.isEmpty()||"null".equals(wt))wt=w!=null?w.optString("place","").trim():"";
+                if(wt.isEmpty())wt=card.replaceAll("[\\x{1F300}-\\x{1FAFF}\\x{2600}-\\x{27BF}]\\s*","").trim();
+                wt=wt.replaceFirst("^Загроза\\s*·?\\s*","");
+                air.label.setText("Загроза");air.fitLabel();
+                air.set("siren","Загроза",wt.isEmpty()?"поруч є загроза":cap(wt),0xFFFFD60A,false,
+                    "Загроза"+(wt.isEmpty()?"":" · "+cap(wt))+"\u001F"+"Тривоги тут немає, але поруч є загроза",
+                    join(stale?ago:"",a.optString("place","").replace(" область"," обл.")));
+            } else
             air.set("siren",on?"Тривога":"Немає",on?(why.isEmpty()?"причина невідома":cap(card)):(lasting.isEmpty()?"усе спокійно":"спокійно "+lasting),
                 on?0xFFFF453A:0xFF34C759,on,
                 on?a.optString("kind","Повітряна тривога")+(lasting.isEmpty()?"":" · уже "+lasting)+"\u001F"+(why.isEmpty()?"Причина невідома":cap(all))

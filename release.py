@@ -23,6 +23,9 @@ from pathlib import Path
 BOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(BOT / "cloud"))
 import mirror  # noqa: E402  (the existing Mac->server link: ssh, code_files, push)
+MAC_ONLY = set(getattr(mirror, "HOME_ONLY", ())) | {"hubcast.py", "livelan.py"}   # Mac-side services: never server bot code
+mirror.HOME_ONLY = set(getattr(mirror, "HOME_ONLY", ())) | MAC_ONLY                  # so code_files()/push never ship them either
+MAC_ONLY_TESTS = {"test_livelan.py"}                                                  # need a Mac-only module: not run on the server
 import tempfile  # noqa: E402
 
 PY = str(BOT / ".venv/bin/python") if (BOT / ".venv/bin/python").exists() else sys.executable
@@ -32,7 +35,7 @@ REL_DIR = BOT / ".release"            # what the Mac's Hub page server reads (hu
 BACKUPS = BOT / "releases"            # Mac-side copies of the installed widget and Hub page, last 8
 APP = Path.home() / "Applications/Deye Energy.app"
 UID = os.getuid()
-TESTS_FAST = ["test_bot.py", "test_features.py", "test_stations.py"]
+TESTS_FAST = ["test_bot.py", "test_features.py", "test_stations.py", "test_charge_now.py", "test_livelan.py"]   # each run only if it exists
 TV_PKGS = {"com.deye.tvdash": "tvapp/dom-energia.apk",
            "dev.luma.tv.local": "screens/luma-tv/luma-tv-local/dist/luma-tv.apk",
            "dev.luma.proj": "screens/luma-tv/projector-app/dist/luma-proj.apk"}
@@ -153,8 +156,9 @@ def test_server() -> None:
         for p in files:
             tar.add(p, arcname=p.relative_to(SRC).as_posix(), recursive=False)
     rd = mirror.rdir()
+    tests = [t for t in TESTS_FAST if (SRC / t).exists() and t not in MAC_ONLY_TESTS]   # Mac-only services are tested on the Mac only
     remote = (f"cd {rd} && rm -rf cloud/release-check && mkdir -p cloud/release-check && cd cloud/release-check && "
-              f"tar -xzm && rc=0; for t in {' '.join(TESTS_FAST)}; do "
+              f"tar -xzm && rc=0; for t in {' '.join(tests)}; do "
               f"PYTHONPATH=. MPLBACKEND=Agg timeout 600 ../../.venv/bin/python -m pytest -q -rfE -p no:cacheprovider $t || rc=$?; "
               f"done; cd .. && rm -rf release-check; exit $rc")
     r = mirror.ssh(remote, buf.getvalue(), timeout=1500)
@@ -370,6 +374,46 @@ def pending() -> list[str]:
     return [l[3:].split(" -> ")[-1].strip('"') for l in out.splitlines() if l.strip()]
 
 
+SECRET_RX = re.compile(rb"\b\d{8,10}:AA[A-Za-z0-9_-]{33}\b"                  # Telegram bot token
+                       rb"|-----BEGIN (?:RSA |OPENSSH |EC |DSA )?PRIVATE KEY-----"  # private keys
+                       rb"|\bsk-[A-Za-z0-9]{32,}\b"                               # DeepSeek / OpenAI style keys
+                       rb"|\bAIza[0-9A-Za-z_-]{35}\b")                            # Google API keys
+
+
+def env_secrets() -> list[bytes]:
+    """The real secret values from the Mac's .env (tokens, passwords, keys), to make sure none is ever committed."""
+    out = []
+    for name in (".env", "cloud/server.env"):
+        try:
+            lines = (BOT / name).read_text(errors="replace").splitlines()
+        except OSError:
+            continue
+        for ln in lines:
+            k, _, v = ln.partition("=")
+            v = v.strip().strip("'\"")
+            if re.search(r"TOKEN|SECRET|PASS|KEY|HASH", k.upper()) and len(v) >= 12 and not v.startswith("$"):
+                out.append(v.encode())
+    return out
+
+
+def check_public(files: list[str]) -> None:
+    """Stops a release that would commit a secret (FossibotMonitor's check_public idea): the .env values themselves,
+    and token/key shapes, in every file this release adds or changes. Files are read from SRC (what ships)."""
+    known, hits = env_secrets(), []
+    for f in files:
+        p = SRC / f
+        if not p.is_file() or p.stat().st_size > 30_000_000:
+            continue
+        b = p.read_bytes()
+        if any(v in b for v in known):
+            hits.append(f"{f}: a value from .env")
+        elif p.suffix not in (".apk", ".png", ".jpg", ".jpeg", ".woff2", ".mp4", ".mp3", ".db") and SECRET_RX.search(b):
+            hits.append(f"{f}: looks like a token or private key")
+    if hits:
+        die("secret check: not committing these (move the value to .env):\n  " + "\n  ".join(hits))
+    ok(f"secret check: {len(files)} changed file(s) clean")
+
+
 def ship(args: list[str], rollback_to: str | None = None) -> None:
     full, tv, dry, force = "--full" in args, "--tv" in args, "--dry-run" in args, "--force" in args
     hold = [args[i + 1].rstrip("/") for i, a in enumerate(args[:-1]) if a == "--hold"]   # paths left out, still being edited
@@ -391,13 +435,14 @@ def ship(args: list[str], rollback_to: str | None = None) -> None:
     if rollback_to:
         diff = set(git("diff", "--name-only", rollback_to, "HEAD").splitlines())
     code = {p.relative_to(BOT).as_posix() for p in mirror.code_files()}
-    bot_py = {f for f in diff if f in code and f.endswith(".py") and not f.startswith("cloud/") and f != "hubcast.py"} or ("*" in diff and {"*"})
+    bot_py = {f for f in diff if f in code and f.endswith(".py") and not f.startswith("cloud/") and Path(f).name not in MAC_ONLY} or ("*" in diff and {"*"})
     widget = any(f.startswith("macapp/") for f in diff) or "*" in diff
     say(f"Release {prev} -> next: bot code {'changed' if bot_py else 'same'}, Hub {'changed' if diff & {'hub.html', 'hubcast.py'} else 'same'}, "
         f"widget {'changed' if widget else 'same'}, TV apps {'with --tv' if tv else 'not this time'}")
 
     if not rollback_to:
         use_src(make_export(pend))
+        check_public(sorted(f for f in (diff | set(pend)) - {"*"}))
         test_mac(full)
         test_server()
     else:   # ship the old release's own files from a scratch copy; edits in the folder stay untouched

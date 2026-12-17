@@ -811,6 +811,7 @@ body.gl:not(.night) #g.solo { grid-template-columns: minmax(0,1fr) 0; column-gap
 .gcap { display: inline-flex; align-items: center; gap: 10px; height: 36px; padding: 0 16px 0 13px; border-radius: 18px; font-size: 15.5px; font-weight: 640;
   color: var(--ink2); line-height: 1.2; max-width: 680px; min-height: 36px; height: auto; padding-top: 6px; padding-bottom: 6px; text-wrap: balance;
   background: linear-gradient(180deg, rgba(255,255,255,.09), rgba(255,255,255,.035)); box-shadow: inset 0 1px 0 rgba(255,255,255,.16), inset 0 0 0 1px rgba(255,255,255,.07); }
+#g .gcap.clr { color: #b9f5d0; box-shadow: inset 0 0 0 1px rgba(52,224,138,.55), 0 0 18px rgba(52,224,138,.3); } .gcap.clr i { background: var(--green); box-shadow: 0 0 14px var(--green); }
 .gcap i { width: 9px; height: 9px; border-radius: 50%; background: var(--gdot, var(--green)); box-shadow: 0 0 14px var(--gdot, var(--green)); flex: none; }
 .gt .sp { flex: 1; }
 .gclk { font-size: 17px; font-weight: 640; color: var(--ink2); font-variant-numeric: tabular-nums; letter-spacing: -.01em; white-space: nowrap; }
@@ -825,6 +826,9 @@ body.gl:not(.night) #g.solo { grid-template-columns: minmax(0,1fr) 0; column-gap
 .gmid { font-size: 44px; font-weight: 700; letter-spacing: -.028em; line-height: 1.04; }
 .gsub { font-size: 21px; font-weight: 520; color: var(--ink2); margin-top: 12px; line-height: 1.3; }
 .gsub b { color: var(--ink); font-weight: 680; }
+/* charging check / house off: a calm amber note, never a red alarm (the bot's own words) */
+.gsub .chk { color: #ffc46b; font-weight: 640; } .gsub .chk::before { content: ''; display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #ffb340; box-shadow: 0 0 10px rgba(255,179,64,.8); margin: 0 9px 2px 2px; vertical-align: middle; }
+#view .vh span.chk { color: #ffc46b; font-size: 16px; font-weight: 620; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 560px; }
 .grow { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .gmeter { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 11px; }
 .gmeter b { font-size: 31px; font-weight: 700; letter-spacing: -.025em; font-variant-numeric: tabular-nums; }
@@ -867,9 +871,7 @@ body.gl:not(.night) #g.solo { grid-template-columns: minmax(0,1fr) 0; column-gap
 /* home affordances: the sections are always one tap away (a slim dock under the cards when nothing plays);
    while music plays the ribbon is the bar, with big glowing controls. Tiles show a chevron: they open a page. */
 #g:not(.rib) .gd { display: flex; height: 60px; }
-#g .gd > div { flex-direction: row !important; width: auto !important; flex: 1 1 auto; max-width: 160px; padding: 0 10px !important; gap: 7px !important; font-size: 15.5px !important; color: var(--ink) !important; border-radius: 20px !important; }
-#g .gd > .tmd { max-width: none; flex: none; padding: 0 16px !important; color: #ffd79a !important; } #g .gd > .tmd b { font-variant-numeric: tabular-nums; margin-left: 4px; }
-#g .gd > div .ic { width: 22px !important; height: 22px !important; color: var(--ink2) !important; }
+#g.rib .gd, #g.touch.rib .gd { display: flex; height: 50px; animation: none; } #g#g.touch.rib .gr { display: flex; }   /* while music plays: the bar and the sections both stay in sight */
 .gtile { position: relative; } .gtile .chev { position: absolute; right: 18px; top: 20px; width: 8px; height: 8px; border-top: 2px solid rgba(255,255,255,.4); border-right: 2px solid rgba(255,255,255,.4); transform: rotate(45deg); }
 .gr .now { position: relative; overflow: hidden; box-shadow: inset 0 0 0 1px rgba(170,140,255,.35), 0 0 22px rgba(140,110,255,.22) !important; }
 .gr .now .nm { flex: 1; }
@@ -879,12 +881,66 @@ body.gl:not(.night) #g.solo { grid-template-columns: minmax(0,1fr) 0; column-gap
 .gr .rb.pp { background: linear-gradient(160deg, #b9a4ff, #7c5cff) !important; color: #fff; box-shadow: 0 0 18px rgba(140,110,255,.55), inset 0 1px 0 rgba(255,255,255,.35); }
 .gr .art { position: relative; overflow: hidden; display: grid; place-items: center; font-size: 15px; font-weight: 800; color: #fff; background-image: linear-gradient(150deg, #8b6cff, #3b82f6); }
 .gr .art img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; border-radius: 12px; background: #fff; }
+
+/* batch 4 — section buttons: always on screen, each in its own colour, the same glowing glass as ⌂ */
+.sbtn { --c: 120,170,255; position: relative; isolation: isolate; display: flex; align-items: center; justify-content: center; gap: 8px; min-width: 0; padding: 0 12px;
+  border-radius: 20px; font-size: 15.5px; font-weight: 700; letter-spacing: -.005em; color: #fff; white-space: nowrap; cursor: pointer; text-shadow: 0 1px 2px rgba(0,0,0,.35);
+  background: linear-gradient(180deg, rgba(255,255,255,.16), rgba(255,255,255,0) 48%), linear-gradient(160deg, rgba(var(--c),.36), rgba(var(--c),.14) 70%), rgba(14,16,24,.55);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.38), inset 0 0 0 1px rgba(var(--c),.62), inset 0 -8px 16px rgba(var(--c),.12), 0 8px 20px rgba(0,0,0,.35);
+  transition: transform .18s var(--spring), background-color .35s var(--ease); }
+.sbtn .ic { width: 22px; height: 22px; color: rgb(var(--c)); filter: brightness(1.45) drop-shadow(0 0 6px rgba(var(--c),.55)); flex: none; }
+.sbtn::before { content: ''; position: absolute; inset: 4px 10px; border-radius: 20px; z-index: -1; background: rgb(var(--c)); filter: blur(16px); opacity: .16;
+  will-change: opacity; animation: sGlow 4.8s ease-in-out infinite; pointer-events: none; transition: opacity .3s var(--ease); }
+.sbtn::after { content: ''; position: absolute; left: 14%; right: 14%; bottom: -1px; height: 2px; border-radius: 2px; background: rgb(var(--c)); box-shadow: 0 0 10px 1px rgba(var(--c),.9);
+  opacity: 0; transform: scaleX(.3); transition: opacity .35s var(--ease), transform .45s var(--spring); pointer-events: none; }
+.sbtn.on { background: linear-gradient(180deg, rgba(255,255,255,.24), rgba(255,255,255,0) 50%), linear-gradient(160deg, rgba(var(--c),.7), rgba(var(--c),.4) 70%), rgba(14,16,24,.4);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.5), inset 0 0 0 1.5px rgba(var(--c),.95), 0 8px 22px rgba(0,0,0,.35); }
+.sbtn.on::before { animation: none; opacity: .75; } .sbtn.on::after { opacity: 1; transform: none; }
+.sbtn.pressed { transform: scale(.95); } .sbtn.pressed::before { animation: none; opacity: 1; transition: none; }
+.sbtn:nth-child(2)::before { animation-delay: -.7s; } .sbtn:nth-child(3)::before { animation-delay: -1.4s; } .sbtn:nth-child(4)::before { animation-delay: -2.1s; }
+.sbtn:nth-child(5)::before { animation-delay: -2.8s; } .sbtn:nth-child(6)::before { animation-delay: -3.5s; } .sbtn:nth-child(7)::before { animation-delay: -4.2s; } .sbtn:nth-child(8)::before { animation-delay: -.35s; }
+@keyframes sGlow { 50% { opacity: .5; } }
+/* the glow breathes only where it is seen at full light: still on the lighter look and at night (dimmed screen) */
+body.lite .sbtn::before, body.night .sbtn::before { animation: none; will-change: auto; }
+.sbtn[data-k=power] { --c: 52,224,138; } .sbtn[data-k=timers] { --c: 255,179,64; } .sbtn[data-k=music] { --c: 167,139,250; } .sbtn[data-k=church] { --c: 240,200,90; }
+.sbtn[data-k=family] { --c: 255,128,170; } .sbtn[data-k=cams] { --c: 70,210,230; } .sbtn[data-k=weather] { --c: 110,180,255; }
+.sbtn.pressed { transform: scale(.96); }
+#g .gd { display: flex !important; gap: 10px; animation: none !important; } #g .gd > .sbtn { flex: 1 1 auto; max-width: 170px; height: auto; width: auto; flex-direction: row; }
+#g .gd > .sbtn.tmd { flex: none; max-width: none; padding: 0 16px; color: #ffe2b0; } #g .gd > .sbtn.tmd b { font-variant-numeric: tabular-nums; margin-left: 4px; }
+#g.rib .gd > .sbtn { font-size: 14.5px; border-radius: 17px; } #g.rib .gd > .sbtn::before { border-radius: 20px; }
+#g.hinting .gt { opacity: 1; } .ghint { display: none !important; }
+/* night: the same row, dim and still */
+#nDock { position: absolute; left: 28px; right: 28px; bottom: 22px; display: flex; gap: 10px; justify-content: center; height: 50px; opacity: .5; filter: saturate(.6); }
+#nDock .sbtn { flex: 1 1 auto; max-width: 150px; font-size: 14.5px; } #nDock .sbtn::before { animation: none; opacity: .15; }
+#night { position: relative; }
+/* yellow level (alerts.in.ua): true yellow, light chip with dark text, a soft yellow bloom; no sound */
+#g .gcap.yel { color: #1C1C1E; background: linear-gradient(180deg, #FFE14D, #FFCC00); box-shadow: inset 0 1px 0 rgba(255,255,255,.65), inset 0 0 0 1px rgba(255,230,110,.9), 0 0 26px rgba(255,214,10,.45); }
+#g .gcap.yel i { background: #1C1C1E; box-shadow: none; animation: none; }   /* yellow: calm, no pulse (spec #FFD60A) */
+@keyframes yDot { 50% { opacity: .3; } }
+body.yellow .aurora { filter: hue-rotate(0deg); } body.yellow #g { --gglow: rgba(255,210,31,.16); }
+#yband { position: fixed; top: 20px; right: 28px; z-index: 97; height: 44px; display: none; align-items: center; gap: 10px; padding: 0 20px 0 16px; border-radius: 22px;
+  max-width: 400px; font-size: 16px; font-weight: 750; color: #1C1C1E; white-space: nowrap; overflow: hidden;
+  background: linear-gradient(180deg, #FFE14D, #FFCC00); box-shadow: inset 0 1px 0 rgba(255,255,255,.65), inset 0 0 0 1px rgba(255,230,110,.9), 0 0 28px rgba(255,214,10,.45), 0 8px 20px rgba(0,0,0,.35); }
+#yband.on { display: flex; } #yband i { width: 10px; height: 10px; border-radius: 50%; background: #1C1C1E; flex: none; animation: none; }
+#yband.red { color: #fff; background: linear-gradient(180deg, rgba(255,70,90,.92), rgba(200,20,45,.92)); box-shadow: inset 0 1px 0 rgba(255,255,255,.35), inset 0 0 0 1px rgba(255,140,150,.8), 0 0 30px rgba(255,50,70,.45), 0 8px 20px rgba(0,0,0,.35); }
+#yband.red i { background: #fff; box-shadow: 0 0 10px #fff; animation: yDot 1.6s ease-in-out infinite; }
+#yband span { overflow: hidden; text-overflow: ellipsis; } body.night #yband { opacity: .75; } body.night #yband i { animation: none; }
+/* pages: ⌂/📌 own the top row, the coloured row is the bottom one; the page lives between; its own button is lit */
+#vdock { position: fixed; left: 28px; right: 28px; bottom: 16px; height: 52px; z-index: 96; display: none; gap: 10px; justify-content: center; }
+#vdock .sbtn { flex: 1 1 auto; max-width: 160px; font-size: 14.5px; border-radius: 18px; }
+body.gl.viewing #vdock.show { display: flex; }
+body.gl #view { padding: 76px 28px 84px; } body.gl #view:has(.vh) { padding-top: 16px; }   /* a page with a title puts it in the top row beside ⌂/📌 */
+body.gl #view .vh { min-height: 52px; margin-bottom: 12px; }
+body.gl.aband #view .vh { padding-right: 416px; } body.gl.aband #view .vh > span { display: none; } body.gl.aband #view .vh b { font-size: 24px; line-height: 1.1; }   /* the alert band takes the right of the top row */
+body.gl.aband #view:not(:has(.vh)) { padding-top: 76px; }
+body.gl #door { padding-top: 76px; }   /* the doorbell card too starts under ⌂/📌 */ body.gl #view .vfoot { display: none; } .castrx #view::after { content: none !important; display: none; }
+body.night #vdock .sbtn::before, body.lite .sbtn::before, body.alert .sbtn::before { animation: none; opacity: .3; } body.night #vdock { opacity: .6; }
 /* the dock: on touch only */
 .gd { grid-column: 1 / 3; display: none; gap: 10px; justify-content: center; height: 76px; }
 #g.touch .gd { display: flex; animation: gUp .5s var(--spring) both; }
 #g.touch.rib .gr { display: none; }
-.gd > div { width: 128px; border-radius: 24px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; font-size: 14.5px; font-weight: 650; color: var(--ink2); }
-.gd > div .ic { color: var(--ink); width: 26px; height: 26px; }
+.gd > div:not(.sbtn) { width: 128px; border-radius: 24px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; font-size: 14.5px; font-weight: 650; color: var(--ink2); }
+.gd > div:not(.sbtn) .ic { color: var(--ink); width: 26px; height: 26px; }
 @keyframes gUp { from { opacity: 0; transform: translateY(26px); } to { opacity: 1; transform: none; } }
 .ghint { position: fixed; left: 50%; top: 22px; z-index: 6; transform: translate(-50%, -12px); opacity: 0; pointer-events: none; padding: 12px 22px; border-radius: 999px;
   background: rgba(18,22,30,.94); box-shadow: inset 0 0 0 1px rgba(255,255,255,.12), 0 14px 34px rgba(0,0,0,.55); font-size: 16px; font-weight: 640; white-space: nowrap; transition: opacity .4s var(--ease), transform .5s var(--spring); }
@@ -1074,10 +1130,13 @@ touch-controls, cast-media-player { display: none !important; pointer-events: no
     <div class="row" id="nRow"></div>
     <div class="threats" id="nThr"></div>
     <div class="row" id="nRow2" style="font-size:18px;color:var(--ink3)"></div>
+    <div id="nDock"></div>
   </div>
 </div>
 
 <div id="tchip"></div>
+<div id="vdock"></div>
+<div id="yband"><i></i><span></span></div>
 <div id="view" aria-hidden="true"><div class="vin" id="vin"></div><div class="vfoot" id="vfoot"></div></div>
 
 <!-- TV only (?tv=1): moved into #tv by script -->
@@ -1284,11 +1343,12 @@ function setState() {
     if (!TEST && !TV) sampleFps(1500).then(f => setTimeout(() => beacon('X-out-' + f), 2500));   // fps through the glide + settle, reported once
     bandOutT = setTimeout(() => {
       bandOutT = null; $('band').classList.remove('out'); B.classList.remove('alert');
-      if (since) { clearMsg = `Відбій · тривала ${dur(Date.now() / 1000 - since)}`; clearUntil = Date.now() + 60000; setTimeout(renderAir, 60500); }
+      if (since) { clearMsg = `Відбій · тривала ${dur(Date.now() / 1000 - since)}`; clearUntil = Date.now() + 60000; setTimeout(renderAir, 60500); setTimeout(() => { try { renderGlance(true); } catch (e) {} }, 60500); try { renderGlance(true); } catch (e) {} }
       settleCards(1); renderBand(); renderAir(); fxKey = ''; try { fxLayout(); } catch (e) {}
     }, 720);
   }
   document.body.classList.toggle('night', !!D.night);
+  try { ySync(); } catch (e) {}
 }
 function renderPower() {
   const p = D.power;
@@ -1681,11 +1741,12 @@ function renderCams() {
   const box = $('cams');
   $('camDots').innerHTML = cams.length > 1 ? cams.map((c, i) => `<i class="${i === camIdx ? 'on' : ''}"></i>`).join('') : '';
   if (!camLive) camTick();
-  if (!camTimer) { camTimer = setInterval(() => { if (document.body.classList.contains('alert')) return; camIdx = (camIdx + 1) % (D.cams || []).length; showCam(); }, Math.max(8000, (D.cam_seconds || 15) * 1000 / Math.max(1, cams.length) * 2)); }
+  if (!camTimer) { camTimer = setInterval(() => { if (document.body.classList.contains('alert')) return; const n = (D.cams || []).length; if (!n) return; camIdx = (camIdx + 1) % n; try { showCam(); } catch (_) { camIdx = 0; } }, Math.max(8000, (D.cam_seconds || 15) * 1000 / Math.max(1, cams.length) * 2)); }
 }
 function showCam() {
   const cams = D.cams || []; if (!cams.length) return;
-  const c = cams[camIdx % cams.length], box = $('cams');
+  if (!(camIdx >= 0)) camIdx = 0;   // never NaN: the list can be empty for a moment
+  const c = cams[camIdx % cams.length], box = $('cams'); if (!c) { camIdx = 0; return; }
   const ago = c.at ? Math.floor((Date.now() / 1000 - c.at) / 60) : 0;
   $('camName').textContent = ago >= 2 ? `${c.name} · ${dur(ago * 60)} тому` : c.name;
   $('camDots').querySelectorAll('i').forEach((d, i) => d.classList.toggle('on', i === camIdx % cams.length));
@@ -1889,8 +1950,16 @@ function camGo(n) { const cams = (D.cams || []).filter(c => c.at); if (!cams.len
   vCam = +n; beacon('cam-' + vCam); drawCamsView($('vin'), true); }
 // ⌂ and 📌: home is one tap (or a swipe down from the top edge) from anywhere; the pin keeps the current screen
 let pinned = (() => { try { return sessionStorage.getItem('pin') === '1'; } catch (e) { return false; } })(), hnavWas = '';
+const sbtns = () => DOCK.filter(([k]) => (k !== 'cams' || (D && D.cams || []).some(c => c.at)) && (k !== 'family' || famHas()) && (k !== 'church' || (D && D.church)))
+  .map(([k, i, n]) => `<div class="sbtn" data-act="g-open" data-k="${k}">${ico(i, 22)}${n}</div>`).join('');
+function vdockSync() {   // the page's coloured row: built once per set of sections, the lit button follows the page
+  const d = $('vdock'); if (!d || !GL) return;
+  const html = sbtns(); if (d._h !== html) { d._h = html; d.innerHTML = html; }
+  d.classList.toggle('show', !!view && !doorShown && document.body.classList.contains('viewing'));
+  for (const b of d.children) b.classList.toggle('on', b.dataset.k === viewKind);
+}
 function hnavSync() {
-  const n = $('hnav'); if (!n) return;
+  const n = $('hnav'); if (!n) return; try { vdockSync(); ySync(); } catch (e) {}
   const home = !view && !doorShown, k = home ? 'home' : 'away:' + viewKind;
   n.classList.toggle('home', home); n.querySelector('.hpin').classList.toggle('on', pinned);
   if (k !== hnavWas && !home) { n.classList.remove('fresh'); void n.offsetWidth; n.classList.add('fresh'); }   // a stronger glow for the first seconds on a page
@@ -1959,7 +2028,7 @@ function drawView(kind, refresh) {
     const mx = Math.max(1000, ...pts.map(x => x[3] || 0)), load = pts.filter(x => x[3] != null).map(x => `${X(x[0])},${(290 - x[3] / mx * 200).toFixed(1)}`).join(' ');
     const offs = ((D.history || {}).off_spans || []).map(([a, b]) => `<rect x="${X(Math.max(a, t0))}" y="0" width="${(X(b) - X(Math.max(a, t0))).toFixed(1)}" height="300" fill="rgba(255,179,64,.12)"/>`).join('');
     const rd = D.smart && D.smart.readiness;
-    v.innerHTML = `<div class="vh"><b>${fpts.length ? 'Батарея · 18 год і прогноз' : 'Енергія · 24 год'}</b><span style="font-size:15px"><b style="color:#7ef0b5;font-size:10px;vertical-align:2px">●</b> батарея, % &nbsp; <b style="color:#9cc3ff;font-size:10px;vertical-align:2px">●</b> дім, кВт (до ${(mx / 1000).toFixed(1).replace('.', ',')})</span></div>
+    v.innerHTML = `<div class="vh"><b>${fpts.length ? 'Батарея · 18 год і прогноз' : 'Енергія · 24 год'}</b>${chk() || houseOff() ? `<span class="chk" title="${esc((chk() || houseOff()).text || '')}">${esc(chk() ? chkShort(chk()) : 'Будинок вимкнено · лише інвертор ~' + Math.round(houseOff().idle_w || 0) + ' Вт')}</span>` : `<span style="font-size:15px"><b style="color:#7ef0b5;font-size:10px;vertical-align:2px">●</b> батарея, % &nbsp; <b style="color:#9cc3ff;font-size:10px;vertical-align:2px">●</b> дім, кВт (до ${(mx / 1000).toFixed(1).replace('.', ',')})</span>`}</div>
       <div class="vpw"><svg viewBox="0 0 1000 300" preserveAspectRatio="none">${offs}<polygon points="${load.trim().split(' ')[0].split(',')[0]},290 ${load} ${load.trim().split(' ').pop().split(',')[0]},290" fill="rgba(156,195,255,.10)"/><polyline points="${load}" fill="none" stroke="#9cc3ff" stroke-width="2" opacity=".85"/>${[0, .25, .5, .75, 1].map(f => { const t = t0 + f * span; return `<text x="${(f * 1000).toFixed(0)}" y="298" text-anchor="${f === 0 ? 'start' : f === 1 ? 'end' : 'middle'}" fill="rgba(255,255,255,.45)" font-size="15" font-weight="600">${hm(t)}</text>`; }).join('')}<polyline points="${soc}" fill="none" stroke="#7ef0b5" stroke-width="3.5"/>${fOff}${nowLine}${fsoc ? `<polyline points="${fsoc}" fill="none" stroke="#7ef0b5" stroke-width="3" stroke-dasharray="2 7" stroke-linecap="round" opacity=".9"/>` : ''}</svg>
       <div class="row"><div>Батарея<b>${p.soc != null ? Math.round(p.soc) + '%' : '—'}</b></div>
       <div>${p.grid === 'off' ? 'Вистачить на' : 'Якщо зникне'}<b>${p.grid === 'off' && leftHours(p) ? '≈ ' + hrs(leftHours(p)) : learnedH() ? '≈ ' + hrs(learnedH()) : rd && rd.hours ? '≈ ' + hrs(rd.hours) : leftHours(p) ? '≈ ' + hrs(leftHours(p)) : '—'}</b></div>
@@ -2084,8 +2153,15 @@ function heal(why) {   // our receiver only: a stuck or broken page reloads itse
   beacon('heal-' + why); setTimeout(() => location.reload(), 1500);
 }
 if (CASTRX) {
-  addEventListener('error', () => { if (++errN >= 20) heal('errors'); });
-  setInterval(() => { errN = Math.max(0, errN - 5); if (lastOK && Date.now() - lastOK > 600000 && navigator.onLine !== false) heal('nodata'); }, 60000);
+  // An error storm (the same error every tick) reloads the page after 8 errors in 2 minutes (was ~20 min).
+  const errAt = [];
+  addEventListener('error', () => { const t = Date.now(); errAt.push(t); while (errAt.length && t - errAt[0] > 120000) errAt.shift(); if (errAt.length >= 8) heal('errors'); });
+  setInterval(() => { if (lastOK && Date.now() - lastOK > 600000 && navigator.onLine !== false) heal('nodata'); }, 60000);
+  // A start with a zero-size window (seen once: w0x0) draws nothing: reload if it is still zero after 8 s.
+  setTimeout(() => { if (!innerWidth || !innerHeight) heal('w0'); }, 8000);
+  // Heartbeat: once a minute, with the age of the last good data. The Mac relaunches our app when it stops (hubcast).
+  const alive = () => { if (!K || TEST) return; fetch(`/api/alive?k=${encodeURIComponent(K)}&ok=${lastOK ? Math.round((Date.now() - lastOK) / 1000) : -1}&h=${document.hidden ? 1 : 0}&w=${innerWidth}`, { cache: 'no-store' }).catch(() => {}); };
+  setTimeout(alive, 15000); setInterval(alive, 60000);
 }
 // ---- «Громада»: Church UA screen data via hubcast (paired screen; approved prayers; day + month celebrations) ----
 const CEL = { birthday: ['🎂', 'день народження'], baptism: ['🕊', 'духовний день народження'], wedding: ['💍', 'річниця шлюбу'] };
@@ -2666,7 +2742,10 @@ function gHero(st, now) {
   const clock = fTime.format(new Date());
   if (st === 'alert') {
     const a = D.air || {}, why = String(a.threats || '').replace(/^[^\p{L}\d]+/u, '');
-    const ts = gTimers().filter(t => t.state === 'run'), tmr = ts.length ? `<span class="gchip glass">${ico('timer', 20)}<span>${esc(ts[0].name)}</span><b class="gtl" data-id="${ts[0].id}">${tfmt(tLeft(ts[0]))}</b></span>` : '';
+    // a ringing timer stays visible (and stoppable) during an alert; otherwise the nearest running one
+    const rg = gTimers().find(t => t.state === 'ring'), ts = gTimers().filter(t => t.state === 'run').sort((a, b) => tLeft(a) - tLeft(b));
+    const tmr = rg ? `<span class="gchip glass" data-act="g-timer" data-id="${rg.id}" style="color:#ffd27a">${ico('timer', 20)}<span>${esc(rg.name)}</span><b>готово · вимкнути</b></span>`
+      : ts.length ? `<span class="gchip glass">${ico('timer', 20)}<span>${esc(ts[0].name)}</span><b class="gtl" data-id="${ts[0].id}">${tfmt(tLeft(ts[0]))}</b></span>` : '';
     const rd = sm.readiness && sm.readiness.hours ? ` · вистачить на ${dur(sm.readiness.hours * 3600)}` : '';
     return `<div class="gk">Будьте в укритті</div><div class="gbig" id="gAir">${a.since ? dur(now - a.since) : 'Тривога'}</div>
       <div class="gsub" style="font-size:24px">${esc(a.kind || 'Повітряна тривога')}${a.since ? ` з ${hm(a.since)}` : ''}${why ? ' · ' + esc(why) : ''}</div>
@@ -2681,7 +2760,12 @@ function gHero(st, now) {
   if (st === 'outage') {
     const rl = sm.runtime_learned, rd = sm.readiness;
     const left = rl && rl.seconds ? Math.max(0, (rl.until || 0) - now) || rl.seconds : rd && rd.hours ? rd.hours * 3600 : (p.hours_left || 0) * 3600;
-    const back = (D.schedule || {}).next || '';
+    const back = (D.schedule || {}).next || '', ho = houseOff();
+    if (ho) {   // the house is switched off: the battery only runs the inverter, so it lasts much longer
+      const hl = ho.seconds || left, ifOn = rd && rd.if_on_hours;
+      return `<div class="gk">Будинок вимкнено · батареї вистачить</div><div><div class="gbig m">${hl ? dur(hl) : '—'}</div>
+      <div class="gsub">лише інвертор, ~${Math.round(ho.idle_w || 0)} Вт з ${hm(ho.since)}${ifOn ? `<br><b style="white-space:nowrap">якщо ввімкнути будинок — ≈ ${hrs(ifOn)}</b>` : ''}</div></div>${gBatt(p, true)}`;
+    }
     return `<div class="gk">Батареї вистачить</div><div><div class="gbig m">${left ? dur(left) : '—'}</div>
       <div class="gsub">${esc(back) || 'Світла немає' + (p.since ? ' з ' + hm(p.since) : '')}</div></div>${gBatt(p, true)}`;
   }
@@ -2704,12 +2788,37 @@ function gHero(st, now) {
   }
   const on = p.grid === 'on', nx = (D.schedule || {}).next || '';
   return `<div class="gk">Зараз</div><div><div class="gbig" id="gClk">${clock}</div>
-    <div class="gsub">${on ? 'Світло є' : 'Світла немає'}${nx ? ' · ' + esc(nx.replace(/^Наступне відключення/, 'відключення')) : ''}</div></div>${gBatt(p)}`;
+    <div class="gsub">${on ? 'Світло є' : 'Світла немає'}${chk() ? `<br><span class="chk">${esc(chkShort(chk()))}</span>` : nx ? ' · ' + esc(nx.replace(/^Наступне відключення/, 'відключення')) : ''}</div></div>${gBatt(p)}`;
+}
+// The bot's charging check (charge.charging_check, via smart): why the battery does not charge with the grid on.
+const CHK = { weak_grid: 'слабка мережа', over_limit: 'понад ліміт мережі', bms_limit: 'BMS обмежує заряд', relay: 'реле інвертора',
+  frequency: 'частота мережі', not_charging: 'не заряджається' };
+const chk = () => { const c = D && D.smart && D.smart.charging_check; return c && c.ok === false && D.power && D.power.grid === 'on' ? c : null; };
+const chkShort = c => 'Не заряджається · ' + (CHK[c.reason] || 'перевірте інвертор');
+const houseOff = () => { const h = D && D.smart && D.smart.house_off; return h && h.since && D.power && D.power.grid !== 'on' ? h : null; };
+// alerts.in.ua yellow level (only when the bot says so): a calm amber «Загроза», no sound
+const yellow = () => !!(D && D.air && !D.air.active && D.air.level === 'yellow');   // only when the bot says so
+const yText = () => { const a = D.air || {}, w = a.warn || {};
+  if (a.level === 'yellow' && (a.warn_text || w.place)) return 'Загроза · ' + String(a.warn_text || w.place).replace(/^Загроза\s*·?\s*/, '');
+  const t = String(a.threats || '').replace(/[\u{1F300}-\u{1FAFF}\u2600-\u27BF]\s*/gu, '').split(',')[0].trim();
+  return 'Загроза' + (t ? ' · ' + t : a.place ? ' · ' + a.place : ''); };
+function ySync() {   // on pages the top row carries the alert level: red (an alert here) or yellow (a threat); home has its own pill, night its own line
+  const y = yellow(), red = !!(D && D.air && D.air.active), b = $('yband'); document.body.classList.toggle('yellow', y);
+  if (!b) return;
+  const on = (y || red) && !!view && !doorShown;
+  b.classList.toggle('on', on); b.classList.toggle('red', red); document.body.classList.toggle('aband', on);
+  if (!on) return;
+  if (!red) { b.lastChild.textContent = yText(); return; }
+  // red: «Тривога · duration · threat», never cut: the full threat, else its short name, else no threat
+  const sp = b.lastChild, head = 'Тривога' + (alertSince ? ' · ' + dur(Date.now() / 1000 - alertSince) : ''), tl = (() => { try { return threatList(D.air)[0]; } catch (_) { return null; } })();
+  for (const t of [yText().replace(/^Загроза/, ''), tl && tl.t ? ' · ' + tl.t : '', '']) { sp.textContent = head + t; if (sp.scrollWidth <= sp.clientWidth + 1) break; }
 }
 function gCap(st) {
   const p = D.power || {};
   if (st === 'alert') return `${(D.air || {}).kind || 'Повітряна тривога'}${(D.air || {}).place ? ' · ' + D.air.place : ''}`;
   if (st === 'stale') return 'Немає свіжих даних · перевіряю зв’язок';
+  if (clearMsg && Date.now() < clearUntil) return clearMsg;
+  if (yellow()) return yText();   // the first minute after an alert: «Відбій · тривала …»
   const g = p.grid === 'on' ? 'Мережа є' : 'Світла немає · живлення від батареї';
   const bw = p.battery_w || 0;
   return `${g} · ${bw < -40 ? 'батарея заряджається' : `батарея ${Math.round(p.soc || 0)}%`}`;
@@ -2737,19 +2846,20 @@ function renderGlance(force) {
   const g = $('g'), now = Date.now() / 1000, st = gPick(now);
   if (st !== gState) { const t = TINT[st] || TINT.day, b = document.body.style; b.setProperty('--a1', t[0]); b.setProperty('--a2', t[1]); b.setProperty('--a3', t[2]);
     g.style.setProperty('--gglow', t[3]); g.style.setProperty('--gdot', t[4]); g.classList.add('enter'); setTimeout(() => g.classList.remove('enter'), 900); }
-  const rib = st === 'timer' || st === 'alert' ? '' : gRibbon(), hero = gHero(st, now), tiles = st === 'alert' || st === 'timer' && false ? '' : gTiles(st, now);
-  const sig = st + '|' + hero.replace(/<b class="gtl"[^>]*>[^<]*<\/b>|id="g(Clk|Air|Ch)">[^<]*/g, '') + '|' + tiles + '|' + rib.replace(/<b class="gtl"[^>]*>[^<]*<\/b>/g, '') + '|' + gTimers().map(t => t.id + t.state).join();
+  const rib = st === 'timer' ? '' : gRibbon()   /* in an alert too: the music stays in reach */, hero = gHero(st, now), tiles = st === 'alert' || st === 'timer' && false ? '' : gTiles(st, now);
+  const sig = st + (clearMsg && Date.now() < clearUntil ? '|clr' : '') + (yellow() ? '|y' + yText() : '') + '|' + hero.replace(/<b class="gtl"[^>]*>[^<]*<\/b>|id="g(Clk|Air|Ch)">[^<]*/g, '') + '|' + tiles + '|' + rib.replace(/<b class="gtl"[^>]*>[^<]*<\/b>/g, '') + '|' + gTimers().map(t => t.id + t.state).join();
   gState = st;
   if (sig !== gSig || force) {
     gSig = sig; g.dataset.s = st; g.classList.toggle('solo', st === 'alert'); g.classList.toggle('rib', !!rib);
     g.classList.toggle('ring', st === 'timer' && gTimers().some(t => t.state === 'ring'));
-    $('gCap').textContent = gCap(st); $('gHero').innerHTML = hero; $('gStack').innerHTML = tiles; gFit(); $('gRib').innerHTML = rib;
+    $('gCap').textContent = gCap(st); $('gCap').parentNode.classList.toggle('clr', !!clearMsg && Date.now() < clearUntil); $('gCap').parentNode.classList.toggle('yel', st !== 'alert' && yellow()); ySync(); $('gHero').innerHTML = hero; $('gStack').innerHTML = tiles; gFit(); $('gRib').innerHTML = rib;
     setTimeout(gFitCheck, 1500, sig);
     requestAnimationFrame(() => { const nw = document.querySelector('#gRib .now'), nm = nw && nw.querySelector('.nm'); if (!nm) return;   // the text steps down until it fits (never cut)
       const over = () => nm.scrollHeight > nw.clientHeight - 6; if (over()) { nw.classList.add('t1'); if (over()) nw.classList.add('t2'); } });
     const tq = gTimers().filter(t => t.state !== 'ring').sort((a, b) => tLeft(a) - tLeft(b))[0];
-    $('gDock').innerHTML = (!rib && tq ? `<div class="glass tmd" data-act="g-open" data-k="timers">${ico('timer', 22)}<span>${esc(tq.name)}</span><b class="gtl" data-id="${tq.id}">${tfmt(tLeft(tq))}</b></div>` : '') + DOCK.filter(([k]) => (k !== 'cams' || (D.cams || []).some(c => c.at)) && (k !== 'family' || famHas()) && (k !== 'church' || D.church))
-      .filter(([k]) => !(tq && !rib && k === 'timers')).map(([k, i, n]) => `<div class="glass" data-act="g-open" data-k="${k}">${ico(i, 26)}${n}</div>`).join('');
+    $('gDock').innerHTML = (!rib && tq ? `<div class="sbtn tmd" data-act="g-open" data-k="timers">${ico('timer', 22)}<span>${esc(tq.name)}</span><b class="gtl" data-id="${tq.id}">${tfmt(tLeft(tq))}</b></div>` : '') + DOCK.filter(([k]) => (k !== 'cams' || (D.cams || []).some(c => c.at)) && (k !== 'family' || famHas()) && (k !== 'church' || D.church))
+      .filter(([k]) => !(tq && !rib && k === 'timers')).map(([k, i, n]) => `<div class="sbtn" data-act="g-open" data-k="${k}">${ico(i, 22)}${n}</div>`).join('');
+    const nd = $('nDock'); if (nd) nd.innerHTML = sbtns();
   }
   gTick();
 }

@@ -160,6 +160,9 @@ class Music:
         self.devs: Dict[str, Any] = {}      # name -> Chromecast (speakers, groups and the Hub)
         self.members: Dict[str, List[str]] = {}
         self.found_at = 0.0
+        self.browser: Any = None   # the one pychromecast discovery browser (see discover)
+        self.mz: Dict[str, Any] = {}
+        self.mz_dev: Dict[str, Any] = {}
         self.playing: Dict[str, Any] = {}   # station, target, since, mode (group | fallback | cast)
         self.sleep_until = 0.0
         self.to_page: Optional[Any] = None    # set by the Supervisor: sends a message to our page on the Hub
@@ -406,7 +409,16 @@ class Music:
     def discover(self) -> None:
         import pychromecast
         from pychromecast.controllers.multizone import MultizoneController
-        casts, browser = pychromecast.get_chromecasts(timeout=10)
+        # ONE discovery browser for the life of hubcast. A new get_chromecasts() every 10 min started a new
+        # zeroconf instance each time and never stopped it: threads and sockets piled up until «Too many open
+        # files» (12-16). Later passes read the running browser's list; only new devices get a Chromecast object.
+        if self.browser is None:
+            casts, self.browser = pychromecast.get_chromecasts(timeout=10)
+        else:
+            casts = []
+            for ci in list(self.browser.devices.values()):
+                old = self.devs.get(ci.friendly_name)
+                casts.append(old if old is not None else pychromecast.get_chromecast_from_cast_info(ci, self.browser.zc))
         names = {str(c.cast_info.uuid): c.cast_info.friendly_name for c in casts}
         devs, members = {}, {}
         for c in casts:
@@ -424,8 +436,11 @@ class Music:
                     continue
             if ci.cast_type == "group":
                 try:
-                    mz = MultizoneController(ci.uuid)
-                    devs[ci.friendly_name].register_handler(mz)
+                    mz = self.mz.get(ci.friendly_name)
+                    if mz is None or devs[ci.friendly_name] is not self.mz_dev.get(ci.friendly_name):   # one handler per device, not one per pass
+                        mz = MultizoneController(ci.uuid)
+                        devs[ci.friendly_name].register_handler(mz)
+                        self.mz[ci.friendly_name], self.mz_dev[ci.friendly_name] = mz, devs[ci.friendly_name]
                     mz.update_members()
                     time.sleep(1.5)
                     members[ci.friendly_name] = [names.get(str(u), "?") for u in mz.members]
@@ -1153,8 +1168,12 @@ def time_left_view(db: Path, live: Dict[str, Any], now: float, empty_pct: float 
     v = {"hours": rounded, "raw_hours": round(raw, 2) if raw is not None else None,
          "avg_load_w": round(avg_w) if avg_w else None, "load_w": round(avg_w) if avg_w else None,
          "capacity_kwh": cap_kwh, "usable_kwh": round(usable, 2), "empty_pct": empty_pct, "soc": soc}
-    log.info("time left: soc=%s%% cap=%.1f kWh usable=%.2f kWh avg=%s W raw=%s h shown=%s h", soc, cap_kwh, usable,
-             v["avg_load_w"], v["raw_hours"], rounded)
+    # Logged when what a screen shows changes (charge, rounded hours), or every 30 min: was every minute (1.4k lines/day).
+    key = (soc, rounded)
+    if key != _TL.get("logged") or now - _TL.get("logged_at", 0) >= 1800:
+        _TL.update(logged=key, logged_at=now)
+        log.info("time left: soc=%s%% cap=%.1f kWh usable=%.2f kWh avg=%s W raw=%s h shown=%s h", soc, cap_kwh, usable,
+                 v["avg_load_w"], v["raw_hours"], rounded)
     _TL.update(at=now, value=v)
     return v
 
@@ -1305,7 +1324,13 @@ def air_view(live: Dict[str, Any]) -> Dict[str, Any]:
             # NEPTUN (neptun.in.ua) fills the reason when the official source has none; its credit must be shown.
             "threat_source": a.get("threat_source") or "", "threat_credit": a.get("threat_credit") or "",
             "threat_codes": [str(x) for x in (a.get("threats") or []) if isinstance(x, str)],
-            "nearby": [n for n in (a.get("nearby") or []) if isinstance(n, dict)][:3]}
+            "nearby": [n for n in (a.get("nearby") or []) if isinstance(n, dict)][:3],
+            # alerts.in.ua level, when the bot gives it: red | yellow (a threat, no alert here) | off
+            "level": a.get("level") if a.get("level") in ("red", "yellow", "off") else None,
+            # yellow details and the history, when the bot gives them (absent → the page behaves as before)
+            "warn": a.get("warn") if isinstance(a.get("warn"), dict) else None, "warn_text": a.get("warn_text") or "",
+            "threat_items": [t for t in (a.get("threat_items") or []) if isinstance(t, dict)][:8],
+            "last_end": ((a.get("history") or {}).get("last_end") if isinstance(a.get("history"), dict) else None)}
 
 
 # --------------------------------------------------------------- fetchers ----
@@ -2355,7 +2380,8 @@ class Hub:
             # The bot's smart extras, passed through as they are (each absent or null until the bot writes it).
             "smart": {k: live.get(k) for k in ("morning_brief", "readiness", "battery_health", "appliance_hint",
                                                 "schedule_accuracy", "status_text", "runtime_learned", "soc_forecast",
-                                                "outage_forecast", "runner")},
+                                                "outage_forecast", "runner", "house_off")}
+                     | {"charging_check": (live.get("charge") or {}).get("charging_check")},
             "charge_text": {k: (live.get("charge") or {}).get(k) for k in ("status_text", "reason_text")},
             # The page's own version: an open screen reloads itself when hub.html changes (new design in ~30 s).
             "page_v": int(hub_file().stat().st_mtime),
@@ -2368,6 +2394,10 @@ class Hub:
 
 # ------------------------------------------------------------------- http ----
 _SEEN: Dict[Tuple[str, str], float] = {}
+# The receiver page's heartbeat (/api/alive, once a minute): when it last came and what it said. Read by the Mac's
+# supervisor (Supervisor.alive_check) to tell a page that is really on screen and working from a stale Cast status.
+_ALIVE: Dict[str, Any] = {}
+_STARTED = time.time()
 
 
 def make_handler(hub: Hub, key: str):
@@ -2495,6 +2525,19 @@ def make_handler(hub: Hub, key: str):
                 return self._send(200, raw, "application/json; charset=utf-8", {"ETag": tag}, gz=gz)
             if u.path == "/status":
                 return self._send(200, status_page(hub, key), "text/html; charset=utf-8")
+            if u.path == "/api/alive":   # heartbeat in (from the page), or the last one out (?q=1, for the Mac)
+                if (q.get("q") or [""])[0] == "1":
+                    at = _ALIVE.get("at")
+                    raw = json.dumps({"age": round(time.time() - at) if at else None, "ok": _ALIVE.get("ok"),
+                                      "w": _ALIVE.get("w"), "up": round(time.time() - _STARTED)}).encode()
+                    return self._send(200, raw, "application/json", {"Cache-Control": "no-store"})
+                def _int(name: str) -> Optional[int]:
+                    try:
+                        return int((q.get(name) or [""])[0])
+                    except ValueError:
+                        return None
+                _ALIVE.update(at=time.time(), ok=_int("ok"), h=_int("h"), w=_int("w"))
+                return self._send(204, b"", "text/plain")
             if u.path == "/api/tap":  # touch probe: does a tap on the cast page reach it? (one line per 2 s at most)
                 if time.time() - _SEEN.get(("tap", ip), 0) > 2:
                     _SEEN[("tap", ip)] = time.time()
@@ -2738,6 +2781,52 @@ class Supervisor:
         log.info("%s", why)
         return True
 
+    ALIVE_STALE = 180      # no heartbeat from our page for 3 min while the Hub says it shows it: relaunch
+    ALIVE_EVERY = 60
+    ALIVE_GAP = 900        # at most one such relaunch per 15 min
+
+    def alive_age(self) -> Tuple[Optional[float], float]:
+        """(seconds since our page's last heartbeat or None, seconds the answering server has run) from where the
+        page lives: the server for the server page, this process for this Mac's page. (None, 0) when unknown."""
+        if getattr(self, "cast_to", None) == "server":
+            try:
+                p = urlparse(self.hub.cfg.cast_url)
+                k = (parse_qs(p.query).get("k") or [""])[0]
+                r = _client().get(f"{p.scheme}://{p.netloc}/api/alive", params={"q": "1", "k": k}, timeout=4)
+                if r.status_code != 200:
+                    return None, 0.0
+                j = r.json()
+                return (float(j["age"]) if j.get("age") is not None else None), float(j.get("up") or 0)
+            except Exception:
+                return None, 0.0
+        at = _ALIVE.get("at")
+        return (time.time() - at if at else None), time.time() - _STARTED
+
+    def alive_check(self, now: float, app: Any) -> bool:
+        """Our receiver on screen (per Cast status) for 5 min but its page sends no heartbeat: the page is dead
+        or not really showing (12-16: hours of a stale screen while the status said ours). Relaunch it, once per
+        15 min, never during our radio group session. An unknown answer (server down, page from before the
+        heartbeat) does nothing."""
+        if app != self.hub.cfg.cast_app or self.rx is None or self.ours_since is None:
+            return False
+        if now - self.ours_since < 300 or now - getattr(self, "_alive_at", 0) < self.ALIVE_EVERY:
+            return False
+        if self.music is not None and self.music.playing.get("mode") == "group":
+            return False
+        self._alive_at = now
+        age, up = self.alive_age()
+        stale = age > self.ALIVE_STALE if age is not None else (up > 900 and now - self.ours_since > 900)
+        if up <= 0 or not stale or now - getattr(self, "_alive_fix", 0) < self.ALIVE_GAP:
+            return False
+        self._alive_fix = now
+        log.warning("Our page sends no heartbeat (%s) although the Hub shows our app: relaunching it",
+                    f"last {age:.0f} s ago" if age is not None else f"none in {up / 60:.0f} min")
+        self.cast.quit_app()
+        self.ours_since = None
+        self.hold_until = now + 4
+        self.last_cast = 0.0   # our own reopen: not limited by the 2-minute rule
+        return True
+
     def _stop_browser(self) -> None:
         b, self.browser = self.browser, None
         if b is not None:
@@ -2858,6 +2947,8 @@ class Supervisor:
         if self.close_own_dmr(now, app):
             return
         if self.recheck_target(now, ours and app not in self.hub.cfg.cast_group_apps):
+            return
+        if self.alive_check(now, app):
             return
         want = self.hub.want_cast()
         self.hub.cast_state.update(app=app, app_name=disp, ours=ours, want=want, mode=self.hub.cfg.mode,
