@@ -1,7 +1,8 @@
 # Home services on the Orange Pi: Nest Hub caster + Luma TV agent
 
 Staged on 18 Dec 2026 by `orangepi/home/setup.sh --apply` (repeatable; dry run without `--apply`).
-Both units are installed on the Pi but **disabled and stopped**. The Mac still runs both.
+The hubcast and TV units are installed on the Pi but **disabled and stopped**; the Mac still runs both.
+The Hub data feed (`deye-home-mirror`) is enabled and running.
 **Never run two copies at once**: two casters fight over the Hub, and two TV agents double every toast.
 
 | Piece | On the Pi | Stays on the Mac because |
@@ -11,20 +12,36 @@ Both units are installed on the Pi but **disabled and stopped**. The Mac still r
 | `livelan.py` | — | it fronts go2rtc, which listens on the Mac's loopback only |
 | go2rtc ×3, Scrypted | — | H2+ has no H.264 encoder, 512 MB RAM |
 | `cloud/watchdog.py`, `cloud/nightly.py` | — | built on launchctl / the Mac's venv + git; systemd `Restart=always` covers the Pi |
-| `cloud/mirror.py` | — | needs the Oracle SSH key, and its failover runs the whole bot here |
+| `cloud/mirror.py` (full loop) | only `mirror.py stream` (data down) | the full loop pushes code, sends requests up and runs the standby bot |
 
 On the Pi: `/opt/deye-home` (owned by `oleksandr`), logs in `/opt/deye-home/logs/`.
 apt is forced to IPv4 (`/etc/apt/apt.conf.d/99force-ipv4`): the router answers DNS with IPv6
 addresses and the Pi has no IPv6 route, so apt failed with "getaddrinfo (16)".
 
-## What the Pi still needs before cutover (no secrets were copied while staging)
+## Hub data: the Pi pulls it from the server itself (running since 18 Dec 01:09)
 
-1. **hubcast's data.** hubcast draws the Hub from `live.json`, `schedule.json`, `peaks.json` and `history.db`,
-   which `cloud/mirror.py` streams from the server into the Mac's folder. On the Pi nothing feeds them yet.
-   Options (owner decides):
-   - **A. Pi mirror, data only**: run mirror's stream on the Pi with the Oracle key; needs a "no failover, no push"
-     switch in `mirror.py` (it has none today). The Pi is then independent of the Mac.
-   - **B. Interim**: copy those files from the Mac to the Pi every 30 s. Simple, but the Hub still needs the Mac.
+`deye-home-mirror.service` runs `cloud/mirror.py stream`: the same read-only down stream the Mac's mirror uses
+(live.json, schedule.json, cloud-health.json, history rows every 30 s) written into `/opt/deye-home`, where hubcast
+reads it. It sends nothing up, pushes no code, runs no standby bot, so it runs beside the Mac's mirror safely.
+Log: `/opt/deye-home/logs/mirror.log`; status: `/opt/deye-home/.cloud-mirror/status.json`.
+
+The Pi has **its own key** (`~/.ssh/deye_orangepi` on the Pi, comment `orangepi-home`), not a copy of the Mac's.
+On the server it is limited in `~ubuntu/.ssh/authorized_keys` to
+`restrict,command="/usr/bin/python3 /home/ubuntu/.ssh/deye-stream-gate.py deye-grid-bot"`.
+The gate (`stream-gate.py` here, copied to `~ubuntu/.ssh/deye-stream-gate.py`) allows only
+`snapshot.py --stream [--full | --since JSON]`; a shell, `--up`, scp and everything else is refused.
+The server's previous file is kept as `~/.ssh/authorized_keys.bak-20261218-orangepi`.
+
+**Revoke the Pi's server access**
+```bash
+ssh oleksandr@192.168.86.216 'sudo systemctl disable --now deye-home-mirror'
+# on the server (Mac's usual key):
+sed -i '/ orangepi-home$/d' ~/.ssh/authorized_keys && rm -f ~/.ssh/deye-stream-gate.py
+```
+
+## What the Pi still needs before hubcast cutover
+
+1. Hub data: done (above).
 2. **hubcast's settings**: the `HUB_*` / `CHURCH_*` / `STARLING_*` / `LIVELAN_*` lines of the Mac's `.env` (not the
    whole file), plus `hub_token.txt`, `livelan_token.txt`, `server_web_token.txt`, `cloud/web_host.txt`.
    Add `LIVELAN_LOCAL=http://<Mac LAN IP>:8792` so the Hub's live cameras still reach livelan on the Mac.
@@ -59,7 +76,7 @@ mv ~/Library/LaunchAgents.parked-20261218/com.luma-tv-agent.plist ~/Library/Laun
 launchctl bootstrap gui/$UID ~/Library/LaunchAgents/com.luma-tv-agent.plist
 ```
 
-## Cutover: Nest Hub caster (after the data feed above exists)
+## Cutover: Nest Hub caster
 
 ```bash
 PI=oleksandr@192.168.86.216
@@ -80,5 +97,5 @@ launchctl bootstrap gui/$UID ~/Library/LaunchAgents/com.deye-hubcast.plist
 
 ## Remove the staging entirely
 ```bash
-ssh oleksandr@192.168.86.216 'sudo systemctl disable --now deye-home-hubcast deye-home-tv; sudo rm -f /etc/systemd/system/deye-home-*.service; sudo rm -rf /etc/systemd/system/deye-home-tv.service.d; sudo systemctl daemon-reload; sudo rm -rf /opt/deye-home'
+ssh oleksandr@192.168.86.216 'sudo systemctl disable --now deye-home-hubcast deye-home-tv deye-home-mirror; sudo rm -f /etc/systemd/system/deye-home-*.service; sudo rm -rf /etc/systemd/system/deye-home-tv.service.d; sudo systemctl daemon-reload; sudo rm -rf /opt/deye-home'
 ```

@@ -3,6 +3,7 @@
 on the server (Google Cloud e2-micro now, Oracle later: any Ubuntu box reachable over SSH).
 
     python3 cloud/mirror.py              the loop (launchd com.deye-cloud-mirror runs it)
+    python3 cloud/mirror.py stream       data only: the down stream, nothing up (the Orange Pi)
     python3 cloud/mirror.py once         one pull, verbose
     python3 cloud/mirror.py push         send changed bot code to the server (compiled there first)
     python3 cloud/mirror.py push --direct --tests   first install: unpack straight into the bot folder
@@ -50,6 +51,8 @@ def conf() -> dict:
             if "=" in line and not line.startswith("#"):
                 k, v = line.split("=", 1)
                 c[k.strip()] = v.strip()
+    if os.getenv("DEYE_CLOUD_KEY"):          # the Orange Pi uses its own key (orangepi/home/)
+        c["KEY"] = os.environ["DEYE_CLOUD_KEY"]
     if os.getenv("DEYE_CLOUD_SSH"):          # tests: a command that stands in for ssh
         c["SSH"] = os.environ["DEYE_CLOUD_SSH"]
     return c
@@ -695,10 +698,36 @@ def loop() -> None:
         time.sleep(TICK)
 
 
+def stream_only() -> None:
+    """Data only (the Orange Pi, orangepi/home/): keeps the down stream running and does nothing else.
+    No standby bot, nothing sent up, no code push, no backups; safe to run beside the Mac's mirror."""
+    st, fails = Stream(), 0
+    log("mirror started (stream only)")
+    while True:
+        now = time.time()
+        if st.alive() and now - st.last_frame > STALL:
+            log("stream quiet for too long, reconnecting"); st.stop(); time.sleep(1)
+        if not st.alive():
+            if st.started:
+                fails += 1
+                if fails in (1, 5) or fails % 240 == 0:
+                    log(f"stream down ({fails}x){': ' + st.error if st.error else ''}")
+                write_status(error=st.error or "stream down", failed_at=now)
+            try:
+                st.start()
+            except Exception as e:
+                write_status(error=str(e)[:300], failed_at=now)
+        elif now - st.started > 60 and fails:
+            log(f"link back after {fails} tries"); fails = 0
+        time.sleep(TICK)
+
+
 def main(argv: list[str]) -> None:
     cmd = argv[0] if argv else "loop"
     if cmd == "loop":
         loop()
+    elif cmd == "stream":
+        stream_only()
     elif cmd == "once":
         print("pulled:", pull(with_db=True))
         write_status(ok=time.time(), last_full=time.time(), error=None)

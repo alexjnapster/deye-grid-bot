@@ -188,4 +188,5 @@ discussing — with go-ahead.
 Staged by `orangepi/home/setup.sh --apply` (repeatable). `deye-home-hubcast` and `deye-home-tv` are installed in
 `/opt/deye-home` but **disabled**, and the Mac still runs both. The Pi found the Nest Hub with `hubcast.py --list`
 (discovery only, nothing cast). Cutover, the data-feed decision for hubcast, and rollback are in
-[`home/README.md`](home/README.md). livelan, go2rtc, the watchdog, nightly and mirror stay on the Mac.
+[`home/README.md`](home/README.md). The Pi pulls the Hub's data from the server itself (`deye-home-mirror`, own key limited to the read-only
+stream). livelan, go2rtc, the watchdog, nightly and the full mirror stay on the Mac.

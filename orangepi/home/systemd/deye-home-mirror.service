@@ -1,0 +1,20 @@
+[Unit]
+Description=Hub data from the server (cloud/mirror.py stream: read-only down stream, nothing sent up)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=oleksandr
+WorkingDirectory=/opt/deye-home
+# Its own key, which the server lets run only the stream (orangepi/home/stream-gate.py).
+Environment=DEYE_CLOUD_KEY=/home/oleksandr/.ssh/deye_orangepi
+ExecStart=/usr/bin/python3 -I /opt/deye-home/cloud/mirror.py stream
+StandardOutput=append:/opt/deye-home/logs/mirror.log
+StandardError=append:/opt/deye-home/logs/mirror.log
+Restart=always
+RestartSec=20
+MemoryMax=80M
+
+[Install]
+WantedBy=multi-user.target
