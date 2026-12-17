@@ -1,0 +1,16 @@
+[Unit]
+Description=Nest Hub dashboard caster (hubcast.py) on the Orange Pi
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=oleksandr
+WorkingDirectory=/opt/deye-home
+ExecStart=/opt/deye-home/.venv/bin/python /opt/deye-home/hubcast.py --log-file /opt/deye-home/logs/hubcast.log
+Restart=always
+RestartSec=10
+MemoryMax=150M
+
+[Install]
+WantedBy=multi-user.target

@@ -17,12 +17,14 @@ import json, os, subprocess, time, urllib.request, datetime, logging, logging.ha
 from pathlib import Path
 
 HOME = os.path.expanduser("~")
-TOKEN = os.path.join(HOME, "Developer/deye-grid-bot/hub_token.txt")
-HUB = "http://127.0.0.1:8790/api/hub?k="
-ADB = "/opt/homebrew/bin/adb"
+# Defaults are the Mac's; the Orange Pi's systemd unit overrides them with TV_AGENT_* (orangepi/home/).
+TOKEN = os.getenv("TV_AGENT_TOKEN") or os.path.join(HOME, "Developer/deye-grid-bot/hub_token.txt")
+HUB = os.getenv("TV_AGENT_HUB") or "http://127.0.0.1:8790/api/hub?k="
+ADB = os.getenv("TV_AGENT_ADB") or "/opt/homebrew/bin/adb"
 SERIAL = "192.168.86.81:5555"
 PROJ = "192.168.86.218:5555"
-CONNECT = os.path.join(HOME, "Developer/luma-tv/tv-connect.sh")
+CONNECT = os.getenv("TV_AGENT_CONNECT") or os.path.join(HOME, "Developer/luma-tv/tv-connect.sh")
+LOGFILE = os.getenv("TV_AGENT_LOG") or os.path.join(HOME, "Library/Logs/luma-tv-agent.log")
 PKG = "dev.luma.tv.local"
 POLL = 15
 BRIDGE = "dev.luma.tv.local/dev.luma.tv.local.SafeHomeService"
@@ -32,7 +34,7 @@ MAX_AGE = 15            # seconds: an older toast is stale news, dropped instead
 
 
 def setup_log():
-    h = logging.handlers.RotatingFileHandler(os.path.join(HOME, "Library/Logs/luma-tv-agent.log"), maxBytes=512_000, backupCount=2)
+    h = logging.handlers.RotatingFileHandler(LOGFILE, maxBytes=512_000, backupCount=2)
     h.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
     log.addHandler(h); log.setLevel(logging.INFO)
 

@@ -183,3 +183,9 @@ Isolate, don't reflash blindly: try another known-good 5 V supply and cable; ano
 the trusted LAN; re-seat the card; confirm the card imaged (re-verify on the Mac); note the board
 revision. Only after media/power/link/revision are ruled out is a different image/firmware worth
 discussing — with go-ahead.
+
+## Home services lane: Nest Hub caster + TV agent (staged 18 Dec 2026)
+Staged by `orangepi/home/setup.sh --apply` (repeatable). `deye-home-hubcast` and `deye-home-tv` are installed in
+`/opt/deye-home` but **disabled**, and the Mac still runs both. The Pi found the Nest Hub with `hubcast.py --list`
+(discovery only, nothing cast). Cutover, the data-feed decision for hubcast, and rollback are in
+[`home/README.md`](home/README.md). livelan, go2rtc, the watchdog, nightly and mirror stay on the Mac.

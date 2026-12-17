@@ -1,0 +1,22 @@
+[Unit]
+Description=Luma TV agent (toasts + adb watchdog) on the Orange Pi
+After=network-online.target deye-home-hubcast.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=oleksandr
+WorkingDirectory=/opt/deye-home
+Environment=DEYE_BOT_DIR=/opt/deye-home
+Environment=TV_AGENT_TOKEN=/opt/deye-home/hub_token.txt
+Environment=TV_AGENT_HUB=http://127.0.0.1:8790/api/hub?k=
+Environment=TV_AGENT_ADB=/usr/bin/adb
+Environment=TV_AGENT_CONNECT=/opt/deye-home/luma-tv/tv-connect.sh
+Environment=TV_AGENT_LOG=/opt/deye-home/logs/tv-agent.log
+ExecStart=/usr/bin/python3 -I /opt/deye-home/luma-tv/tv-agent.py
+Restart=always
+RestartSec=15
+MemoryMax=60M
+
+[Install]
+WantedBy=multi-user.target
