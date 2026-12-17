@@ -10,6 +10,7 @@ import types
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "cloud"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import hubcast  # noqa: E402
 import watchdog  # noqa: E402
@@ -92,3 +93,64 @@ def test_hub_poll_marks_stations_wanted_only_when_shown(tmp_path):
     assert not hubcast.Hub.mark_stations(h, now=1005.0)       # within 10 s: not rewritten
     assert hubcast.Hub.mark_stations(h, now=1011.0)
     assert W.plan(tmp_path, 1050.0, 0, False)[2]              # the reader goes fast
+
+
+def _local_doc(at, amps, volts=200.0, verified=True, amps_ok=True, ok=True):
+    return {"at": at, "ok": ok, "verified": verified, "check": {"amps_verified": amps_ok},
+            "values": {"GridCurrentL1L2": amps, "GridVoltageL1L2": volts}}
+
+
+def test_peaks_per_minute_from_verified_fresh_reads_only(tmp_path):
+    """Per-minute peak grid load (cloud/peaks.py): peak, its second, kVA and average per minute; only fresh,
+    verified reads; a minute without reads has no row; 24 h kept; a restart inside a minute keeps its peak."""
+    import peaks as P
+    t0 = 1_800_000_000.0 - (1_800_000_000 % 60)            # a minute boundary
+    # what counts as a reading
+    assert P.usable(_local_doc(t0, 16.2), t0 + 2) == (t0, 16.2, 200.0)
+    assert P.usable(_local_doc(t0, -3.0), t0) == (t0, 3.0, 200.0)                # export counts by size
+    assert P.usable(_local_doc(t0, 16.2, verified=False), t0) is None
+    assert P.usable(_local_doc(t0, 16.2, amps_ok=False), t0) is None             # grid current not checked yet
+    assert P.usable(_local_doc(t0, 16.2, ok=False), t0) is None
+    assert P.usable(_local_doc(t0, 16.2), t0 + 60) is None                       # stale
+    assert P.usable(_local_doc(t0, 999), t0) is None                             # garbled
+    assert P.usable({"ok": True}, t0) is None
+    pk = P.Peaks(tmp_path / "peaks.json")
+    for s, a in ((0, 5.0), (5, 16.0), (10, 9.0), (55, 7.0)):
+        assert pk.add(t0 + s, a, 200.0)
+    assert not pk.add(t0 + 55, 30.0, 200.0)                                     # the same read twice
+    assert pk.rows == [[t0, 16.0, 5, 3.2, 9.25]]
+    pk.add(t0 + 65, 4.0, 190.0)
+    pk.add(t0 + 185, 6.0, 190.0)                                                 # minutes 2 and 3 were a gap
+    assert [r[0] for r in pk.rows] == [t0, t0 + 60, t0 + 180]
+    assert pk.now == {"amps": 6.0, "kva": 1.14, "volts": 190.0, "at": t0 + 185}
+    pk.save(t0 + 186)
+    d = json.loads((tmp_path / "peaks.json").read_text())
+    assert d["v"] == 1 and len(d["rows"]) == 3 and d["now"]["amps"] == 6.0
+    assert not list(tmp_path.glob(".*.tmp"))
+    # restart inside the minute in progress: its peak stays unless beaten
+    pk2 = P.Peaks(tmp_path / "peaks.json")
+    pk2.add(t0 + 190, 5.0, 190.0)
+    assert pk2.rows[-1][:3] == [t0 + 180, 6.0, 5]
+    pk2.add(t0 + 195, 8.0, 190.0)
+    assert pk2.rows[-1][:3] == [t0 + 180, 8.0, 15]
+    # older than 24 h falls off
+    pk2.add(t0 + 86400 + 61, 1.0, 190.0)
+    assert [r[0] for r in pk2.rows] == [t0 + 180, t0 + 86400 + 60]   # minutes 0 and 1 are over 24 h old
+
+
+def test_verifier_checks_grid_current_apart(monkeypatch):
+    """The cloud's grid current runs minutes late: it must fall inside the recent local range. A miss resets
+    only amps_verified, never the main verified flag."""
+    import deye_local
+    now = 1_800_000_000.0
+    v = deye_local.Verifier()
+    base = {"SOC": 50, "GridVoltageL1L2": 195, "BatteryPower": -2000}
+    for i in range(5):
+        v.check(dict(base, GridCurrentL1L2=16.0 if i < 3 else 5.5), {}, now=now + i * 5)   # local reads, no cloud yet
+    cloud = lambda at, amps: {"collected_at": at, "soc": 50, "voltages": {"a": 195}, "battery_power": -2000,
+                              "values": {"GridCurrentL1L2": [str(amps), "A"]}}
+    for k in range(3):                                                                    # late cloud: still 16 A
+        assert v.check(dict(base, GridCurrentL1L2=5.5), cloud(now + 30 + k, 16.2), now=now + 30 + k) is True
+    assert v.state["verified"] and v.state["amps_verified"]
+    v.check(dict(base, GridCurrentL1L2=5.5), cloud(now + 40, 40.0), now=now + 40)       # nowhere near
+    assert v.state["verified"] and not v.state["amps_verified"]

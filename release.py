@@ -35,7 +35,7 @@ REL_DIR = BOT / ".release"            # what the Mac's Hub page server reads (hu
 BACKUPS = BOT / "releases"            # Mac-side copies of the installed widget and Hub page, last 8
 APP = Path.home() / "Applications/Deye Energy.app"
 UID = os.getuid()
-TESTS_FAST = ["test_bot.py", "test_features.py", "test_stations.py", "test_charge_now.py", "test_livelan.py", "test_tv_agent.py"]   # each run only if it exists
+TESTS_FAST = ["test_bot.py", "test_features.py", "test_stations.py", "test_charge_now.py", "test_safeguards.py", "test_livelan.py", "test_tv_agent.py"]   # each run only if it exists
 TV_PKGS = {"com.deye.tvdash": "tvapp/dom-energia.apk",
            "dev.luma.tv.local": "screens/luma-tv/luma-tv-local/dist/luma-tv.apk",
            "dev.luma.proj": "screens/luma-tv/projector-app/dist/luma-proj.apk"}

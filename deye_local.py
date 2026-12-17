@@ -16,13 +16,14 @@ import sys
 import time
 
 PORT = 502
-BLOCKS = ((79, 1), (108, 1), (150, 1), (167, 28))   # 167..194
+BLOCKS = ((79, 1), (108, 1), (150, 11), (167, 28))   # 150..160 (grid V .. grid current), 167..194
 
 # cloud key -> (register, scale, signed, offset)
 MAP = {
     "GridFrequency": (79, 0.01, False, 0),
     "BatteryMaxChargeA": (108, 1, False, 0),
     "GridVoltageL1L2": (150, 0.1, False, 0),
+    "GridCurrentL1L2": (160, 0.01, True, 0),      # grid current at the meter side (scan 2026-12-17: ±2 % of the cloud)
     "TotalGridPower": (169, 1, True, 0),
     "InverterOutputPowerL1L2": (175, 1, True, 0),
     "UPSLoadPower": (178, 1, False, 0),
@@ -99,19 +100,56 @@ def read_all(host: str, unit: int = 1, timeout: float = 4.0) -> tuple[dict[str, 
 class Verifier:
     """Local values are trusted only after they agree with Deye Cloud several times in a row:
     SOC within 3 %, grid voltage within 8 V (when the grid is on), battery power sign the same
-    when it is clearly charging or discharging. One disagreement resets the count."""
+    when it is clearly charging or discharging. One disagreement resets the count.
+
+    Grid current (GridCurrentL1L2) is checked on its own ("amps_*" keys), because it changes fast and the cloud
+    copy runs 2-4 min late: the cloud value must lie within the range of local readings of the last AMPS_WINDOW s
+    (±15 % + 0.5 A). A miss there resets only "amps_verified", never the main "verified" the bot relies on."""
     NEED = 3
+    AMPS_WINDOW = 360
 
     def __init__(self, state: dict | None = None):
         self.state = state or {"ok": 0, "bad": 0, "verified": False, "last_cloud": None}
+        self.state.setdefault("amps_ok", 0)
+        self.state.setdefault("amps_bad", 0)
+        self.state.setdefault("amps_verified", False)
+        self._amps: list[tuple[float, float]] = []      # (time, local amps) of recent reads, in memory only
 
-    def check(self, local: dict, cloud: dict) -> bool | None:
+    @staticmethod
+    def cloud_amps(cloud: dict) -> float | None:
+        try:
+            v = ((cloud.get("values") or {}).get("GridCurrentL1L2") or [None])[0]
+            return abs(float(v)) if v is not None else None
+        except (TypeError, ValueError, AttributeError):
+            return None
+
+    def check_amps(self, cloud_amps: float | None, now: float) -> bool | None:
+        win = [a for t, a in self._amps if now - t <= self.AMPS_WINDOW]
+        if cloud_amps is None or len(win) < 3:
+            return None
+        ok = min(win) * 0.85 - 0.5 <= cloud_amps <= max(win) * 1.15 + 0.5
+        if ok:
+            self.state["amps_ok"] += 1
+            if self.state["amps_ok"] >= self.NEED:
+                self.state["amps_verified"] = True
+        else:
+            self.state["amps_ok"] = 0
+            self.state["amps_bad"] += 1
+            self.state["amps_verified"] = False
+        return ok
+
+    def check(self, local: dict, cloud: dict, now: float | None = None) -> bool | None:
+        now = time.time() if now is None else now
+        if local.get("GridCurrentL1L2") is not None:
+            self._amps.append((now, abs(float(local["GridCurrentL1L2"]))))
+            self._amps = [x for x in self._amps if now - x[0] <= self.AMPS_WINDOW]
         at = cloud.get("collected_at")
         if not at or at == self.state.get("last_cloud"):
             return None                       # nothing new from the cloud to compare with
         self.state["last_cloud"] = at
-        if abs(time.time() - at) > 300:
+        if abs(now - at) > 300:
             return None
+        self.check_amps(self.cloud_amps(cloud), now)
         ok = True
         if cloud.get("soc") is not None and local.get("SOC") is not None:
             ok &= abs(cloud["soc"] - local["SOC"]) <= 3

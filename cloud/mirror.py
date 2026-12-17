@@ -475,11 +475,42 @@ class LocalReader:
         self.at = 0.0
         self.fails = 0
         self.ver = None
+        self.peaks = None
+        self.peaks_sent = 0          # minute of the last peaks.json sent up
 
     def tick(self, now: float) -> bytes | None:
         if not self.host or now - self.at < self.EVERY:
             return None
         self.at = now
+        data = self._tick(now)
+        if data:
+            self.feed_peaks(data, now)
+        return data
+
+    def feed_peaks(self, data: bytes, now: float) -> None:
+        """Per-minute peak grid load (cloud/peaks.py) from this local.json; only fresh, verified reads count."""
+        try:
+            from peaks import Peaks, usable
+            if self.peaks is None:
+                self.peaks = Peaks(BOT / "peaks.json")
+            r = usable(json.loads(data), now)
+            if r and self.peaks.add(*r):
+                self.peaks.save(now)
+        except Exception as e:
+            log("peaks:", e)
+
+    def peaks_up(self, now: float) -> bytes | None:
+        """peaks.json for the server, once a minute (when a new minute has started)."""
+        m = int(now // 60) * 60
+        if self.peaks is None or not self.peaks.rows or m == self.peaks_sent:
+            return None
+        self.peaks_sent = m
+        try:
+            return (BOT / "peaks.json").read_bytes()
+        except OSError:
+            return None
+
+    def _tick(self, now: float) -> bytes | None:
         # livelan.py (Live on home Wi-Fi) reads every second while someone watches and writes local.json itself:
         # then this is not read again (one reader for the Link2 logger); its file goes up as it is.
         try:
@@ -623,7 +654,11 @@ def loop() -> None:
         try:
             data = lr.tick(now)
             if data and online:
-                send_up({"local.json": data})
+                up = {"local.json": data}
+                p = lr.peaks_up(now)
+                if p:
+                    up["peaks.json"] = p          # per-minute peak load, for the server page / Hub later
+                send_up(up)
         except Exception as e:
             log("local:", e)
         # 2b. camera frames for the server page: their own thread (cam_loop), only while a screen is looking at it

@@ -414,7 +414,7 @@ struct MainPage: View {
             Group {
                 switch tab {
                 case .chart: ChartCard()
-                case .stats: StatsCard()
+                case .stats: VStack(spacing: Space.m) { StatsCard(); PeakLoadCard() }
                 case .charge: ChargeCard()
                 }
             }
