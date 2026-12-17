@@ -717,7 +717,8 @@ body.lite #vin.fresh * { animation: none !important; }
 .vdays div.today { background: rgba(255,255,255,.11) !important; box-shadow: inset 0 0 0 1px rgba(255,255,255,.14); }
 .vdays .wi * { animation: none !important; } .vdays div { flex: 1; padding: 10px 14px; border-radius: 16px; background: rgba(255,255,255,.06); font-size: 18px; color: var(--ink2); font-weight: 600; }
 .vdays div b { color: var(--ink); font-size: 22px; display: block; }
-.vpw svg { width: 100%; height: 300px; overflow: visible; } .vpw svg.sh { height: 214px; }
+.vpw > svg { width: 100%; height: 300px; overflow: visible; } .vpw > svg.sh { height: 214px; }
+.vctl svg { flex: none; width: 22px; height: 22px; overflow: visible; }   /* icons in the charge row: never the chart's size */
 /* «Зарядити зараз», the grid cap and the live numbers: one row between the chart and the figures */
 .vctl { display: flex; gap: 12px; margin-top: 12px; height: 62px; align-items: stretch; }
 .vctl > div { border-radius: 20px; background: linear-gradient(160deg, rgba(255,255,255,.08), rgba(255,255,255,.035)); box-shadow: inset 0 0 0 1px rgba(255,255,255,.08);
@@ -747,7 +748,7 @@ body.lite #vin.fresh * { animation: none !important; }
 .vpw .row div b { display: block; margin-top: 4px; font-size: 28px; letter-spacing: -.02em; text-transform: none; color: var(--ink); font-weight: 760; font-variant-numeric: tabular-nums; }
 .vpw .row div:first-child b { color: #7ef0b5; }
 #vin.fresh .vpw .row > div { animation: rise .55s var(--spring) both; } #vin.fresh .vpw .row > div:nth-child(2) { animation-delay: .05s; } #vin.fresh .vpw .row > div:nth-child(3) { animation-delay: .1s; } #vin.fresh .vpw .row > div:nth-child(4) { animation-delay: .15s; }
-#vin.fresh .vpw svg { animation: fadeIn .7s var(--ease) both; } @keyframes fadeIn { from { opacity: 0; } }
+#vin.fresh .vpw > svg { animation: fadeIn .7s var(--ease) both; } @keyframes fadeIn { from { opacity: 0; } }
 .spans { display: none; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
 .sc.roomy .spans { display: flex; }
 .spans span { font-size: 15px; font-weight: 650; padding: 6px 12px; border-radius: 14px; background: rgba(255,255,255,.05); color: var(--ink); font-variant-numeric: tabular-nums; }
@@ -1599,7 +1600,7 @@ function renderBand() {
     const h = D.smart.appliance_hint;
     const html = `<div class="siren"><svg viewBox="0 0 24 24"><path d="M13.5 2.5 5 13.5h6l-1.5 8 8.5-11h-6z" fill="#d8ffe9"/></svg></div>
       <div class="ttl"><b>Гарний час для потужних приладів</b><span>${esc(h.text || 'мережа стабільна · батарея повна')}</span></div>
-      <div class="chips gochips"><span class="tchip">пральна</span><span class="tchip">бойлер</span><span class="tchip">духовка</span></div>`;
+      <div class="chips gochips"><span class="tchip">пральна</span><span class="tchip">праска</span><span class="tchip">чайник</span></div>`;
     if (el.innerHTML !== html) el.innerHTML = html;
     return;
   }
@@ -2825,7 +2826,7 @@ function gTiles(st, now) {
   const nx = txt('next').replace(/^Наступне відключення\s*/, '') || '—';
   if (st === 'outage') {
     out.push(tile('Дім споживає', 'bolt', kw(p.load_w), D.smart && D.smart.appliance_hint && D.smart.appliance_hint.kind !== 'go' ? D.smart.appliance_hint.text : 'вимикайте зайве — додасть часу', 'power'));
-    out.push(tile('Не вмикайте', 'boltoff', 'Бойлер, пральку', 'поки світла немає', 'power'));
+    out.push(tile('Не вмикайте', 'boltoff', 'Пральку, праску', 'поки світла немає', 'power'));
   } else out.push(tile('Наступне відключення', 'boltoff', nx.replace(/^о\s*/, ''), (D.schedule && D.schedule.queue ? `черга ${D.schedule.queue}` : '') || txt('offToday'), 'power'));
   if (w.temp != null) { const d0 = (w.days || [])[0] || {}; out.push(tile('Погода', 'cloud', `${gdeg(w.temp, true)} · ${txt('nowx').replace(/відчувається.*$/, '').replace(/-?\d+°$/, '').trim() || 'зараз'}`, d0.min != null ? `вночі ${gdeg(d0.min)}, вдень ${gdeg(d0.max)}` : `відчувається ${Math.round(w.feels)}°`, 'weather')); }
   try { const e = chItems(now)[0]; if (e && st !== 'church') out.push(tile('Церква', 'church', shortWhen(e.start), e.title, 'church')); } catch (e) {}
@@ -2916,7 +2917,7 @@ function cnHtml() {
   else if (fresh && cnSent.ok === false) st = `<div class="cns blk"><i></i><span>Не надіслано: ${esc(cnSent.error || 'помилка')}</span></div><div class="cnx" data-act="cn-ask">Ще раз</div>`;
   else if (fresh && cnSent.op === 'start') st = `<div class="cns"><i></i><span>${cnSent.ok ? 'Запит у бота, чекаю відповіді…' : 'Надсилаю…'}</span></div>`;
   else if (c && ['blocked', 'unknown'].includes(c.status)) st = `<div class="cns ${c.status === 'blocked' ? 'blk' : 'unk'}" title="${esc(c.text || '')}"><i></i><span>${esc(cnShort(c))}</span></div><div class="cnx" data-act="cn-ask">Ще раз</div>`;
-  else if (holdNow()) st = `<div class="cns blk" title="${esc(holdNow().text || '')}"><i></i><span>⏸ Утримую команди зарядки: ${esc(holdNow().label || '')}</span></div><div class="cnx" data-act="cn-ask">Все одно</div>`;
+  else if (holdNow()) st = `<div class="cns blk" title="${esc(holdNow().text || '')}"><i></i><span>⏸ Утримую · ${esc(holdNow().label || '')} (захист)</span></div><div class="cnx" data-act="cn-ask">Все одно</div>`;
   else st = `<div class="cnb" data-act="cn-ask">${ico('bolt', 22)}Зарядити зараз</div>`;
   const gp = D.grid_preset, cap = gp && (gp.effective_kw || gp.value || gp.limit_kw);
   const live = LIVE && t - liveAt < 4000 && LIVE.source === 'local', p = D.power || {};

@@ -1931,10 +1931,10 @@ class GridBot:
             else:
                 bad = "weak_grid"
                 why = (f"мережа слабка ({v:.0f} В) і не тягне будинок: батарея розряджається ({bp:.0f} Вт). "
-                       "Вимкніть потужні прилади (бойлер, обігрівач, духовку, пральну машину), "
+                       "Вимкніть потужні прилади (чайник, праску, пральну машину), "
                        "тоді інвертор зможе заряджати" if uk else
                        f"the grid is weak ({v:.0f} V) and can't carry the house: the battery is draining ({bp:.0f} W). "
-                       "Switch big appliances off (boiler, heater, oven, washer) so the inverter can charge")
+                       "Switch big appliances off (kettle, iron, washing machine) so the inverter can charge")
         else:
             why = ("інвертор бере мережу, але батарею не заряджає: перевірте режим/TOU на інверторі" if uk else
                    "the inverter is on the grid but not charging: check its mode/TOU")
@@ -5373,14 +5373,12 @@ class GridBot:
         await update.effective_message.reply_html(self.evening_text(), reply_markup=self.keyboard(update.effective_chat.id))
 
     # «Режим економії»: advice only, nothing on the inverter changes
-    ECO_TIPS_UK = ("бойлер і обігрівачі (1–2 кВт кожен) вимкнути першими",
-                   "чайник, мікрохвильовку, праску вмикати по одному й коротко",
-                   "пральку, посудомийку, духовку відкласти до світла",
+    ECO_TIPS_UK = ("чайник і праска беруть ~2 кВт: вмикати по одному й коротко",
+                   "пральну машину відкласти до світла",
                    "холодильник лишити: він бере мало й нечасто",
                    "роутер, телефони, лампи: майже не впливають")
-    ECO_TIPS_EN = ("switch off the boiler and heaters first (1-2 kW each)",
-                   "kettle, microwave, iron: one at a time and briefly",
-                   "washer, dishwasher, oven: wait for the grid",
+    ECO_TIPS_EN = ("kettle and iron take ~2 kW: one at a time and briefly",
+                   "washing machine: wait for the grid",
                    "keep the fridge on: it uses little",
                    "router, phones, lamps: barely matter")
 
@@ -5629,7 +5627,7 @@ class GridBot:
 
     # ---- appliance hints ----------------------------------------------------------------
     def appliance_hint(self, r) -> dict | None:
-        """'go': strong grid, full battery, no outage soon: a good time for the boiler or washer.
+        """'go': strong grid, full battery, no outage soon: a good time for the washing machine or the iron.
         'wait': an outage is near, the grid is weak, or the house runs on battery."""
         if not r:
             return None
@@ -5644,20 +5642,20 @@ class GridBot:
         weak_v = self.cfg.low_voltage_alert or 165
         if self.state.grid == "off":
             return {"kind": "wait", "reason": "battery",
-                    "text": "Працюємо від батареї: бойлер і пральку краще відкласти" if uk
-                    else "Running on battery: better hold off the boiler and washer"}
+                    "text": "Працюємо від батареї: пральку і праску краще відкласти" if uk
+                    else "Running on battery: better hold off the washing machine and the iron"}
         if soon:
             return {"kind": "wait", "reason": "outage", "at": out[0],
-                    "text": (f"Відключення о {self.clock(out[0])}: бойлер і пральку краще відкласти" if uk
-                             else f"Outage at {self.clock(out[0])}: better hold off the boiler and washer")}
+                    "text": (f"Відключення о {self.clock(out[0])}: пральку і праску краще відкласти" if uk
+                             else f"Outage at {self.clock(out[0])}: better hold off the washing machine and the iron")}
         if v is not None and v < weak_v:
             return {"kind": "wait", "reason": "weak",
-                    "text": (f"Мережа слабка ({v:.0f} В): бойлер і пральку краще відкласти" if uk
-                             else f"Weak grid ({v:.0f} V): better hold off the boiler and washer")}
+                    "text": (f"Мережа слабка ({v:.0f} В): пральку і праску краще відкласти" if uk
+                             else f"Weak grid ({v:.0f} V): better hold off the washing machine and the iron")}
         if v is not None and v >= strong_v and (b.soc or 0) >= 95:
             return {"kind": "go", "reason": "strong",
-                    "text": (f"Зараз добре вмикати бойлер чи пральку: мережа {v:.0f} В, батарея {b.soc:.0f}%" if uk
-                             else f"Good time for the boiler or washer: grid {v:.0f} V, battery {b.soc:.0f}%")}
+                    "text": (f"Зараз добре вмикати пральку чи праску: мережа {v:.0f} В, батарея {b.soc:.0f}%" if uk
+                             else f"Good time for the washing machine or the iron: grid {v:.0f} V, battery {b.soc:.0f}%")}
         return {"kind": "neutral", "reason": None, "text": None}
 
     async def check_appliance_hint(self, context, r) -> None:
