@@ -2135,3 +2135,94 @@ def test_air_yellow_in_widget_and_status():
     live["air_alert"] = {"active": True, "level": "red", "since": now, "threats": []}
     s = widget.summary(live, None, now)
     assert s["alert"]["text"].startswith("🚨 Тривога") and "🟡" not in s["headline"]
+
+
+# ---- 3-day review fixes (owner chose "Build both", 2026-12-17) ----------------------------------------
+def test_weak_grid_and_over_limit_are_explained(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path)
+        b.quiet_now = lambda: False
+        b.cfg.grid_limit_kw = 6.3
+        ctx = Ctx()
+        now = time.time()
+        b.state.grid, b.state.since = "on", now - 60
+        r = _reading(186, soc=60, batt=740, load=1600)           # grid "on", battery feeds the house
+        r.values["TotalGridPower"] = ("650", "W")
+        assert b.charging_status(r, 186, now)["reason"] == "weak_grid"
+        await b.check_charging(ctx, r, 186, now)
+        assert ctx.bot.sent == []                                 # waits CHARGE_CHECK_MINUTES first
+        await b.check_charging(ctx, r, 186, now + 9 * 60)
+        await b.check_charging(ctx, r, 186, now + 10 * 60)        # once per grid-on period
+        warn = [t for c, t in ctx.bot.sent if c == 1]
+        assert len(warn) == 1 and "мережа слабка (186 В)" in warn[0] and "Вимкніть потужні прилади" in warn[0]
+        assert {c for c, _ in ctx.bot.sent} == {1}                # owners only
+        await b.check_charging(ctx, _reading(200, soc=61, batt=-1200), 200, now + 11 * 60)
+        assert "✅ Батарея заряджається" in ctx.bot.sent[-1][1]
+        r2 = _reading(228, soc=60, batt=900, load=7000)
+        r2.values["TotalGridPower"] = ("6200", "W")
+        st = b.charging_status(r2, 228, now)
+        assert st["reason"] == "over_limit" and "6.3 кВт" in st["text"]
+        # a small discharge (inverter noise) is not "weak grid"
+        assert b.charging_status(_reading(210, soc=60, batt=60), 210, now)["reason"] == "not_charging"
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_house_switched_off_changes_the_runtime_not_the_inverter(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path)
+        b.state.grid = "off"
+        now = time.time()
+        r = _reading(3.3, soc=23, batt=75, load=0)
+        r.values["LoadVoltageL1L2"] = ("229.2", "V")
+        assert b.house_off(r, now) is None                        # needs 5 minutes
+        ho = b.house_off(r, now + 6 * 60)
+        assert ho and ho["idle_w"] == 75 and "Будинок вимкнено" in ho["text"]
+        # small test battery (5.2 kWh) at 75 W: ~9 h instead of ~1 h at the house load
+        assert ho["seconds"] > 8 * 3600
+        b._house_off_at = now - 600                               # as if it started 10 min ago
+        assert b.learned_runtime(r) == ho["seconds"] or abs(b.learned_runtime(r) - ho["seconds"]) < 5
+        rd = b.readiness(r)
+        assert rd["basis"] == "house_off" and rd["house_off"] and rd["text"].startswith("Будинок вимкнено")
+        assert rd["hours"] > 8
+        # the house back on: normal estimate again
+        r_on = _reading(3.3, soc=23, batt=900, load=850)
+        r_on.values["LoadVoltageL1L2"] = ("229.2", "V")
+        assert b.house_off(r_on) is None and b.readiness(r_on)["basis"] != "house_off"
+        # no inverter output (really dark) is not "switched off"
+        r_dark = _reading(3.3, soc=10, batt=0, load=0)
+        b.house_off(r_dark, now)
+        assert b.house_off(r_dark, now + 600) is None
+        # grid on: never
+        b.state.grid = "on"
+        assert b.house_off(r, now + 900) is None
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_load_profile_ignores_switched_off_house(tmp_path):
+    from zoneinfo import ZoneInfo
+    h = History(tmp_path / "h.db")
+    tz = ZoneInfo("Europe/Kyiv")
+    now = time.time()
+    for i in range(400):
+        ts = now - i * 300
+        h.db.execute("insert into samples(ts, voltage, soc, load, battery, grid, gridw, amps) values (?,?,?,?,?,?,?,?)",
+                     (ts, 0, 50, 0.0 if i % 2 else 800.0, 75, "off", 0, 5))
+    h.db.commit()
+    p = smart.LoadProfile(h.db, tz, now=now)
+    assert p.off_mean and abs(p.off_mean - 800) < 1           # the 0 W samples don't pull it down
+
+
+def test_charging_check_cleared_when_grid_not_on(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path)
+        b.state.grid = "on"
+        b._charging = {"reason": "weak_grid", "text": "x", "at": time.time()}
+        b._cache = (time.time(), _reading(186, soc=60, batt=740))
+        assert b.live_dict()["charge"].get("charging_check", {}).get("reason") == "weak_grid"
+        b.state.grid = "off"
+        b._cache = (time.time(), _reading(0, soc=60, batt=740))
+        assert b.live_dict()["charge"].get("charging_check") is None and b._charging is None
+        await b.deye.close()
+    asyncio.run(go())

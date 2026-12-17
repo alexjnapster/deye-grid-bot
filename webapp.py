@@ -48,6 +48,78 @@ def check_init_data(init_data: str, bot_token: str, max_age: int = 86400) -> dic
         return None
 
 
+# ---- Live on home Wi-Fi (livelan.py on the Mac) ---------------------------------------------------------------
+# The Mini App is https; the Mac's live service is plain http on the home LAN, so the page cannot fetch it (mixed
+# content; browsers also upgrade or block mixed images, so an image probe is unreliable). Instead: this server says
+# whether the viewer is probably at home (same public IP as the Mac's mirror link, cloud/snapshot.py --up writes
+# home_ip.json), and hands out a short-lived signed link that the app opens in the phone's browser
+# (Telegram.WebApp.openLink), where a top-level http page on the LAN is allowed. The home check is only a hint
+# for the UI: access itself needs the ticket, and livelan.py answers only LAN clients.
+LIVELAN_TTL = 600
+
+
+def live_ticket(secret: str, uid: int, ttl: int = LIVELAN_TTL, now: float | None = None) -> str:
+    """Same format as livelan.mint (test_livelan.py checks both agree)."""
+    import base64
+    import secrets as _s
+    b64 = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=").decode()  # noqa: E731
+    p = {"u": int(uid), "exp": int((now or time.time()) + ttl), "n": _s.token_hex(4), "s": "live"}
+    body = b64(json.dumps(p, separators=(",", ":")).encode())
+    sig = b64(hmac.new(secret.encode(), b"livelan.v1." + body.encode(), hashlib.sha256).digest())
+    return "v1." + body + "." + sig
+
+
+def client_ip(request) -> str:
+    """The viewer's address: Caddy (X-Forwarded-For) or the quick tunnel (CF-Connecting-IP) in front of us."""
+    remote = request.remote or ""
+    if remote in ("127.0.0.1", "::1"):
+        fwd = request.headers.get("CF-Connecting-IP") or (request.headers.get("X-Forwarded-For") or "").split(",")[0]
+        return fwd.strip() or remote
+    return remote
+
+
+def home_ip(max_age: float = 900) -> str | None:
+    try:
+        d = json.loads((HERE / "home_ip.json").read_text())
+        if time.time() - float(d.get("at", 0)) < max_age:
+            return str(d.get("ip") or "") or None
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return None
+
+
+LAN_URL_RE = re.compile(r"^http://([A-Za-z0-9-]{1,63}\.local|(?:10|192\.168|172\.(?:1[6-9]|2\d|3[01]))(?:\.\d{1,3}){2,3})"
+                        r":\d{2,5}$")
+
+
+def lan_urls(max_age: float = 1800) -> list:
+    """Where phones on the home network reach livelan: livelan_status.json (written by livelan.py on the Mac, sent up
+    by the mirror): the Mac's .local name first, then its current LAN addresses (cable and/or Wi-Fi, whatever DHCP
+    gave). Falls back to LIVELAN_URL. Only http://<name>.local:port or private addresses are ever handed out."""
+    urls = []
+    try:
+        d = json.loads((HERE / "livelan_status.json").read_text())
+        if time.time() - float(d.get("at", 0)) < max_age:
+            urls = [u for u in (d.get("urls") or []) if isinstance(u, str) and LAN_URL_RE.match(u)]
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    fixed = os.getenv("LIVELAN_URL", "").strip().rstrip("/")
+    if fixed and LAN_URL_RE.match(fixed) and fixed not in urls:
+        urls.append(fixed)
+    return urls[:6]
+
+
+def energy_source(d: dict, local: dict | None, fresh: float = 30) -> dict:
+    """Which source the shown numbers are from: "local" when the reading is the home Wi-Fi one (bot.merge_local
+    stamps collected_at with local.json's time), else "cloud"; with the reading's age in seconds."""
+    at = d.get("collected_at")
+    src = "cloud"
+    if local and local.get("ok") and local.get("verified") and local.get("at") and at:
+        if abs(float(local["at"]) - float(at)) < 1.5 and time.time() - float(at) <= fresh:
+            src = "local"
+    return {"source": src, "at": at, "age_s": round(time.time() - float(at), 1) if at else None}
+
+
 class MiniApp:
     def __init__(self, gridbot, port: int = 8787):
         self.bot = gridbot
@@ -164,11 +236,18 @@ class MiniApp:
             d["notify"] = [{"key": k, "label": lab, "on": on} for k, lab, on in b.notify_kinds_for(me, me)]
         d["owner"] = (not fam) and int(user.get("id", 0)) in b.state.owners
         d.pop("proc", None)
+        if not d["owner"]:
+            d.pop("orders", None)                    # inverter orders and control history: owner only
+            (d.get("measured") or {}).pop("controls", None)
         if d["owner"]:
             d["people"] = [{"id": k, "name": _plain(v)} for k, v in b.state.approved.items()]
             d["groups"] = len([c for c in b.state.chats if c < 0])
         d["name"] = user.get("first_name", "")
         d["quiet_hours"] = b.cfg.quiet_hours
+        try:
+            d["energy_src"] = energy_source(d, json.loads((HERE / "local.json").read_text()))
+        except (OSError, ValueError):
+            d["energy_src"] = energy_source(d, None)
         resp = web.json_response(d, dumps=lambda o: json.dumps(o, ensure_ascii=False, default=str,
                                                                separators=(",", ":")),
                                  headers={"Cache-Control": "no-store"})
@@ -246,6 +325,29 @@ class MiniApp:
         return web.Response(body=body, content_type="image/jpeg",
                             headers={"Cache-Control": "private, no-store", "X-Frame-At": str(int(st.st_mtime))})
 
+    async def live(self, request):
+        """GET /api/live: Live on home Wi-Fi for camera users (same rule as the snapshots: _cam_user).
+        {"enabled", "home": true/false/null, "url": LAN base, "ticket", "exp", "ttl"}; no ticket off home Wi-Fi."""
+        from aiohttp import web
+        user = self._cam_user(request)
+        if not user:
+            return web.json_response({"error": "forbidden"}, status=403)
+        if self._limited(int(user.get("id", 0)), per_10s=10):
+            return web.json_response({"error": "slow down"}, status=429, headers={"Retry-After": "5"})
+        urls = lan_urls()
+        url = urls[0] if urls else ""
+        secret = os.getenv("LIVELAN_SECRET", "").strip()
+        if not url or len(secret) < 16:
+            return web.json_response({"enabled": False}, headers={"Cache-Control": "no-store"})
+        home = home_ip()
+        me = client_ip(request)
+        at_home = None if not home or not me else (home == me)
+        out = {"enabled": True, "home": at_home, "url": url, "urls": urls}
+        if at_home is not False:
+            out.update(ticket=live_ticket(secret, int(user.get("id", 0))), ttl=LIVELAN_TTL,
+                       exp=int(time.time()) + LIVELAN_TTL)
+        return web.json_response(out, headers={"Cache-Control": "no-store"})
+
     async def action(self, request):
         from aiohttp import web
         user = self._user(request)
@@ -282,11 +384,11 @@ class MiniApp:
         if what == "restore":
             if not (b._live_mode and b.cfg.charge_mode == "on"):
                 return web.json_response({"ok": False, "message": _plain(b.t["auto_state_off"])})
-            msg = await b.restore_settings()
+            msg = await b.restore_settings("miniapp")
             return web.json_response({"ok": True, "message": _plain(msg)})
         if what == "ramp_reset":
             ctx = type("Ctx", (), {"bot": self._app.bot, "application": self._app})()   # what apply_charge needs
-            msg = await b.reset_ramp(ctx)
+            msg = await b.reset_ramp(ctx, "miniapp")
             return web.json_response({"ok": True, "message": msg})
         if what == "revert":                 # change history: one-tap undo of a settings change
             ctx = type("Ctx", (), {"bot": self._app.bot, "application": self._app})()
@@ -304,10 +406,31 @@ class MiniApp:
         if what == "auto_on":
             if not b._live_mode:
                 return web.json_response({"ok": False, "message": _plain(b.t["auto_not_live"])})
+            was = b.cfg.charge_mode
             b._pause_file.unlink(missing_ok=True)
             b.cfg.charge_mode = "on"
             b._limit_applied = False
+            b.control_action("auto_on", "miniapp", [{"key": "AUTO", "old": was == "on", "new": True}])   # B2: logged
+            b.write_live()
             return web.json_response({"ok": True, "message": _plain(b.t["auto_on"])})
+        if what == "auto_off":
+            ctx = type("Ctx", (), {"bot": self._app.bot, "application": self._app})()
+            msg = await b.pause_control(ctx, "miniapp")
+            return web.json_response({"ok": True, "message": _plain(msg)})
+        if what == "charge_now":             # ⚡ a time-limited priority request (never manual, never a direct write)
+            d = b.charge_now_request(body.get("minutes", 30), "miniapp")
+            return web.json_response({"ok": True, "charge_now": d, "message": (d or {}).get("text")})
+        if what == "charge_now_cancel":
+            ok = b.charge_now_cancel("miniapp")
+            return web.json_response({"ok": ok, "charge_now": b.charge_now_live()})
+        if what == "grid_preset":            # the same path as the widget's settings.request: backup + history
+            ctx = type("Ctx", (), {"bot": self._app.bot, "application": self._app})()
+            try:
+                kw = float(body.get("kw", 0))
+            except (TypeError, ValueError):
+                return web.json_response({"error": "bad kw"}, status=400)
+            res = await b.apply_settings(ctx, {"GRID_PRESET_KW": kw}, source="miniapp")
+            return web.json_response({"ok": res["ok"], "error": res.get("error"), "grid_preset": b.grid_preset_live()})
         return web.json_response({"error": "unknown action"}, status=400)
 
     # ---- lifecycle --------------------------------------------------------------
@@ -321,6 +444,7 @@ class MiniApp:
         web_app.router.add_post("/api/action", self.action)
         web_app.router.add_get("/api/cams", self.cams)
         web_app.router.add_get(r"/api/cam/{i:\d+}", self.cam)
+        web_app.router.add_get("/api/live", self.live)
         self._runner = web.AppRunner(web_app, access_log=None, keepalive_timeout=30)
         await self._runner.setup()
         await web.TCPSite(self._runner, "127.0.0.1", self.port).start()

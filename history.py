@@ -75,6 +75,38 @@ class LockedDB:
             self._c.close()
 
 
+EXT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS input_samples (
+    ts REAL PRIMARY KEY, source TEXT NOT NULL CHECK (source IN ('grid','generator','unknown')),
+    grid_v REAL, grid_a REAL, grid_hz REAL, grid_w REAL, relay TEXT,
+    gen_v REAL, gen_hz REAL, gen_w REAL,
+    soc REAL, batt_v REAL, batt_a REAL, batt_w REAL, bms_ccl REAL, load_w REAL,
+    alarms TEXT, telemetry_age_s REAL);
+CREATE TABLE IF NOT EXISTS control_events (
+    ts REAL NOT NULL, kind TEXT NOT NULL, mode TEXT NOT NULL CHECK (mode IN ('auto','manual')),
+    actor TEXT NOT NULL, setting TEXT, old TEXT, new TEXT, order_id TEXT, readback TEXT, note TEXT);
+CREATE INDEX IF NOT EXISTS control_events_ts ON control_events (ts);
+CREATE TABLE IF NOT EXISTS energy_daily (
+    day TEXT PRIMARY KEY, meas_grid_kwh REAL, meas_charge_kwh REAL, meas_discharge_kwh REAL,
+    est_savings REAL, est_method TEXT);
+"""
+
+
+def input_source(r) -> str:
+    """Where the power comes from, measured: 'generator' if the GEN port shows > 150 V and > 50 W; 'grid' if the
+    grid relay is closed with > 100 V and the GEN port idle; otherwise 'unknown'. (A generator wired to the GRID port
+    can't be told apart from the street: that needs the owner's switch.)"""
+    n = r.number
+    gv, gw = n("GenVoltage") or 0, n("TotalGenPower") or 0
+    if gv > 150 and gw > 50:
+        return "generator"
+    rel = r.values.get("GridRelayStatus")
+    closed = rel is not None and str(rel[0]).strip().lower() in ("pull-in", "closed", "on", "connected")
+    if (closed or rel is None) and (n("GridVoltageL1L2") or 0) > 100 and gw <= 50:
+        return "grid" if closed else "unknown"
+    return "unknown"
+
+
 class History:
     def __init__(self, path: str):
         self.db = LockedDB(path)  # /chart renders in a worker thread
@@ -87,8 +119,10 @@ class History:
         for col in ("gridw", "amps"):  # added later: grid power (W) and the grid-charge current in force
             if col not in cols:
                 self.db.execute(f"ALTER TABLE samples ADD COLUMN {col} REAL")
+        self.db.executescript(EXT_SCHEMA)   # additive only (2026-12-17): samples/events above stay exactly as they are
         self.db.commit()
         self._last_prune = 0.0
+        self._last_input = 0.0
 
     def close(self) -> None:
         self.db.close()
@@ -112,6 +146,74 @@ class History:
             return
         self.db.execute("INSERT OR REPLACE INTO events VALUES (?,?)", (ts, state))
         self.db.commit()
+
+    # ---- measured input, control events, daily measured energy (added 2026-12-17, additive) -------------
+    INPUT_EVERY = 60          # at most one input sample a minute (the cloud uploads every few minutes anyway)
+
+    def add_input_sample(self, ts: float, r, age_s: float | None = None) -> str | None:
+        """Measured values only (never settings): where the power comes from now, with V, A, Hz, relay, SOC."""
+        if ts - self._last_input < self.INPUT_EVERY:
+            return None
+        self._last_input = ts
+        n = r.number
+        rel = r.values.get("GridRelayStatus")
+        relay = str(rel[0]).strip() if rel else None
+        src = input_source(r)
+        self.db.execute(
+            "INSERT OR REPLACE INTO input_samples (ts, source, grid_v, grid_a, grid_hz, grid_w, relay, gen_v, gen_hz, "
+            "gen_w, soc, batt_v, batt_a, batt_w, bms_ccl, load_w, alarms, telemetry_age_s) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (ts, src, n("GridVoltageL1L2"), n("GridCurrentL1L2"), n("GridFrequency"), n("TotalGridPower"), relay,
+             n("GenVoltage"), n("GeneratorFrequency"), n("TotalGenPower"), n("SOC"), n("BatteryVoltage"),
+             n("BatteryCurrent"), n("BatteryPower"), n("ChargeCurrentLimit"), n("UPSLoadPower"),
+             "alarm" if getattr(r, "alarm", False) else None, age_s))
+        self.db.commit()
+        return src
+
+    def add_control_event(self, e: dict) -> None:
+        """One switch or order (bot.record_change entry): automatic vs manual, who, setting, old -> new, order id."""
+        src = str(e.get("source") or "unknown")
+        mode = "auto" if src in ("bot", "auto", "readback", "watchdog", "pause ended") else "manual"
+        for c in (e.get("changed") or [{}]):
+            self.db.execute(
+                "INSERT INTO control_events (ts, kind, mode, actor, setting, old, new, order_id, readback, note) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (e.get("at"), str(e.get("kind") or "setting") + ":" + str(e.get("what")), mode, src, c.get("key"),
+                 None if c.get("old") is None else str(c.get("old")), None if c.get("new") is None else str(c.get("new")),
+                 e.get("order_id"), e.get("status"), e.get("detail") or e.get("error")))
+        self.db.commit()
+
+    def control_events(self, since: float, limit: int = 200) -> list:
+        rows = self.db.execute("SELECT ts, kind, mode, actor, setting, old, new, order_id, readback, note FROM control_events "
+                               "WHERE ts >= ? ORDER BY ts DESC LIMIT ?", (since, limit)).fetchall()
+        keys = ("ts", "kind", "mode", "actor", "setting", "old", "new", "order_id", "readback", "note")
+        return [dict(zip(keys, r)) for r in rows]
+
+    def set_energy_daily(self, day: str, meas_grid_kwh=None, meas_charge_kwh=None, meas_discharge_kwh=None) -> None:
+        """Measured kWh of one day (the inverter's own counters). Estimated savings live in their own columns."""
+        self.db.execute("INSERT INTO energy_daily (day, meas_grid_kwh, meas_charge_kwh, meas_discharge_kwh) VALUES (?,?,?,?) "
+                        "ON CONFLICT(day) DO UPDATE SET meas_grid_kwh=COALESCE(excluded.meas_grid_kwh, meas_grid_kwh), "
+                        "meas_charge_kwh=COALESCE(excluded.meas_charge_kwh, meas_charge_kwh), "
+                        "meas_discharge_kwh=COALESCE(excluded.meas_discharge_kwh, meas_discharge_kwh)",
+                        (day, meas_grid_kwh, meas_charge_kwh, meas_discharge_kwh))
+        self.db.commit()
+
+    def set_estimated_savings(self, day: str, value: float, method: str) -> None:
+        self.db.execute("INSERT INTO energy_daily (day, est_savings, est_method) VALUES (?,?,?) "
+                        "ON CONFLICT(day) DO UPDATE SET est_savings=excluded.est_savings, est_method=excluded.est_method",
+                        (day, value, method))
+        self.db.commit()
+
+    def energy_days(self, n: int = 14) -> list:
+        rows = self.db.execute("SELECT day, meas_grid_kwh, meas_charge_kwh, meas_discharge_kwh, est_savings, est_method "
+                               "FROM energy_daily ORDER BY day DESC LIMIT ?", (n,)).fetchall()
+        keys = ("day", "meas_grid_kwh", "meas_charge_kwh", "meas_discharge_kwh", "est_savings", "est_method")
+        return [dict(zip(keys, r)) for r in rows]
+
+    def input_summary(self, since: float) -> dict:
+        """Minutes per input source since a time (one sample = up to INPUT_EVERY s)."""
+        rows = self.db.execute("SELECT source, COUNT(*) FROM input_samples WHERE ts >= ? GROUP BY source", (since,)).fetchall()
+        return {s: round(c * self.INPUT_EVERY / 60) for s, c in rows}
 
     # ---- reading ------------------------------------------------------------
     def period(self, start: float, end: float) -> Period:

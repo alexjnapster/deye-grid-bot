@@ -25,7 +25,7 @@ sys.path.insert(0, str(BOT / "cloud"))
 import mirror  # noqa: E402  (the existing Mac->server link: ssh, code_files, push)
 MAC_ONLY = set(getattr(mirror, "HOME_ONLY", ())) | {"hubcast.py", "livelan.py"}   # Mac-side services: never server bot code
 mirror.HOME_ONLY = set(getattr(mirror, "HOME_ONLY", ())) | MAC_ONLY                  # so code_files()/push never ship them either
-MAC_ONLY_TESTS = {"test_livelan.py"}                                                  # need a Mac-only module: not run on the server
+MAC_ONLY_TESTS = {"test_livelan.py", "test_tv_agent.py"}                                                  # need a Mac-only module: not run on the server
 import tempfile  # noqa: E402
 
 PY = str(BOT / ".venv/bin/python") if (BOT / ".venv/bin/python").exists() else sys.executable
@@ -35,7 +35,7 @@ REL_DIR = BOT / ".release"            # what the Mac's Hub page server reads (hu
 BACKUPS = BOT / "releases"            # Mac-side copies of the installed widget and Hub page, last 8
 APP = Path.home() / "Applications/Deye Energy.app"
 UID = os.getuid()
-TESTS_FAST = ["test_bot.py", "test_features.py", "test_stations.py", "test_charge_now.py", "test_livelan.py"]   # each run only if it exists
+TESTS_FAST = ["test_bot.py", "test_features.py", "test_stations.py", "test_charge_now.py", "test_livelan.py", "test_tv_agent.py"]   # each run only if it exists
 TV_PKGS = {"com.deye.tvdash": "tvapp/dom-energia.apk",
            "dev.luma.tv.local": "screens/luma-tv/luma-tv-local/dist/luma-tv.apk",
            "dev.luma.proj": "screens/luma-tv/projector-app/dist/luma-proj.apk"}
@@ -389,6 +389,8 @@ def env_secrets() -> list[bytes]:
         except OSError:
             continue
         for ln in lines:
+            if ln.lstrip().startswith("#"):          # a comment ("# ... keys. Empty = ...") is no secret
+                continue
             k, _, v = ln.partition("=")
             v = v.strip().strip("'\"")
             if re.search(r"TOKEN|SECRET|PASS|KEY|HASH", k.upper()) and len(v) >= 12 and not v.startswith("$"):

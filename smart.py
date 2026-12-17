@@ -42,8 +42,8 @@ class LoadProfile:
         allv, offv = [], []
         recent = now - 7 * DAY
         for ts, load, grid in _rows(db, now - days * DAY, now, "ts, load, grid"):
-            if load is None:
-                continue
+            if load is None or load < 20:
+                continue                       # ~0 W = the house was switched off (or no inverter output): not a habit
             dt = datetime.fromtimestamp(ts, tz)
             w = 2 if ts >= recent else 1
             for _ in range(w):

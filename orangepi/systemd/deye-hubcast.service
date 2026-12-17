@@ -1,0 +1,15 @@
+[Unit]
+Description=Deye Nest Hub dashboard caster (pychromecast, home LAN)
+After=network-online.target deye-grid-bot.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Runs as the bot's user (root on DietPi, or the owner of /opt/deye-grid-bot).
+WorkingDirectory=/opt/deye-grid-bot
+ExecStart=/opt/deye-grid-bot/.venv/bin/python /opt/deye-grid-bot/hubcast.py --log-file /opt/deye-grid-bot/hubcast.log
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

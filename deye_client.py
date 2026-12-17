@@ -299,6 +299,13 @@ class DeyeClient:
     async def set_tou_switch(self, device_sn: str, on: bool) -> dict:
         return await self._command("/order/sys/tou/switch", {"deviceSn": device_sn, "action": "on" if on else "off"})
 
+    async def alert_list(self, device_sn: str, start: float, end: float) -> list:
+        """The inverter's alarms in a time window (READ ONLY): alertName (e.g. "F56DC_VoltLow_Fault"),
+        alertStartTime, alertEndTime (none while still active)."""
+        d = await self._post("/device/alertList", {"deviceSn": device_sn, "startTimestamp": int(start),
+                                                    "endTimestamp": int(end), "page": 1, "size": 100})
+        return list(d.get("alertList") or [])
+
     async def order_status(self, order_id) -> dict:
         """status: 0 to send, 100 sending, 400 terminated, 500 failed, 666 done."""
         return await self._post(f"/order/{int(order_id)}", None, method="GET")

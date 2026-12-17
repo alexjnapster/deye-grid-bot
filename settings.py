@@ -34,6 +34,10 @@ ITEMS = [
     ("GRID_LIMIT_KW", "grid_limit_kw", "number", "charge", "Ліміт споживання з мережі", "Grid draw limit",
      dict(min=0, max=12, step=0.1, unit="кВт", affects_inverter=True,
           help_uk="Будинок + зарядка не більше цього. 0 = без ліміту.", help_en="House + charging stay under this. 0 = no limit.")),
+    ("GRID_PRESET_KW", "grid_preset_kw", "number", "charge", "Обмеження мережі (швидкий вибір)", "Grid cap preset",
+     dict(min=0, max=12, step=0.1, unit="кВт", affects_inverter=True, presets=[2, 3, 4.5, 6.3],
+          help_uk="Бот не піднімає ліміт мережі вище цього (і ніколи вище «Ліміту споживання»). 0 = без обмеження.",
+          help_en="The bot never raises the grid limit above this (and never above the grid draw limit). 0 = no cap.")),
     ("CHARGE_UP_VOLTS", "charge_up_volts", "number", "charge", "Підіймати струм, коли напруга вище", "Raise current above",
      dict(min=150, max=230, step=1, unit="В", affects_inverter=True)),
     ("CHARGE_FLOOR_VOLTS", "charge_floor_volts", "number", "charge", "Знижувати на крок, коли нижче", "Step down below",
@@ -255,12 +259,12 @@ def schema(bot) -> dict:
                     continue
                 if key == "AUTO" and not getattr(bot, "_live_mode", False):
                     continue
-                if g == "charge" and key != "GRID_LIMIT_KW" and not bot.ramp:
+                if g == "charge" and key not in ("GRID_LIMIT_KW", "GRID_PRESET_KW") and not bot.ramp:
                     continue
                 if g == "schedule" and not bot.sched:
                     continue
                 it = {"key": key, "title": ttu if uk else tte, "type": typ, "value": current(bot, key)}
-                for f in ("min", "max", "step", "affects_inverter", "danger", "restart"):
+                for f in ("min", "max", "step", "affects_inverter", "danger", "restart", "presets"):
                     if f in ex:
                         it[f] = ex[f]
                 if "unit" in ex:
@@ -268,6 +272,9 @@ def schema(bot) -> dict:
                 h = ex.get("help_uk" if uk else "help_en")
                 if h:
                     it["help"] = h
+                if key == "GRID_PRESET_KW":           # never offer a preset above GRID_LIMIT_KW
+                    top = float(getattr(bot.cfg, "grid_limit_kw", 0) or 0)
+                    it["presets"] = [x for x in ex["presets"] if not top or x <= top]
                 if "options" in ex:
                     it["options"] = [{"value": v, "title": a if uk else b} for v, a, b in ex["options"]]
                 items.append(it)

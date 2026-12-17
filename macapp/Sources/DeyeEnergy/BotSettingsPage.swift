@@ -26,7 +26,7 @@ struct BotSettingsPage: View {
                 } else {
                     ForEach(groups) { g in GroupSection(group: g, forceHelp: !query.isEmpty) }
                 }
-                if query.isEmpty { ChangeHistorySection() }
+                if query.isEmpty { ChangeHistorySection(); OrdersSection() }
                 if let u = s.updated {
                     Text("Від бота: \(Fmt.clock(u, tz: store.tz, now: store.now))" + (s.version.map { " · версія \($0)" } ?? ""))
                         .font(.caption2).foregroundStyle(.tertiary).monospacedDigit()

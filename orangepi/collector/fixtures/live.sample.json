@@ -1,0 +1,11 @@
+{
+  "written": 1797516614.0,
+  "collected_at": 1797516610.0,
+  "grid": "off",
+  "soc": 21.0,
+  "battery_power": 78.0,
+  "load": 0.0,
+  "frequency": 0.0,
+  "voltages": {"GridVoltageL1L2": 3.3},
+  "values": {"BatteryCurrent": ["1.56", "A"]}
+}

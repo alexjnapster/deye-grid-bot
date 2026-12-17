@@ -22,7 +22,7 @@ from pathlib import Path
 
 BOT = Path(__file__).resolve().parent.parent
 SHARED = ["live.json", "schedule.json", "stations.json", "cloud-health.json", "tuning_suggestion.json", "settings.json"]
-UP = {"church.json", "anker.json", "local.json", "watchdog.json", "nightly.json"}   # local.json: home Wi-Fi inverter reads (read only); watchdog/nightly: Mac checks for the status page
+UP = {"church.json", "anker.json", "local.json", "watchdog.json", "nightly.json", "livelan_status.json"}   # local.json: home Wi-Fi inverter reads (read only); watchdog/nightly: Mac checks for the status page
 REQUEST = re.compile(r"^[a-z0-9_]+\.(request|dismiss)$")   # menu bar requests, any kind
 CAM_UP = re.compile(r"^cams/(cams\.json|[0-9]{1,2}\.jpg|door\.json|door\.jpg)$")   # camera frames from home for the server page
 CAMS = BOT / "cloud" / "hub" / "cams"
@@ -220,9 +220,34 @@ def stream(argv: list[str]) -> None:
         time.sleep(LOOK_EVERY)
 
 
+def note_home_ip(env: dict | None = None) -> str | None:
+    """home_ip.json: the public address the Mac's mirror comes from (SSH_CONNECTION), so the Mini App can tell a
+    phone on the home Wi-Fi (same address) for "Live on home Wi-Fi" (webapp.py /api/live). Written at most once a
+    minute unless it changed."""
+    env = os.environ if env is None else env
+    ip = (env.get("SSH_CONNECTION") or env.get("SSH_CLIENT") or "").split(" ")[0].strip()
+    if not ip or len(ip) > 45:
+        return None
+    p = BOT / "home_ip.json"
+    try:
+        old = json.loads(p.read_text())
+        if old.get("ip") == ip and time.time() - float(old.get("at", 0)) < 60:
+            return ip
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    try:
+        tmp = BOT / "home_ip.json.up-tmp"
+        tmp.write_text(json.dumps({"ip": ip, "at": time.time()}))
+        os.replace(tmp, p)
+    except OSError:
+        return None
+    return ip
+
+
 def main(argv: list[str]) -> int:
     if "--up" in argv:
         take_up(sys.stdin.buffer.read())
+        note_home_ip()
         if "--stream" not in argv and "--db" not in argv:
             return 0
     try:

@@ -42,7 +42,7 @@ enum Req {
     static let rampReset = "charge_ramp_reset.request"
     static let settings = "settings.request"
     static let revert = "settings_revert.request"
-    static let all = [restore, pause, bands, dismiss, rampReset, settings, revert]
+    static let all = [restore, pause, bands, dismiss, rampReset, settings, revert, chargeNow, chargeNowCancel]
 
     /// The bot's error text, in Ukrainian where it is one of the known ones (the rest as sent).
     static func explain(_ e: String?) -> String? {
@@ -52,6 +52,7 @@ enum Req {
         if e == "not the current suggestion" { return "це вже не поточна пропозиція" }
         if e == "no suggestion" { return "пропозиції вже немає" }
         if e == "charge control is off" { return "керування зарядкою вимкнене" }
+        if e == "no active charge-now request" { return "запиту «Зарядити зараз» уже немає" }
         return e
     }
 
@@ -64,6 +65,8 @@ enum Req {
         case rampReset: return "Бот почав підйом зарядки з 5 А"
         case settings: return "Налаштування застосовано"
         case revert: return "Зміну скасовано: попередні значення повернуто"
+        case chargeNow: return "Бот прийняв «Зарядити зараз»"
+        case chargeNowCancel: return "«Зарядити зараз» скасовано"
         default: return "Готово"
         }
     }

@@ -1,0 +1,16 @@
+[Unit]
+Description=Deye spoken alerts on Google/Chromecast speakers (bridge B)
+# OPTIONAL. Speaks air-raid / blackout / low-battery alerts on your Google speakers.
+After=network-online.target deye-grid-bot.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/deye-grid-bot
+Environment=LIVE_JSON=/opt/deye-grid-bot/live.json
+ExecStart=/opt/deye-grid-bot/.venv/bin/python /opt/deye-grid-bot/orangepi/bridge/speak_alerts.py
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target

@@ -32,7 +32,7 @@ STATE = BOT / ".cloud-mirror"
 CONF = HERE / "cloud.conf"
 MARK = BOT / ".bot-in-cloud"
 TICK, PUSH_EVERY, BACKUP_EVERY, STALL = 5, 60, 7 * 86400, 330   # STALL: health writes every 2 min; TICK: menu bar requests reach the server within ~5 s
-HOME_ONLY = {"hubcast.py", "menubar.py", "menubar_ui.py", "release.py", "conftest.py"}      # never run on the server as bot code
+HOME_ONLY = {"hubcast.py", "menubar.py", "menubar_ui.py", "release.py", "conftest.py", "livelan.py"}      # never run on the server as bot code
 # The screens' page also runs on the server (deye-hubweb: hubcast.py --no-cast, behind Caddy HTTPS), so the TV,
 # projector and Hub can read it while the Mac sleeps. Its copy lives in cloud/hub/, apart from the bot's *.py, so a
 # Hub edit never restarts the bot.
@@ -231,7 +231,7 @@ class Stream:
 # ---------- up: Mac -> server ----------
 
 REQUEST = re.compile(r"^[a-z0-9_]+\.(request|dismiss)$")                              # delivered once
-COPY_UP = ("church.json", "anker.json", "watchdog.json", "nightly.json")                                               # sent on change
+COPY_UP = ("church.json", "anker.json", "watchdog.json", "nightly.json", "livelan_status.json")                                               # sent on change
 
 
 def move_up_names() -> list[str]:
@@ -480,6 +480,16 @@ class LocalReader:
         if not self.host or now - self.at < self.EVERY:
             return None
         self.at = now
+        # livelan.py (Live on home Wi-Fi) reads every second while someone watches and writes local.json itself:
+        # then this is not read again (one reader for the Link2 logger); its file goes up as it is.
+        try:
+            raw = (BOT / "local.json").read_bytes()
+            mine = json.loads(raw)
+            if mine.get("by") == "livelan" and mine.get("ok") and now - float(mine.get("at") or 0) < 2 * self.EVERY:
+                self.ver = None                  # its checks moved on: start from its state when it stops
+                return raw
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
         sys.path.insert(0, str(BOT))
         import deye_local
         if self.ver is None:

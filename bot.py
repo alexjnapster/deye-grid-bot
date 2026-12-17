@@ -45,9 +45,25 @@ import airalert
 import safeio
 import settings
 from inbox import Inbox
+import control_log
+import charge_now as chargenow
+from control_log import OrderHeld, order_source
 import weather
 from stations import Stations
 from schedule import ScheduleStore, day_label, fetch_posts, fmt_range, invert, parse_posts
+
+REQUEST_SOURCES = ("widget", "miniapp", "telegram", "hub")
+
+
+def _req_source(text: str | None, default: str = "widget") -> str:
+    """The "source" field of a JSON request file (widget | miniapp | telegram | hub); empty files are the widget's."""
+    try:
+        d = json.loads(text) if text and text.strip().startswith("{") else {}
+    except ValueError:
+        d = {}
+    src = str(d.get("source", "")).strip().lower() if isinstance(d, dict) else ""
+    return src if src in REQUEST_SOURCES else default
+
 
 def _plain_html(text: str) -> str:
     return html.unescape(re.sub(r"<[^>]+>", "", text or ""))
@@ -121,6 +137,7 @@ class Config:
     grid_hard_to_min: bool = False      # under CHARGE_HARD_VOLTS: straight to the 1 kW minimum (else -1 kW)
     grid_dip_soft: bool = False         # 150-160 V dip: limit to 1 kW, hold GRID_SOFT_WAIT_MIN, then +0.5 kW / 5 min
     grid_soft_kw: float = 0.0           # soft start: limit preset during an outage (0 = off)
+    grid_preset_kw: float = 0.0         # owner's grid cap preset (2 / 3 / 4.5 / 6.3 kW), never above grid_limit_kw (0 = off)
     grid_soft_wait_min: float = 10      # ... held this long after the grid returns, then +0.5 kW / 5 min at >= 175 V
     grid_up_volts: float = 170          # steady grid limit: +0.5 kW only after 15 min at or above this
     charge_strategy: str = "voltage"    # voltage = 5 A steps by grid voltage; grid_dry = steady grid limit, log only; grid_limit = live
@@ -235,6 +252,7 @@ class Config:
             grid_low_step_kw=float(os.getenv("GRID_LOW_STEP_KW", "0.5") or 0.5),
             grid_hard_to_min=os.getenv("GRID_HARD_TO_MIN", "0").strip().lower() in ("1", "true", "on", "yes"),
             grid_soft_kw=float(os.getenv("GRID_SOFT_KW", "0") or 0),
+            grid_preset_kw=float(os.getenv("GRID_PRESET_KW", "0") or 0),
             grid_dip_soft=os.getenv("GRID_DIP_SOFT", "0").strip().lower() in ("1", "true", "on", "yes"),
             grid_soft_wait_min=float(os.getenv("GRID_SOFT_WAIT_MIN", "10") or 10),
             air_silent=os.getenv("AIR_ALERT_SILENT", "on").strip().lower() in ("on", "1", "yes", "true"),
@@ -850,7 +868,9 @@ class GridBot:
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self.t = TEXTS[cfg.lang]
-        self.deye = DeyeClient(cfg.app_id, cfg.app_secret, cfg.login, cfg.password, cfg.base_url)
+        # every order is logged with its source (B2, 2026-12-17): see control_log.OrderLog
+        self.deye = control_log.OrderLog(DeyeClient(cfg.app_id, cfg.app_secret, cfg.login, cfg.password, cfg.base_url),
+                                         self._order_sink, gate=self.hold_reason)   # F56 hold: see update_alarm_hold
         self.state = State(cfg.state_file)
         self.history = History(cfg.history_file)
         if self.state.grid and self.state.since:
@@ -1087,6 +1107,8 @@ class GridBot:
         if self.cfg.charge_mode != "on":
             self._native = True
             return
+        if self.hold_reason():
+            return                                     # F56 hold: the handover waits until the alarm clears
         uk = self.cfg.lang == "uk"
         snap = await self.backup_before_change("native-top")
         _, gc = self._backup_grid_amps()
@@ -1102,6 +1124,7 @@ class GridBot:
         first = not getattr(self, "_native", False)
         self._native = True
         self._applied_amps, self._applied_at = orig, time.time()
+        self._note_own_write(orig)
         self._read_back(context, orig)
         text = (f"Батарея {soc:.0f}%: кінець заряду веде інвертор і BMS за заводськими налаштуваннями ({orig} А)" if uk else
                 f"Battery {soc:.0f}%: the inverter and BMS finish the charge on the original settings ({orig} A)")
@@ -1478,6 +1501,14 @@ class GridBot:
                             "start": max(5, int(cfg.charge_min_amps or 0)), "step": cfg.charge_step_amps or 5,
                             "max": cfg.charge_max_amps, "native_from": self.NATIVE_FROM},
                   "grid_mode": self.grid_limit_summary()}
+            try:                                             # ⚡ Charge now + grid presets + measured history (2026-12-17)
+                d["charge_now"] = self.charge_now_live(r)
+                d["hold"] = self.hold_live()                 # F56 hold (null when none)
+                d["grid_preset"] = self.grid_preset_live()
+                d["orders"] = self.orders_summary(15)
+                d["measured"] = self.measured_live()
+            except Exception as e:
+                log.debug("live charge_now fields: %s", e)
             if getattr(self, "inbox", None):
                 d["changes"] = self.changes_summary(10)       # change history, newest first (undo by id)
                 d["inbox"] = self.inbox.recent()             # widget requests: pending / applied / ignored / failed
@@ -1488,6 +1519,8 @@ class GridBot:
                           reason_text=(self._last_decision or {}).get("text"),
                           reason_at=(self._last_decision or {}).get("at"),
                           volts_per_amp=round(self.ramp.volts_per_amp, 3) or None)
+                if self.state.grid != "on":
+                    self._charging = None                     # a charge check belongs to a grid-on period only
                 if getattr(self, "_charging", None) is not None:
                     ch["charging_check"] = self._charging
                 if getattr(self, "_plan", None):
@@ -1553,6 +1586,7 @@ class GridBot:
                         d["soc_forecast"] = {k: fc[k] for k in ("min", "empty_at", "full_at", "assumed_off")}
                         d["soc_forecast"]["points"] = fc["points"][::2]       # 30 min steps for screens
                 d["status_text"] = _plain_html(self.status_line(r)) if r is not None else None
+                d["house_off"] = self.house_off(r) if r is not None else None
             except Exception as e:
                 log.debug("screen fields: %s", e)
             try:
@@ -1645,9 +1679,14 @@ class GridBot:
         if new_upload:
             self.history.add_sample(at, v, b.soc, b.load, b.power, self.state.grid,
                                     r.number(self.cfg.grid_power_key), self._applied_amps)
+            self.record_measured(r, at, now)
+            await self.update_alarm_hold(r, at)
+        self.charge_now_tick(r, new)
         t = self.t
         outage_decision = None
-        if changed == "off" and self.ramp:
+        if changed == "off" and self.ramp and self.outage_keeps_max():
+            self.ramp.grid_lost(v)                       # B4: the grid limit's soft start guards the next window
+        elif changed == "off" and self.ramp:
             # grid gone: Max A Charge back to the minimum (5 A) now, so the next window starts low and climbs again
             outage_decision = self.ramp.grid_lost(v)
             if outage_decision is None and self._applied_amps != self.ramp.amps_for(0):
@@ -1682,7 +1721,10 @@ class GridBot:
         await self.check_pause_end(context)
         if self.state.grid == "off":
             await self.check_battery(context, b, now)
-            if self.ramp and new_upload and self._applied_amps != self.ramp.amps_for(0):
+            if self.outage_keeps_max():
+                await self.grid_soft_prepare(context)    # B4: the soft-start preset first, it replaces the 5 A drop
+            if self.ramp and new_upload and self._applied_amps != self.ramp.amps_for(0) \
+                    and not self.outage_keeps_max(need_preset=True):
                 # e.g. restarted during an outage, or the first order failed: keep it at the minimum
                 self.ramp.grid_lost(v)
                 await self.apply_charge(context, Decision(0, self.ramp.amps_for(0), "outage", v))
@@ -1760,13 +1802,15 @@ class GridBot:
                     self._saved_level, self._saved_at = self.ramp.level, time.time()
                     safeio.write_json(self._ramp_mem_file, self.ramp.state())
                 gl_live = self.cfg.charge_strategy == "grid_limit"
-                if not getattr(self, "_native", False) and not gl_live:
+                held = self.hold_reason()                 # F56 hold: no charge / grid-limit commands at all
+                if not getattr(self, "_native", False) and not gl_live and not held:
                     await self.steer_charge(context, d, r, v, at)
-                if self.cfg.charge_strategy in ("grid_dry", "grid_limit") and not getattr(self, "_native", False):
+                if self.cfg.charge_strategy in ("grid_dry", "grid_limit") and not getattr(self, "_native", False) \
+                        and not held:
                     gw = r.number(self.cfg.grid_power_key)
                     self._last_draw_kw = (gw / 1000) if gw is not None else None
                     await self.grid_limit_step(context, v, at)
-                if not gl_live:
+                if not gl_live and not held:
                     await self.apply_grid_limit(context)
             await self.check_charging(context, r, v, now)
             await self.check_bms_nudge(context, r, now)
@@ -1776,6 +1820,10 @@ class GridBot:
         await self.grid_soft_prepare(context)
 
     CHARGE_CHECK_MINUTES = 8
+    WEAK_DRAIN_W = 150        # battery discharge while the grid is on that means "the grid can't carry the house"
+    HOUSE_OFF_W = 25          # house load below this with the inverter output on: the house is switched off
+    HOUSE_OFF_MIN = 5         # ... for this long
+    IDLE_W = 75               # the inverter's own draw with nothing on (measured 2026-12-16/17: 72-80 W)
 
     def charge_plan(self, r: Reading, now: float) -> dict | None:
         """Wartime learning: how long will this grid window last (schedule, else the learned usual window),
@@ -1828,14 +1876,18 @@ class GridBot:
     def apply_charge_plan(self, r: Reading, now: float) -> None:
         plan = self.charge_plan(r, now)
         self._plan = plan
-        if not plan or self._precharge or self.cfg.charge_step_amps <= 0:
+        cn = self.charge_now_priority()                        # ⚡ Charge now: the same hurry pace, nothing more
+        was_cn, self._cn_paced = getattr(self, "_cn_paced", False), cn
+        if (not plan and not cn and not was_cn) or self._precharge or self.cfg.charge_step_amps <= 0:
             return
+        urgent = cn or bool(plan and plan["urgent"])
         base = self._step_hold(self.cfg.charge_hold_minutes)
-        want = 60.0 if plan["urgent"] else base                # one reading per step when the window is short
+        want = 60.0 if urgent else base                        # one reading per step when the window is short
         if self.ramp.hold_seconds != want:
-            log.info("Charge pace: %s s per 5 A step (%s)", int(want), plan["text"])
+            log.info("Charge pace: %s s per 5 A step (%s)", int(want),
+                     "charge now" if cn else (plan or {}).get("text", "normal"))
             self.ramp.hold_seconds = want
-        if plan["urgent"]:
+        if urgent:
             if getattr(self, "_gap_saved", None) is None:
                 self._gap_saved = self.ramp.min_gap_seconds
             self.ramp.min_gap_seconds = min(self._gap_saved, 60.0)
@@ -1867,6 +1919,22 @@ class GridBot:
                    "інвертор і TOU в порядку, заряд продовжиться, коли BMS дозволить" if uk else
                    f"the battery's BMS allows 0 A of charge right now (normal near full, {b.soc:.0f}%): "
                    "inverter and TOU are fine; charging resumes when the BMS allows it")
+        elif bp is not None and bp > self.WEAK_DRAIN_W:
+            # the grid is on, yet the battery feeds the house (review 2026-12-17: −24% in 3 h at ~190 V)
+            gw = r.number(self.cfg.grid_power_key)
+            if gw is not None and gw >= self.cfg.grid_limit_kw * 1000 * 0.9:
+                bad = "over_limit"
+                why = (f"будинок бере більше, ніж ліміт мережі {self.cfg.grid_limit_kw:g} кВт, і батарея доплачує "
+                       f"{bp:.0f} Вт. Вимкніть один потужний прилад, тоді батарея почне заряджатися" if uk else
+                       f"the house uses more than the {self.cfg.grid_limit_kw:g} kW grid limit and the battery covers "
+                       f"{bp:.0f} W. Switch one big appliance off and the battery starts charging")
+            else:
+                bad = "weak_grid"
+                why = (f"мережа слабка ({v:.0f} В) і не тягне будинок: батарея розряджається ({bp:.0f} Вт). "
+                       "Вимкніть потужні прилади (бойлер, обігрівач, духовку, пральну машину), "
+                       "тоді інвертор зможе заряджати" if uk else
+                       f"the grid is weak ({v:.0f} V) and can't carry the house: the battery is draining ({bp:.0f} W). "
+                       "Switch big appliances off (boiler, heater, oven, washer) so the inverter can charge")
         else:
             why = ("інвертор бере мережу, але батарею не заряджає: перевірте режим/TOU на інверторі" if uk else
                    "the inverter is on the grid but not charging: check its mode/TOU")
@@ -1915,6 +1983,9 @@ class GridBot:
         if self.state.grid != "on" or self.cfg.charge_mode != "on":
             return ("Зараз не можна: потрібні світло і автоматичне керування" if uk else
                     "Not now: needs the grid on and charge control on")
+        if self.hold_reason():
+            return ("Зараз не можна: інвертор у захисті (F56), команди зарядки утримую" if uk else
+                    "Not now: the inverter is in protection (F56); charging commands are on hold")
         now = now or time.time()
         sn = await self.ensure_sn()
         snap = await self.backup_before_change("bms-nudge")          # user: back up before any change
@@ -1957,7 +2028,12 @@ class GridBot:
 
     # ---- change history with one-tap undo (user 2026-12-13: ask first, back up, quick revert) -----
     CHANGE_KEYS_LABEL = {"peak_shaving_kw": ("Ліміт мережі (тимчасово)", "Grid limit (temporary)"),
-                         "restore": ("Початкові налаштування інвертора", "Original inverter settings")}
+                         "restore": ("Початкові налаштування інвертора", "Original inverter settings"),
+                         "CHARGE_NOW": ("⚡ Зарядити зараз", "⚡ Charge now"),
+                         "CHARGE_RAMP": ("Почати зарядку з 5 А", "Restart charging from 5 A"),
+                         "MAX_CHARGE_CURRENT": ("Max A Charge", "Max A Charge"),
+                         "GRID_CHARGE_AMPS": ("Заряд від мережі, А", "Grid charge, A"),
+                         "PEAK_SHAVING_W": ("Ліміт мережі, Вт", "Grid limit, W")}
 
     def _changes_file(self):
         return self.cfg.state_file.with_name("changes.json")
@@ -1965,13 +2041,63 @@ class GridBot:
     def changes(self) -> list:
         return safeio.read_json(self._changes_file(), []) or []
 
-    def record_change(self, what: str, source: str, changed: list, snap: str | None, revertable: bool = True) -> dict:
+    CHANGES_KEEP, ORDERS_KEEP = 100, 150      # settings/control entries and inverter orders are trimmed apart
+
+    def record_change(self, what: str, source: str, changed: list, snap: str | None, revertable: bool = True,
+                      kind: str = "setting", extra: dict | None = None) -> dict:
+        """One history entry. kind: setting (undo-able settings), control (auto on/off, pause, restore, ramp reset,
+        charge now, ...) or order (one inverter order with its Deye order id). Orders never push settings out."""
         items = self.changes()
-        e = {"id": str(int(time.time() * 1000)), "at": time.time(), "what": what, "source": source,
-             "changed": changed, "backup": snap, "revertable": revertable and bool(changed), "reverted_at": None}
+        nid = int(time.time() * 1000)
+        if items:
+            try:
+                nid = max(nid, int(str(items[-1].get("id", "0")).split("-")[0]) + 1)   # unique even within 1 ms
+            except ValueError:
+                pass
+        e = {"id": str(nid), "at": time.time(), "what": what, "source": source, "kind": kind,
+             "changed": changed, "backup": snap, "revertable": revertable and bool(changed) and kind == "setting",
+             "reverted_at": None}
+        if extra:
+            e.update(extra)
         items.append(e)
-        safeio.write_json(self._changes_file(), items[-100:])
+        orders = [x for x in items if x.get("kind") == "order"][-self.ORDERS_KEEP:]
+        rest = [x for x in items if x.get("kind") != "order"][-self.CHANGES_KEEP:]
+        keep = {id(x) for x in orders + rest}
+        safeio.write_json(self._changes_file(), [x for x in items if id(x) in keep])
+        try:
+            self.history.add_control_event(e)
+        except Exception as ex:                      # the history table is a copy: never block the action
+            log.debug("control event to history: %s", ex)
         return e
+
+    def control_action(self, what: str, source: str, changed: list, detail: str = "", **extra) -> dict:
+        """A control action (not an inverter order): one log line + one history entry with its source."""
+        log.info("Control: %s by %s %s%s", what, source,
+                 "; ".join(f"{c.get('key')} {c.get('old')} -> {c.get('new')}" for c in changed),
+                 f" ({detail})" if detail else "")
+        return self.record_change(what, source, changed, None, revertable=False, kind="control",
+                                  extra=dict(extra, detail=detail) if (extra or detail) else None)
+
+    def _order_sink(self, method: str, key: str, value, source: str, oid, status, error) -> None:
+        """control_log.OrderLog: every inverter order, sent or failed (held ones are only counted: the hold itself is
+        one history entry at its start and one at its end)."""
+        if status == "held":
+            h = getattr(self, "_hold", None)
+            if h is not None:
+                h["held_orders"] = h.get("held_orders", 0) + 1
+            log.debug("Order %s -> %s by %s held: %s", key, value, source, error)
+            return
+        last = getattr(self, "_order_values", None)
+        if last is None:
+            last = self._order_values = {}
+        old = last.get(key)
+        if error is None:
+            last[key] = value
+        log.info("Order %s %s -> %s by %s: %s%s", key, old, value, source, status,
+                 f" (order {oid})" if oid else (f" ({error})" if error else ""))
+        self.record_change("order", source, [{"key": key, "old": old, "new": value}], None, revertable=False,
+                           kind="order", extra={"order_id": oid, "status": status, "error": error,
+                                                "mode": self.cfg.charge_mode})
 
     def _change_label(self, k: str) -> str:
         uk = self.cfg.lang == "uk"
@@ -1991,7 +2117,17 @@ class GridBot:
     def changes_summary(self, n: int = 10) -> list:
         return [{"id": e["id"], "at": e["at"], "what": e["what"], "source": e["source"], "text": self.change_line(e),
                  "revertable": bool(e.get("revertable") and not e.get("reverted_at")), "backup": e.get("backup")}
-                for e in reversed(self.changes()[-n:])]
+                for e in reversed([x for x in self.changes() if x.get("kind") != "order"][-n:])]
+
+    def orders_summary(self, n: int = 20) -> list:
+        """The last inverter orders (newest first) with their source and Deye order id, for the widget history."""
+        out = []
+        for e in reversed([x for x in self.changes() if x.get("kind") == "order"][-n:]):
+            c = (e.get("changed") or [{}])[0]
+            out.append({"id": e["id"], "at": e["at"], "source": e.get("source"), "key": c.get("key"),
+                        "old": c.get("old"), "new": c.get("new"), "order_id": e.get("order_id"),
+                        "status": e.get("status"), "error": e.get("error")})
+        return out
 
     async def revert_change(self, context, change_id: str) -> tuple[bool, str]:
         uk = self.cfg.lang == "uk"
@@ -2143,7 +2279,7 @@ class GridBot:
             g["restored"] = True
             snap = await self.backup_before_change("watchdog")
             old_max = self._backup_value("battery", "maxChargeCurrent")
-            msg = await self.restore_settings()
+            msg = await self.restore_settings("watchdog")
             self.record_change("watchdog", "auto", [{"key": "AUTO", "old": True, "new": False},
                                                     {"key": "restore", "old": "bot", "new": f"{old_max} A"}],
                                snap, revertable=False)
@@ -2245,23 +2381,34 @@ class GridBot:
                                       "live": live}])[-200:]
             log.info("Grid limit %s: %s -> %s kW (%s)", "live" if live else "dry run", old, g["kw"], why)
         fixed = int(cfg.charge_max_amps)
+        hold = g.get("hold")
+        if hold and at >= hold.get("until", 0):
+            g.pop("hold", None)
+            hold = None
+            log.info("Grid limit: the 'start from %s A' hold is over, Max A goes back to %s A", self._applied_amps, fixed)
+        if hold and live:
+            fixed = int(hold["amps"])                  # B3: "start from 5 A" holds for its pause window
         if live and (g["kw"] != old or not g.get("applied") or self._applied_amps != fixed):
             try:
                 sn = await self.ensure_sn()
                 if not g.get("applied") or self._applied_amps != fixed:     # first time, or after an outage (5 A)
                     if not g.get("applied"):
                         g["backup"] = await self.backup_before_change("grid-limit-mode")
-                    await self.deye.set_battery_param(sn, "MAX_CHARGE_CURRENT", int(cfg.charge_max_amps))
-                    await self.deye.set_grid_charge(sn, int(cfg.charge_max_amps))
-                    self._applied_amps, self._applied_at = int(cfg.charge_max_amps), time.time()
-                    self._read_back(context, int(cfg.charge_max_amps))
+                    await self.deye.set_battery_param(sn, "MAX_CHARGE_CURRENT", fixed)
+                    await self.deye.set_grid_charge(sn, fixed)
+                    self._applied_amps, self._applied_at = fixed, time.time()
+                    self._note_own_write(fixed)
+                    self._read_back(context, fixed)
                 await self.deye.set_peak_shaving(sn, int(g["kw"] * 1000))
                 g["applied"] = True
+            except OrderHeld as e:
+                log.info("Grid limit order held: %s", e)
+                g["applied"] = False
             except Exception as e:
                 log.warning("Grid limit order failed: %s", e)
                 g["applied"] = False
         safeio.write_json(self.cfg.state_file.with_name("grid_limit_mode.json"),
-                          {k: g[k] for k in ("kw", "log", "changed_at", "applied", "backup", "soft", "trips") if k in g})
+                          {k: g[k] for k in ("kw", "log", "changed_at", "applied", "backup", "soft", "trips", "hold") if k in g})
         return g
 
     GL_TRIP_MEMORY = 6 * 3600      # a drop-off teaches a ceiling for the next 6 h (the schedule changes daily)
@@ -2269,13 +2416,18 @@ class GridBot:
     def gl_top(self, at: float) -> float:
         """Highest grid limit now: GRID_LIMIT_KW, but 0.5 kW under the lowest draw at a recent drop-off."""
         top = self.cfg.grid_limit_kw or 6.3
+        if self.cfg.grid_preset_kw:                    # the owner's preset caps it (never raises it)
+            top = min(top, self.cfg.grid_preset_kw)
         trips = [t for t in self._gl_state().get("trips", []) if t["at"] > at - self.GL_TRIP_MEMORY]
         if trips:
             top = min(top, max(self.GL_MIN_KW, min(t["kw"] for t in trips) - self.GL_STEP_KW))
         return round(top, 1)
 
     def gl_boost(self, at: float) -> bool:
-        """A scheduled outage within 2 h and the battery not full: climb faster (still only at >= GRID_UP_VOLTS)."""
+        """A scheduled outage within 2 h and the battery not full: climb faster (still only at >= GRID_UP_VOLTS).
+        ⚡ Charge now asks for the same pace (every protection and the voltage rule still apply)."""
+        if self.charge_now_priority():
+            return True
         out = self.next_outage()
         if not out or not (0 < out[0] - at <= 2 * 3600):
             return False
@@ -2284,6 +2436,8 @@ class GridBot:
         return soc is not None and soc < 95
 
     async def grid_soft_prepare(self, context) -> None:
+        if self.hold_reason():
+            return                                     # F56 hold: no grid-limit command either
         """Soft start: while the grid is off, preset the inverter's grid limit low; it acts the instant the grid
         returns (no cloud delay), the house still gets everything, the excess comes from the battery."""
         cfg = self.cfg
@@ -2308,6 +2462,244 @@ class GridBot:
         log.info("Soft start: grid limit preset to %s kW during the outage (back to %s kW step by step)",
                  cfg.grid_soft_kw, target)
 
+    # ---- F56 hold (owner's choice 2026-12-17): no charging commands while the inverter is in protection -------
+    HOLD_ALARM_RE = re.compile(r"F56|DC_?VoltLow|low.?volt|shut.?down", re.I)
+    ALERT_CACHE_S = 60
+
+    def hold_reason(self) -> str | None:
+        """While alarm F56 (battery DC voltage low = the low-battery shutdown) is active, the bot sends no charge
+        current, grid-charge or peak-shaving command in any mode (control_log gate). The owner's own restore and pause
+        still work. It ends as soon as a fresh reading shows the alarm cleared; the normal rules then resume."""
+        h = getattr(self, "_hold", None)
+        return h["label"] if h else None
+
+    async def _open_alarm(self, r: Reading, now: float) -> str | None:
+        """Name of the inverter's active alarm from Deye's alert list (read only, cached 60 s); None if unknown."""
+        c = getattr(self, "_alert_cache", None)
+        if c and now - c[0] < self.ALERT_CACHE_S:
+            return c[1]
+        name = None
+        try:
+            items = await self.deye.alert_list(r.device_sn or await self.ensure_sn(), now - 6 * 3600, now + 60)
+            open_ = [a for a in items if not a.get("alertEndTime") or float(a["alertEndTime"]) > now]
+            open_.sort(key=lambda a: float(a.get("alertStartTime") or 0), reverse=True)
+            name = str(open_[0].get("alertName") or "") or None if open_ else None
+        except Exception as e:
+            log.debug("alert list: %s", e)
+        self._alert_cache = (now, name)
+        return name
+
+    async def update_alarm_hold(self, r: Reading, at: float) -> None:
+        """Called with every fresh reading. Starts the hold on F56 (or an alarm Deye does not name: the safe side),
+        ends it as soon as the alarm is gone. One log line + one history entry at each end."""
+        now = time.time()
+        h = getattr(self, "_hold", None)
+        if getattr(r, "alarm", False):
+            name = await self._open_alarm(r, now)
+            if name and not self.HOLD_ALARM_RE.search(name):
+                hit = None                                   # another alarm (e.g. grid out of range): no hold
+            else:
+                hit = "F56" if (name and re.search(r"F56|DC_?VoltLow", name, re.I)) else (name or "alarm")
+            if hit and not h:
+                self._hold = {"reason": "alarm", "label": hit, "alert": name, "since": at, "held_orders": 0}
+                self.cancel_read_back(f"hold: {hit}")
+                log.warning("Charging commands held: %s (inverter in protection), nothing is sent until it clears", hit)
+                self.control_action("hold_start", "bot", [{"key": "HOLD", "old": None, "new": hit}],
+                                    f"alarm {name or 'unnamed'}; SOC {r.number('SOC')}%")
+                self.charge_now_refresh("hold")
+            elif not hit and h:
+                self._end_hold(at, f"alarm now {name}")
+            return
+        if h:
+            self._end_hold(at, "alarm cleared")
+
+    def _end_hold(self, at: float, why: str) -> None:
+        h, self._hold = self._hold, None
+        mins = max(0, int((at - h["since"]) / 60))
+        self._applied_amps = None                            # normal rules resume: the next reading resends its value
+        self._limit_applied = False
+        g = getattr(self, "_gl", None)
+        if g is not None:
+            g["applied"] = False
+        log.warning("Charging commands resume: %s cleared after %d min (%d orders held)", h["label"], mins,
+                    h.get("held_orders", 0))
+        self.control_action("hold_end", "bot", [{"key": "HOLD", "old": h["label"], "new": None}],
+                            f"{why}; {mins} min; {h.get('held_orders', 0)} orders held")
+
+    def hold_live(self) -> dict | None:
+        h = getattr(self, "_hold", None)
+        if not h:
+            return None
+        uk = self.cfg.lang == "uk"
+        what = "інвертор у захисті" if uk else "inverter in protection"
+        text = (f"⏸ Утримую команди зарядки: {h['label']} ({what}) з {self.clock(h['since'])}" if uk else
+                f"⏸ Charging commands held: {h['label']} ({what}) since {self.clock(h['since'])}")
+        return {"label": h["label"], "alert": h.get("alert"), "since": h["since"], "held_orders": h.get("held_orders", 0),
+                "text": text}
+
+    # ---- ⚡ Charge now (a time-limited priority request to the controller; see charge_now.py) -----------------
+    @property
+    def cn(self) -> "chargenow.ChargeNow":
+        c = getattr(self, "_cn", None)
+        if c is None:
+            c = self._cn = chargenow.ChargeNow(self.cfg.state_file.with_name("charge_now.json"))
+        return c
+
+    def _cn_protections(self) -> "chargenow.Protections":
+        return chargenow.Protections(hard_volts=float(self.cfg.charge_hard_volts or 150), cold_c=self.COLD_C,
+                                     hot_c=self.HOT_C)
+
+    def _cn_paused(self) -> bool:
+        return self.cfg.charge_mode != "on" or not getattr(self, "_live_mode", False)
+
+    def charge_now_tick(self, r: Reading | None, grid_now: str | None = None) -> dict:
+        """Once a reading: the request's objective and status. Writes nothing to the inverter."""
+        tel = chargenow.Telemetry.from_reading(r, grid_on=(grid_now or self.state.grid) == "on"
+                                               and getattr(self, "_grid_bad", None) != "frequency")
+        obj = self.cn.objective(tel, self._cn_protections(), paused=self._cn_paused())
+        self._cn_obj, self._cn_tel = obj, tel
+        self._charge_now_events()
+        return obj
+
+    def _charge_now_events(self) -> None:
+        for e in self.cn.drain():
+            what = "charge_now_" + e["kind"]
+            changed = [{"key": "CHARGE_NOW", "old": None, "new": e.get("status") or e["kind"]}]
+            detail = ", ".join(f"{k}={e[k]}" for k in ("minutes", "reason", "why", "by") if e.get(k) is not None)
+            self.control_action(what, e.get("by") or e.get("source") or "bot", changed, detail, request_id=e.get("id"))
+
+    def charge_now_priority(self) -> bool:
+        return bool((getattr(self, "_cn_obj", None) or {}).get("priority"))
+
+    def charge_now_refresh(self, why: str = "") -> None:
+        """After a pause / restore: show the request as blocked ("bot paused") at once; it keeps its own expiry."""
+        r = self._cache[1] if getattr(self, "_cache", None) else None
+        try:
+            self.charge_now_tick(r)
+        except Exception as e:
+            log.debug("charge now refresh (%s): %s", why, e)
+
+    def charge_now_request(self, minutes, source: str, rid: str | None = None) -> dict:
+        import secrets
+        src = source if source in chargenow.SOURCES else "widget"
+        req = self.cn.request(rid or secrets.token_hex(6), minutes, src)
+        self.charge_now_refresh("request")
+        self.write_live()
+        return self.charge_now_live(self._cache[1] if self._cache else None) or {"id": req.id, "status": req.status}
+
+    def charge_now_cancel(self, source: str, rid: str | None = None) -> bool:
+        ok = self.cn.cancel(rid, source=source if source in chargenow.SOURCES else "widget")
+        self._charge_now_events()
+        self._cn_obj = {"priority": False, "status": "cancelled"} if ok else getattr(self, "_cn_obj", None)
+        self.write_live()
+        return ok
+
+    def charge_now_live(self, r: Reading | None = None) -> dict | None:
+        tel = getattr(self, "_cn_tel", None)
+        return self.cn.live(self.cfg.lang, tel)
+
+    def charge_now_text(self) -> str:
+        uk = self.cfg.lang == "uk"
+        d = self.charge_now_live()
+        if not d:
+            return "⚡ Зарядити зараз: оберіть час" if uk else "⚡ Charge now: pick a time"
+        return "⚡ " + d["text"]
+
+    def charge_now_kb(self):
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+        uk = self.cfg.lang == "uk"
+        row = [InlineKeyboardButton(f"⚡ {m} хв" if uk else f"⚡ {m} min", callback_data=f"cn:{m}")
+               for m in chargenow.CHOICES]
+        rows = [row]
+        d = self.charge_now_live()
+        if d and d.get("active"):
+            rows.append([InlineKeyboardButton("✖️ Скасувати" if uk else "✖️ Cancel", callback_data="cn:cancel")])
+        return InlineKeyboardMarkup(rows)
+
+    async def cmd_charge_now(self, update, context) -> None:
+        uid = update.effective_user.id if update.effective_user else None
+        if uid not in self.state.owners and update.effective_chat.id not in self.state.owners:
+            return await self.deny(update)
+        arg = (context.args[0].lower() if getattr(context, "args", None) else "")
+        if arg.isdigit():
+            self.charge_now_request(int(arg), "telegram")
+        elif arg in ("cancel", "off", "стоп"):
+            self.charge_now_cancel("telegram")
+        await update.effective_message.reply_html(html.escape(self.charge_now_text()), reply_markup=self.charge_now_kb())
+
+    async def on_charge_now(self, update, context) -> None:
+        q = update.callback_query
+        uid = update.effective_user.id if update.effective_user else None
+        if uid not in self.state.owners:
+            return await q.answer(self.t["restore_owner_only"], show_alert=True)
+        arg = q.data.split(":", 1)[1]
+        if arg == "menu":
+            await q.answer()
+            return await q.message.reply_html(html.escape(self.charge_now_text()), reply_markup=self.charge_now_kb())
+        if arg == "cancel":
+            self.charge_now_cancel("telegram")
+        else:
+            self.charge_now_request(int(arg), "telegram")
+        await q.answer()
+        await q.edit_message_text(html.escape(self.charge_now_text()), parse_mode="HTML", reply_markup=self.charge_now_kb())
+
+    async def _h_charge_now(self, context, text: str):
+        try:
+            body = json.loads(text) if text.strip() else {}
+        except ValueError:
+            return "failed", "bad json"
+        if not isinstance(body, dict):
+            return "failed", "bad json"
+        d = self.charge_now_request(body.get("minutes", chargenow.DEFAULT_MINUTES), _req_source(text, "widget"),
+                                    str(body.get("id") or "") or None)
+        return "applied", (None if d.get("status") != "blocked" else d.get("reason_text"))
+
+    async def _h_charge_now_cancel(self, context, text: str):
+        try:
+            body = json.loads(text) if text.strip() else {}
+        except ValueError:
+            body = {}
+        rid = str(body.get("request_id") or "") or None if isinstance(body, dict) else None
+        ok = self.charge_now_cancel(_req_source(text, "widget"), rid)
+        return ("applied", None) if ok else ("ignored", "no active charge-now request")
+
+    # ---- grid-limit presets ----------------------------------------------------------------------------------
+    def grid_preset_live(self) -> dict:
+        top = float(self.cfg.grid_limit_kw or 0)
+        presets = [x for x in (2, 3, 4.5, 6.3) if not top or x <= top]
+        return {"value": self.cfg.grid_preset_kw or 0, "presets": presets, "limit_kw": top or None,
+                "effective_kw": min(top or 99, self.cfg.grid_preset_kw or 99) if (top or self.cfg.grid_preset_kw) else None,
+                "key": "GRID_PRESET_KW"}
+
+    # ---- measured history (input source, daily kWh) ----------------------------------------------------------
+    def record_measured(self, r: Reading, at: float, now: float) -> None:
+        try:
+            age = max(0.0, now - r.collected_at) if r.collected_at else None
+            if self.history.add_input_sample(at, r, age) is not None:
+                day = datetime.fromtimestamp(at, self.cfg.tz).strftime("%Y-%m-%d")
+                self.history.set_energy_daily(day, r.number("DailyEnergyPurchased"), r.number("DailyChargingEnergy"),
+                                              r.number("DailyDischargingEnergy"))
+        except Exception as e:
+            log.debug("measured history: %s", e)
+
+    def measured_live(self) -> dict:
+        now = time.time()
+        return {"input_24h_min": self.history.input_summary(now - 86400), "days": self.history.energy_days(7),
+                "controls": [{k: e[k] for k in ("ts", "kind", "mode", "actor", "setting", "old", "new", "order_id")}
+                             for e in self.history.control_events(now - 86400, 15)]}
+
+    def outage_keeps_max(self, need_preset: bool = False) -> bool:
+        """B4 (2026-12-17): in grid-limit mode with a soft-start preset, an outage no longer drops Max A Charge to
+        5 A. The inverter's own grid limit is preset low (GRID_SOFT_KW) while the grid is off and acts the instant the
+        relay closes, so the short windows after a reconnect (often only a minute between F56 alarms) can charge at
+        what the grid limit allows instead of ~3.5 A. Every other protection stays: soft start, dip rule, trips."""
+        cfg = self.cfg
+        ok = (cfg.charge_strategy == "grid_limit" and cfg.charge_mode == "on" and bool(cfg.grid_soft_kw)
+              and cfg.charge_setting == "max")
+        if ok and need_preset:                         # the preset must really be in place, else the 5 A rule stays
+            ok = bool(self._gl_state().get("soft"))
+        return ok
+
     def grid_limit_summary(self) -> dict | None:
         if self.cfg.charge_strategy not in ("grid_dry", "grid_limit"):
             return None
@@ -2324,12 +2716,15 @@ class GridBot:
         uk = self.cfg.lang == "uk"
         was = self.cfg.charge_mode
         self.cfg.charge_mode = "test"
+        self.cancel_read_back(f"pause ({why})")                # B1: a pause cancels pending resends
+        self.charge_now_refresh("pause")                         # a ⚡ request shows "blocked: bot paused"
         safeio.write_json(self._pause_file, {"paused_at": time.time(), "why": why})
         if getattr(self, "_nudge", None):
             self._nudge = None
             self._nudge_file().unlink(missing_ok=True)
         self.record_change("manual" if why == "manual" else "pause", why,
-                           [{"key": "AUTO", "old": was == "on", "new": False}], None, revertable=False)
+                           [{"key": "AUTO", "old": was == "on", "new": False}], None, revertable=False, kind="control",
+                           extra={"detail": detail} if detail else None)
         log.warning("Charge control paused (%s) %s: nothing written to the inverter", why, detail)
         self.write_live()
         return ((f"✋ Я перестав керувати зарядкою{(': ' + detail) if detail else ''}. На інверторі нічого не змінював: "
@@ -2341,6 +2736,8 @@ class GridBot:
         """The owner changed Max A Charge himself (Deye app / inverter screen): stop steering, write nothing."""
         if self.cfg.charge_mode != "on" or self.cfg.charge_setting != "max" or self._applied_amps is None:
             return
+        if self.hold_reason():
+            return                                     # F56 hold: our orders are held, the reading proves nothing
         if now - getattr(self, "_manual_checked", 0) < self.MANUAL_CHECK_SECONDS:
             return
         if time.time() - (self._applied_at or 0) < 330:      # our own order may still be landing
@@ -2357,6 +2754,16 @@ class GridBot:
         mv = getattr(self, "_max_verified", None) or {}
         if mv.get("amps") == self._applied_amps and mv.get("ok") is False:
             return                                     # our own order did not land: verify_max handles it
+        if getattr(self, "_verify_pending", None) == self._applied_amps:
+            return                                     # the read-back of our own order is still running
+        # B3 (Dec 16 20:39): the inverter still showed the bot's own earlier value (5 A) because its newer order (95 A)
+        # had not landed. A value the bot itself wrote recently, while the newest one is unconfirmed, is not a manual change.
+        confirmed = (mv.get("ok") is True and mv.get("amps") == self._applied_amps
+                     and mv.get("at", 0) >= (self._applied_at or 0))
+        if not confirmed and int(cur) in self._own_recent_writes():
+            log.info("Max A Charge reads %s A, the bot's own earlier value (newest %s A not confirmed yet): not manual",
+                     cur, self._applied_amps)
+            return
         if abs(int(cur) - int(self._applied_amps)) >= 5:
             uk = self.cfg.lang == "uk"
             msg = await self.pause_control(context, "manual", (f"Max A Charge на інверторі змінено вручну: {int(cur)} А "
@@ -2393,6 +2800,7 @@ class GridBot:
         what the house takes now. None when no limit is set."""
         if not self.cfg.grid_limit_kw:
             return None
+        lim_kw = min(self.cfg.grid_limit_kw, self.cfg.grid_preset_kw or self.cfg.grid_limit_kw)
         b = battery_info(r, self.cfg)
         charging = -b.power if b.power is not None and b.power < 0 else 0.0
         grid = r.number(self.cfg.grid_power_key)
@@ -2400,7 +2808,7 @@ class GridBot:
         volts = r.number(self.cfg.battery_voltage_key) or 52.0
         if not 40 <= volts <= 60:
             volts = 52.0
-        spare = self.cfg.grid_limit_kw * 1000 - house
+        spare = lim_kw * 1000 - house
         return max(5, int(spare / volts // 5 * 5))   # never below 5 A, even at the cap
 
     async def steer_charge(self, context, d: Decision | None, r: Reading, v: float, at: float) -> None:
@@ -2475,17 +2883,27 @@ class GridBot:
                 k = round(wh * u["soc"] / 100 / 1000, 2) if wh else None
                 st_kwh += k or 0
                 st_list.append({"name": u.get("name"), "soc": u.get("soc"), "kwh": k})
-        h = secs / 3600 if secs else None
         uk = self.cfg.lang == "uk"
+        ho = self.house_off(r)
+        on_secs = secs
+        if ho and ho.get("seconds"):
+            secs, basis = ho["seconds"], "house_off"
+        h = secs / 3600 if secs else None
         text = None
-        if h is not None:
+        if ho:
+            text = ho["text"]
+            if on_secs:
+                text += (f" · якщо увімкнути будинок: ≈ {fmt_duration(on_secs, self.t)}" if uk else
+                         f" · with the house back on: ≈ {fmt_duration(on_secs, self.t)}")
+        elif h is not None:
             d = fmt_duration(secs, self.t)
             if self.state.grid == "off":                      # already on battery: say how long is left
                 text = f"Батареї вистачить ще на ≈ {d}" if uk else f"Battery lasts ≈ {d} more"
             else:
                 text = f"Якщо світло зникне зараз: ≈ {d}" if uk else f"If the grid drops now: ≈ {d}"
         return {"hours": round(h, 1) if h is not None else None, "text": text, "soc": b.soc,
-                "usable_kwh": round(usable, 2), "basis": basis,
+                "usable_kwh": round(usable, 2), "basis": basis, "house_off": ho,
+                "if_on_hours": round(on_secs / 3600, 1) if ho and on_secs else None,
                 "level": None if h is None else "good" if h >= 8 else "ok" if h >= 4 else "low",
                 "stations": st_list, "stations_kwh": round(st_kwh, 2) if st_list else None}
 
@@ -2782,6 +3200,9 @@ class GridBot:
     def charge_status_line(self, v: float | None) -> str | None:
         """What the ramp is waiting for right now, e.g. 'Чекаю: ≥ 165 В ще 3 хв → 55 А'."""
         r = self.ramp
+        hl = self.hold_live()
+        if hl:
+            return hl["text"]                          # F56 hold: nothing is sent until the alarm clears
         if not r or v is None or self.state.grid != "on":
             return None
         uk = self.cfg.lang == "uk"
@@ -2856,6 +3277,10 @@ class GridBot:
                     log.warning("Grid charge current alongside max: %s", e2)
             else:
                 res = await self.deye.set_grid_charge(sn, d.amps)
+        except OrderHeld as e:
+            self._applied_amps = None          # not sent: after the hold the next reading sends the current again
+            log.info("Charge current %s A not sent: %s", d.amps, e)
+            return
         except Exception as e:
             log.warning("Set charge current failed: %s", e)
             self.ramp.level = max(0, d.level - 1) if d.reason == "up" else d.level
@@ -2865,6 +3290,7 @@ class GridBot:
                 await self.notify_owners(context, t["ch_fail"].format(a=a, e=html.escape(str(e))))
             return
         self._set_fails = 0
+        self._note_own_write(int(d.amps))
         log.info("Set %s %s A -> %s", "Max A Charge" if self.cfg.charge_setting == "max" else "grid charge", d.amps, res)
         if self.cfg.charge_setting == "max" and getattr(context, "application", None):
             self._verify_seq = getattr(self, "_verify_seq", 0) + 1
@@ -2881,6 +3307,26 @@ class GridBot:
 
     VERIFY_DELAYS = (60, 60, 120)         # seconds: Deye's read-back lags 20-60 s, so don't resend sooner
 
+    OWN_WRITE_MEMORY = 1800
+
+    def _note_own_write(self, amps: int) -> None:
+        w = getattr(self, "_own_writes", None) or []
+        now = time.time()
+        self._own_writes = [x for x in w if now - x[0] < self.OWN_WRITE_MEMORY][-30:] + [(now, int(amps))]
+
+    def _own_recent_writes(self) -> set:
+        now = time.time()
+        return {a for t, a in (getattr(self, "_own_writes", None) or []) if now - t < self.OWN_WRITE_MEMORY}
+
+    def cancel_read_back(self, why: str) -> None:
+        """B1 (2026-12-17): a pause or a restore drops any pending Max A read-back, so it can't resend the bot's
+        value over the owner's settings (seen 19:38:52 and 20:44:18 on Dec 16)."""
+        pending = getattr(self, "_verify_pending", None)
+        self._verify_seq = getattr(self, "_verify_seq", 0) + 1
+        self._verify_pending = None
+        if pending is not None:
+            log.info("Max A read-back of %s A dropped: %s", pending, why)
+
     def _read_back(self, context, amps: int) -> None:
         """Every Max A Charge we send is read back from the inverter (and resent if it did not land), so a lost
         order can't look like the owner's manual change later."""
@@ -2889,30 +3335,49 @@ class GridBot:
         self._verify_seq = getattr(self, "_verify_seq", 0) + 1
         context.application.create_task(self.verify_max(context, int(amps), self._verify_seq))
 
+    def _verify_alive(self, seq: int) -> bool:
+        """The read-back still matters: no newer order, no pause/restore since, the bot still steers, no F56 hold."""
+        return seq == getattr(self, "_verify_seq", 0) and self.cfg.charge_mode == "on" and not self.hold_reason()
+
     async def verify_max(self, context, amps: int, seq: int) -> None:
-        """Read Max A Charge back from the inverter; send it again if it did not land; tell the owner if it never does."""
+        """Read Max A Charge back from the inverter; send it again if it did not land; tell the owner if it never does.
+        Never resends once the bot is paused or the owner's settings were restored (B1)."""
+        with order_source("readback"):
+            await self._verify_max(context, amps, seq)
+
+    async def _verify_max(self, context, amps: int, seq: int) -> None:
         sn = None
+        self._verify_pending = amps
         for i, delay in enumerate(self.VERIFY_DELAYS):
             await asyncio.sleep(delay * self._verify_scale)
-            if seq != getattr(self, "_verify_seq", 0):
-                return                                  # a newer change is on its way: that one gets checked
+            if not self._verify_alive(seq):
+                if self.cfg.charge_mode != "on" and seq == getattr(self, "_verify_seq", 0):
+                    log.info("Max A read-back of %s A dropped: charge control is %s", amps, self.cfg.charge_mode)
+                    self._verify_pending = None
+                return                                  # a newer change is on its way, or the bot stopped steering
             try:
                 sn = sn or await self.ensure_sn()
                 cur = (await self.deye.read_battery(sn)).get("maxChargeCurrent")
             except Exception as e:
                 log.warning("Max A Charge read-back failed: %s", e)
                 continue
-            if seq != getattr(self, "_verify_seq", 0):
-                return                                  # the ramp moved on meanwhile: the newer value is checked
+            if not self._verify_alive(seq):
+                return                                  # the ramp moved on meanwhile, or a pause/restore came in
             if cur is not None and int(cur) == amps:
                 log.info("Max A Charge verified: %s A on the inverter", cur)
                 self._max_verified = {"amps": amps, "at": time.time(), "ok": True}
+                self._verify_pending = None
                 return
             log.warning("Max A Charge is %s A, expected %s A: sending again (%d)", cur, amps, i + 1)
+            if not self._verify_alive(seq):
+                return
             try:
                 await self.deye.set_battery_param(sn, "MAX_CHARGE_CURRENT", amps)
             except Exception as e:
                 log.warning("Resend Max A Charge failed: %s", e)
+        if not self._verify_alive(seq):
+            return
+        self._verify_pending = None
         self._max_verified = {"amps": amps, "at": time.time(), "ok": False}
         self._applied_amps = None                       # the next reading tries again
         await self.notify_owners(context, ("⚠️ Інвертор не прийняв Max A Charge = {a} А (перевірив 3 рази). Спробую ще." if
@@ -3009,16 +3474,31 @@ class GridBot:
             amps = int(os.getenv("CHARGE_RESTORE_AMPS").strip())  # Deye does not report it on every model
         return on, amps
 
-    async def restore_settings(self) -> str:
-        """Stop real changes and put back the settings saved before the first one."""
+    async def restore_settings(self, source: str = "telegram") -> str:
+        """Stop real changes and put back the settings saved before the first one. source: who asked (widget,
+        miniapp, telegram, hub, watchdog): logged with every order (B2)."""
+        with order_source(source):
+            if source in REQUEST_SOURCES:              # the owner's own restore still works during the F56 hold
+                with control_log.allow_during_hold():
+                    return await self._restore_settings(source)
+            return await self._restore_settings(source)
+
+    async def _restore_settings(self, source: str) -> str:
         t = self.t
+        was = self.cfg.charge_mode
         self.cfg.charge_mode = "test"
-        safeio.write_json(self._pause_file, {"paused_at": time.time()})
+        self.cancel_read_back(f"restore by {source}")          # B1: nothing may resend over the restore
+        self._restored_at = time.time()
+        safeio.write_json(self._pause_file, {"paused_at": time.time(), "why": "restore", "source": source})
+        self.charge_now_refresh("restore")
         sn = await self.ensure_sn()
         on, amps = self._backup_grid_amps()
         done = []
+        old_max = self._backup_value("battery", "maxChargeCurrent")
+        self.control_action("restore", source, [{"key": "AUTO", "old": was == "on", "new": False},
+                                                {"key": "MAX_CHARGE_CURRENT", "old": self._applied_amps,
+                                                 "new": int(old_max) if old_max is not None else None}])
         try:
-            old_max = self._backup_value("battery", "maxChargeCurrent")
             if old_max is not None:                    # the ramp drives Max A Charge: always put the original back
                 await self.deye.set_battery_param(sn, "MAX_CHARGE_CURRENT", int(old_max))
                 done.append(t["auto_max"].format(a=int(old_max)))
@@ -3042,17 +3522,39 @@ class GridBot:
         from telegram import InlineKeyboardButton, InlineKeyboardMarkup
         return InlineKeyboardMarkup([
             [InlineKeyboardButton(self.ramp_reset_label(), callback_data="ramp_reset")],
+            [InlineKeyboardButton("⚡ Зарядити зараз…" if self.cfg.lang == "uk" else "⚡ Charge now…", callback_data="cn:menu")],
             [InlineKeyboardButton(self.t["restore_btn"], callback_data="restore?")]])
 
     def ramp_reset_label(self) -> str:
         a = self.ramp.amps_for(0) if self.ramp else self.cfg.charge_min_amps
         return f"🔁 Почати зарядку з {a} А" if self.cfg.lang == "uk" else f"🔁 Restart charging from {a} A"
 
-    async def reset_ramp(self, context) -> str:
+    async def reset_ramp(self, context, source: str = "telegram") -> str:
         """Owner's button: forget the climb and start again from CHARGE_MIN_AMPS, 5 A steps up from there."""
+        with order_source(source):
+            return await self._reset_ramp(context, source)
+
+    RESET_DEDUP_S = 90        # repeated taps within this time send no new order (Dec 16: five 5 A orders in a minute)
+
+    async def _reset_ramp(self, context, source: str) -> str:
         uk = self.cfg.lang == "uk"
         if not self.ramp:
             return "Автокерування зарядкою вимкнене" if uk else "Charge control is off"
+        now = time.time()
+        a0 = self.ramp.amps_for(0)
+        last = getattr(self, "_ramp_reset_at", 0.0)
+        repeat = now - last < self.RESET_DEDUP_S and self._applied_amps == a0
+        self._ramp_reset_at = now
+        gl = self.cfg.charge_strategy == "grid_limit" and self.cfg.charge_mode == "on"
+        hold_s = max(5.0, float(self.cfg.charge_hold_minutes or 5)) * 60
+        if gl:
+            # B3: in grid-limit mode the fixed Max A rule must not undo this on the next tick: hold the start value
+            # for one pause window, then the grid limit (it guards the grid draw in this mode) takes over again
+            g = self._gl_state()
+            g["hold"] = {"amps": a0, "until": now + hold_s, "source": source}
+        self.control_action("ramp_reset", source, [{"key": "CHARGE_RAMP", "old": self._applied_amps, "new": a0}],
+                            ("repeat tap: no new order; " if repeat else "")
+                            + (f"grid-limit hold {int(hold_s / 60)} min" if gl else ""))
         r = self.ramp
         r.level, r.changed_at = 0, time.time()
         r.samples.clear()
@@ -3070,7 +3572,15 @@ class GridBot:
         if self._cache:
             vs = grid_voltages(self._cache[1], self.cfg.voltage_keys)
             v = max(vs.values()) if vs else 0.0
+        if repeat:                                     # Dec 16: five taps = five 5 A orders; one is enough
+            return (f"Вже почав з {a} А {int(now - last)} с тому: нову команду не надсилаю" if uk else
+                    f"Already started from {a} A {int(now - last)} s ago: no new order sent")
         await self.apply_charge(context, Decision(0, a, "reset", v))
+        if gl:
+            mins = int(hold_s / 60)
+            return (f"Почав спочатку: {a} А на {mins} хв, далі зарядку знову веде ліміт мережі "
+                    f"({self._gl_state()['kw']:g} кВт)" if uk else
+                    f"Started over: {a} A for {mins} min, then the grid limit leads again ({self._gl_state()['kw']:g} kW)")
         return (f"Почав спочатку: {a} А, далі по 5 А з паузами" if uk else
                 f"Started over: {a} A, then 5 A steps with pauses")
 
@@ -3080,14 +3590,14 @@ class GridBot:
         if uid not in self.state.owners:
             return await q.answer(self.t["restore_owner_only"], show_alert=True)
         await q.answer()
-        msg = await self.reset_ramp(context)
+        msg = await self.reset_ramp(context, "telegram")
         await update.effective_message.reply_html(html.escape(msg))
 
     async def cmd_ramp_reset(self, update, context) -> None:
         uid = update.effective_user.id if update.effective_user else None
         if uid not in self.state.owners and update.effective_chat.id not in self.state.owners:
             return await self.deny(update)
-        await update.effective_message.reply_html(html.escape(await self.reset_ramp(context)))
+        await update.effective_message.reply_html(html.escape(await self.reset_ramp(context, "telegram")))
 
     # ---- widget settings (settings.json schema + settings.request) ----------------------
     def write_settings_json(self, force: bool = False) -> None:
@@ -3131,7 +3641,7 @@ class GridBot:
         except ValueError:
             body = None
         changes = body.get("changes") if isinstance(body, dict) else None
-        res = await self.apply_settings(context, changes)
+        res = await self.apply_settings(context, changes, source=_req_source(text, "widget"))
         return ("applied" if res["ok"] else "failed"), res.get("error")
 
     async def apply_settings(self, context, changes, source: str = "widget") -> dict:
@@ -3152,6 +3662,10 @@ class GridBot:
             merged = {k: settings.current(self, k) for k in self.RAMP_KEYS}
             merged.update({k: v for k, v in clean.items() if k in self.RAMP_KEYS})
             settings.check_combo(merged)
+            if clean.get("GRID_PRESET_KW"):
+                top = float(clean.get("GRID_LIMIT_KW", self.cfg.grid_limit_kw) or 0)
+                if top and clean["GRID_PRESET_KW"] > top:
+                    raise ValueError(f"GRID_PRESET_KW: must not be above the grid draw limit ({top:g} kW)")
             snap = None
             if any(k in self.RAMP_KEYS or k in ("GRID_LIMIT_KW", "AUTO", "BMS_NUDGE")
                    or settings._item(k)[6].get("affects_inverter") for k in clean):
@@ -3168,12 +3682,13 @@ class GridBot:
                     if v:
                         self._pause_file.unlink(missing_ok=True)
                         self.cfg.charge_mode, self._limit_applied = "on", False
+                        self.control_action("auto_on", source, [{"key": "AUTO", "old": False, "new": True}])
                     else:
-                        await self.pause_control(context, "owner")   # manual: nothing written to the inverter
+                        await self.pause_control(context, source if source in REQUEST_SOURCES else "owner")
                 else:
                     settings.set_cfg(self.cfg, k, v)
                     restart = restart or bool(settings._item(k)[6].get("restart"))
-                if k == "GRID_LIMIT_KW":
+                if k in ("GRID_LIMIT_KW", "GRID_PRESET_KW"):
                     self._limit_applied = False
                 res["changed"].append({"key": k, "old": old, "new": v})
                 lines.append(f"• {settings._item(k)[4 if uk else 5]}: {old} → {v}")
@@ -3226,12 +3741,14 @@ class GridBot:
         return "applied", None
 
     async def _h_ramp_reset(self, context, text: str):
-        await self.notify_owners(context, "🔁 " + html.escape(await self.reset_ramp(context)), silent=True, kind=None)
+        await self.notify_owners(context, "🔁 " + html.escape(await self.reset_ramp(context, _req_source(text, "widget"))),
+                                 silent=True, kind=None)
         return "applied", None
 
     # ---- request inbox: ids, no duplicates, survives restarts, one at a time -------------
     INBOX = ("charge_restore.request", "charge_bands.dismiss", "charge_bands.request",
-             "charge_ramp_reset.request", "settings.request", "bms_nudge.request", "settings_revert.request", "charge_pause.request")
+             "charge_ramp_reset.request", "settings.request", "bms_nudge.request", "settings_revert.request", "charge_pause.request",
+             "charge_now.request", "charge_now_cancel.request")
 
     async def inbox_one(self, context, name: str) -> None:
         if not hasattr(self, "inbox"):
@@ -3244,7 +3761,8 @@ class GridBot:
                    "charge_bands.request": self._h_bands, "charge_ramp_reset.request": self._h_ramp_reset,
                    "settings.request": self._h_settings, "bms_nudge.request": self._h_nudge,
                    "settings_revert.request": self._h_revert,
-                   "charge_pause.request": self._h_pause}[name]
+                   "charge_pause.request": self._h_pause,
+                   "charge_now.request": self._h_charge_now, "charge_now_cancel.request": self._h_charge_now_cancel}[name]
         try:
             status, err = await handler(context, text)
         except Exception as e:
@@ -3273,7 +3791,7 @@ class GridBot:
             return await q.edit_message_text(t["restore_cancel"])
         if not self._live_mode or self.cfg.charge_mode != "on":
             return await q.edit_message_text(t["auto_state_off"], parse_mode="HTML")
-        await q.edit_message_text(await self.restore_settings(), parse_mode="HTML")
+        await q.edit_message_text(await self.restore_settings("telegram"), parse_mode="HTML")
 
     # ---- one-tap actions under alerts (user 2026-12-14) --------------------------------------------
     def action_kb(self):
@@ -3311,7 +3829,8 @@ class GridBot:
         self._pause_file.unlink(missing_ok=True)
         self.cfg.charge_mode = "on"
         self._limit_applied = False
-        self.record_change("resume", "pause ended", [{"key": "AUTO", "old": False, "new": True}], None, revertable=False)
+        self.record_change("resume", "pause ended", [{"key": "AUTO", "old": False, "new": True}], None, revertable=False,
+                           kind="control")
         log.info("Timed pause over: charge control is back on")
         self.write_live()
         await self.notify_owners(context, "▶️ " + ("Пауза скінчилась: я знову керую зарядкою." if self.cfg.lang == "uk"
@@ -3324,7 +3843,7 @@ class GridBot:
     async def _h_restore(self, context, text: str):
         if not (self._live_mode and self.cfg.charge_mode == "on"):
             return "ignored", "charge control is not on"
-        await self.notify_owners(context, await self.restore_settings(), kind=None)
+        await self.notify_owners(context, await self.restore_settings(_req_source(text, "widget")), kind=None)
         return "applied", None
 
     async def cmd_auto(self, update, context) -> None:
@@ -3348,14 +3867,15 @@ class GridBot:
         await update.effective_message.reply_html(html.escape(await self.pause_control(context, "owner")))
 
     async def apply_grid_limit(self, context) -> None:
-        if self._limit_applied or not self.cfg.grid_limit_kw or self.cfg.charge_mode != "on":
+        if self._limit_applied or not self.cfg.grid_limit_kw or self.cfg.charge_mode != "on" or self.hold_reason():
             return
         if getattr(self, "_nudge", None) or self._nudge_file().exists():
             return                                     # a BMS nudge holds the limit low; it restores it itself
         self._limit_applied = True
         try:
-            await self.deye.set_peak_shaving(await self.ensure_sn(), int(self.cfg.grid_limit_kw * 1000))
-            log.info("Grid peak shaving set to %s kW", self.cfg.grid_limit_kw)
+            kw = min(self.cfg.grid_limit_kw, self.cfg.grid_preset_kw or self.cfg.grid_limit_kw)
+            await self.deye.set_peak_shaving(await self.ensure_sn(), int(kw * 1000))
+            log.info("Grid peak shaving set to %s kW", kw)
         except Exception as e:
             log.warning("Grid peak shaving failed: %s", e)
             await self.notify_owners(context, self.t["ch_fail"].format(a=f"{self.cfg.grid_limit_kw} kW limit", e=e))
@@ -3396,6 +3916,8 @@ class GridBot:
             if self._applied_amps is not None:
                 text += "\n" + t["ch_applied"].format(a=self.fmt_amps(self._applied_amps))
         live = self._live_mode and cfg.charge_mode == "on"
+        if self.hold_live():
+            text = html.escape(self.hold_live()["text"]) + "\n" + text
         await update.effective_message.reply_html(text, reply_markup=self.restore_kb() if live else None)
 
     async def check_battery(self, context, b: Battery, now: float) -> None:
@@ -4496,12 +5018,15 @@ class GridBot:
             back = self.schedule_power_back()
             assume_off_until = back or end            # no schedule: worst case, it stays off
         kw_cap = (self._gl_state().get("kw") if self.cfg.charge_strategy == "grid_limit" else None) or self.cfg.grid_limit_kw or 4
+        ho = self.house_off(r)                      # house switched off: this outage drains only the inverter's idle
         soc, pts, empty_at, full_at = b.soc, [], None, None
         t = now
         while t <= end:
             grid_off = (assume_off_until and t < assume_off_until) or any(a <= t < b_ for a, b_ in off)
             pts.append([round(t), round(soc, 1), 0 if grid_off else 1])
             load = (prof.watts(t, outage=bool(grid_off)) if prof.ready else None) or b.load or 500
+            if ho and assume_off_until and t < assume_off_until:
+                load = ho["idle_w"] * 0.95
             dt_h = step / 3600
             if grid_off:
                 soc -= load / 0.95 * dt_h / (kwh * 1000) * 100
@@ -5365,11 +5890,43 @@ class GridBot:
         ("sched", ("графік", "відключен", "schedule", "outage")),
     )
 
+    def house_off(self, r: Reading | None, now: float | None = None) -> dict | None:
+        """On battery, the house draws ~0 W while the inverter output is still on: someone switched the house off
+        to save the battery (seen 2026-12-16 at 16% and 2026-12-17 at 23%). Then the battery only feeds the
+        inverter itself, so it lasts days, not hours. Read-only: nothing is switched by the bot."""
+        now = now or time.time()
+        if r is None or self.state.grid != "off":
+            self._house_off_at = None
+            return None
+        b = battery_info(r, self.cfg)
+        outv = r.number("LoadVoltageL1L2") or r.number("LoadVoltage")
+        if b.load is None or b.load >= self.HOUSE_OFF_W or not outv or outv < 180:
+            self._house_off_at = None
+            return None
+        if not getattr(self, "_house_off_at", None):
+            self._house_off_at = now
+        if now - self._house_off_at < self.HOUSE_OFF_MIN * 60:
+            return None
+        kwh = battery_kwh(r, self.cfg)
+        idle = b.power if b.power is not None and 20 < b.power < 400 else self.IDLE_W
+        secs = (kwh * 1000 * max(0.0, (b.soc or 0) - self.cfg.battery_empty) / 100 / idle * 3600) if kwh and b.soc is not None else None
+        uk = self.cfg.lang == "uk"
+        text = (f"Будинок вимкнено з {self.clock(self._house_off_at)}: батарея живить лише інвертор (~{idle:.0f} Вт)"
+                if uk else f"House switched off since {self.clock(self._house_off_at)}: the battery only runs the inverter "
+                f"(~{idle:.0f} W)")
+        if secs:
+            text += (f", вистачить ≈ {fmt_duration(secs, self.t)}" if uk else f", lasts ≈ {fmt_duration(secs, self.t)}")
+        return {"since": self._house_off_at, "idle_w": round(idle), "seconds": round(secs) if secs else None,
+                "text": text}
+
     def learned_runtime(self, r: Reading) -> float | None:
         """Seconds the battery lasts from now at the learned load for each coming hour (outage-time load)."""
         b, kwh = battery_info(r, self.cfg), battery_kwh(r, self.cfg)
         if b.soc is None or not kwh:
             return None
+        ho = self.house_off(r)
+        if ho and ho.get("seconds"):
+            return float(ho["seconds"])               # the house is off: only the inverter's idle draw
         try:
             prof = self.get_profile()
             if not prof.ready:
@@ -6358,6 +6915,7 @@ class GridBot:
         app.add_handler(CommandHandler("chart", self.cmd_chart))
         app.add_handler(CommandHandler("charge", self.cmd_charge))
         app.add_handler(CommandHandler("auto", self.cmd_auto))
+        app.add_handler(CommandHandler("chargenow", self.cmd_charge_now))
         app.add_handler(CommandHandler("restart_charge", self.cmd_ramp_reset))
         app.add_handler(CallbackQueryHandler(self.on_ramp_reset, pattern="^ramp_reset$"))
         app.add_handler(CommandHandler(["invite", "add"], self.cmd_invite))
@@ -6405,6 +6963,7 @@ class GridBot:
         app.add_handler(MessageHandler(filters.Text([TEXTS["uk"]["btn_more"], TEXTS["en"]["btn_more"]]), self.cmd_menu))
         app.add_handler(CallbackQueryHandler(self.on_restore, pattern=r"^restore"))
         app.add_handler(CallbackQueryHandler(self.on_pause1h, pattern=r"^pause1h$"))
+        app.add_handler(CallbackQueryHandler(self.on_charge_now, pattern=r"^cn:(\d{1,3}|cancel|menu)$"))
         app.add_handler(CommandHandler(["schedule", "grafik"], self.cmd_schedule))
         app.add_handler(CommandHandler("users", self.cmd_users))
         app.add_handler(CommandHandler("health", self.cmd_health))

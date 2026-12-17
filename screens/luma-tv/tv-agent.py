@@ -4,6 +4,10 @@
 1. Toasts: polls the local hub every 15 s. When the air-raid alert or the grid changes state, and the new
    state holds for 2 polls in a row, shows a small system toast on the TV via Luma's ToastReceiver.
    No toast at startup for a state that is already current. Quiet hours 23:00-07:00: only an alert start.
+   Delivery (Outbox, one per screen): one slot, the newest toast replaces a queued older one; a toast older than
+   15 s is dropped instead of shown (the event time also rides along as "at", so the TV drops it too); a send that
+   may have reached the screen is never repeated. Sent/dropped counts go to the log.
+   Outage toast: battery %, how long it lasts, the scheduled return; restore: «Світло є» and the next planned outage.
 2. Watchdog: keeps adb connected (tv-connect.sh) and, if Luma's process is gone while the TV is awake and the
    Google home screen is in front, starts it again, with backoff. Never reboots the TV and never sends power/CEC commands.
 
@@ -24,9 +28,13 @@ POLL = 15
 BRIDGE = "dev.luma.tv.local/dev.luma.tv.local.SafeHomeService"
 
 log = logging.getLogger("tv-agent")
-h = logging.handlers.RotatingFileHandler(os.path.join(HOME, "Library/Logs/luma-tv-agent.log"), maxBytes=512_000, backupCount=2)
-h.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
-log.addHandler(h); log.setLevel(logging.INFO)
+MAX_AGE = 15            # seconds: an older toast is stale news, dropped instead of shown
+
+
+def setup_log():
+    h = logging.handlers.RotatingFileHandler(os.path.join(HOME, "Library/Logs/luma-tv-agent.log"), maxBytes=512_000, backupCount=2)
+    h.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
+    log.addHandler(h); log.setLevel(logging.INFO)
 
 
 def adb(*args, timeout=15):
@@ -80,19 +88,133 @@ def short_threats(a):
     return ", ".join(names[:2]) + (f" +{len(names) - 2}" if len(names) > 2 else "")
 
 
-def toast(kind, text, dim=False):
-    safe = text.replace("'", "’")
-    cmd = f"am broadcast -n {PKG}/.ToastReceiver --es kind {kind} --es text '{safe}'" + (" --ez dim true" if dim else "")
-    code, _ = adb("shell", cmd)
-    log.info("toast %s %s (%s)", kind, text, "ok" if code == 0 else "failed")
-    # The projector too, when it is reachable (dev.luma.proj); never blocks the TV toast.
+def broadcast(component, t):
+    """The am broadcast line for one toast (dict: kind, text, sub, at, dim). Quotes are made safe for the shell."""
+    q = lambda x: "'" + str(x).replace("'", "’").replace("\n", " ") + "'"  # noqa: E731
+    cmd = f"am broadcast -n {component} --es kind {t['kind']} --es text {q(t['text'])}"
+    if t.get("sub"):
+        cmd += f" --es sub {q(t['sub'])}"
+    if t.get("at"):
+        cmd += f" --el at {int(t['at'] * 1000)}"
+    return cmd + (" --ez dim true" if t.get("dim") else "")
+
+
+def tv_send(t):
+    code, _ = adb("shell", broadcast(f"{PKG}/.ToastReceiver", t))
+    return code == 0
+
+
+def proj_ready():
     try:
         subprocess.run([ADB, "connect", PROJ], capture_output=True, timeout=5)
-        pcmd = f"am broadcast -n dev.luma.proj/.ToastReceiver --es kind {kind} --es text '{safe}'"
-        r = subprocess.run([ADB, "-s", PROJ, "shell", pcmd], capture_output=True, timeout=8)
-        log.info("projector toast %s (%s)", kind, "ok" if r.returncode == 0 else "failed")
+        r = subprocess.run([ADB, "-s", PROJ, "get-state"], capture_output=True, text=True, timeout=5)
+        return r.returncode == 0 and "device" in r.stdout
     except Exception:
-        pass
+        return False
+
+
+def proj_send(t):
+    try:
+        r = subprocess.run([ADB, "-s", PROJ, "shell", broadcast("dev.luma.proj/.ToastReceiver", t)], capture_output=True, timeout=8)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
+class Outbox:
+    """One screen's toast slot. put() replaces whatever waits there (the newest state wins); flush() shows it when the
+    screen is reachable, drops it once it is older than MAX_AGE, and never sends the same toast twice: a send that
+    failed may still have reached the screen, so it is not retried."""
+    def __init__(self, name, ready, send, clock=time.time):
+        self.name, self.ready, self.send, self.clock = name, ready, send, clock
+        self.slot = None
+        self.sent = self.dropped = self.failed = 0
+
+    def put(self, kind, text, sub="", dim=False, at=None):
+        if self.slot is not None:
+            self.dropped += 1
+            log.info("%s toast replaced by a newer one: %s -> %s", self.name, self.slot["kind"], kind)
+        self.slot = {"kind": kind, "text": text, "sub": sub, "dim": dim, "at": self.clock() if at is None else at}
+
+    def flush(self):
+        t = self.slot
+        if t is None:
+            return None
+        if self.clock() - t["at"] > MAX_AGE:
+            self.slot = None; self.dropped += 1
+            log.info("%s toast dropped (older than %ss): %s; %s", self.name, MAX_AGE, t["kind"], self.status())
+            return "dropped"
+        if not self.ready():
+            return None                       # keep it: maybe the screen is back within MAX_AGE
+        self.slot = None                      # from here on it may reach the screen: never sent again
+        ok = self.send(t)
+        if ok:
+            self.sent += 1
+        else:
+            self.failed += 1
+        log.info("%s toast %s %s%s (%s); %s", self.name, t["kind"], t["text"], " / " + t["sub"] if t.get("sub") else "",
+                 "ok" if ok else "failed", self.status())
+        return "sent" if ok else "failed"
+
+    def status(self):
+        return f"{self.name}: sent {self.sent}, dropped {self.dropped}, failed {self.failed}"
+
+
+def _hm(m):
+    return f"{m // 60 % 24:02d}:{m % 60:02d}"
+
+
+def sched_spans(d):
+    """Today's + tomorrow's planned outages from the hub's schedule as merged [start, end] minutes from today 00:00."""
+    s = (d or {}).get("schedule") or {}
+    today, tomorrow = s.get("today"), s.get("tomorrow")
+    if not isinstance(today, list):
+        return None, False
+    spans = sorted([(a, b) for a, b in today] + [(a + 1440, b + 1440) for a, b in (tomorrow or [])])
+    out = []
+    for a, b in spans:
+        if out and a <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([a, b])
+    return out, isinstance(tomorrow, list)
+
+
+def outage_text(d, now=None):
+    """(line 1, line 2) for «Світло зникло»: battery %, how long it lasts, when the schedule brings power back."""
+    p = (d or {}).get("power") or {}; sm = (d or {}).get("smart") or {}
+    l1 = "Світло зникло" + (f" · {p['unusable']}" if p.get("unusable") else "")
+    if isinstance(p.get("soc"), (int, float)):
+        l1 += f" · батарея {round(p['soc'])}%"
+    parts = []
+    rl = sm.get("runtime_learned") if isinstance(sm.get("runtime_learned"), dict) else {}
+    rd = sm.get("readiness") if isinstance(sm.get("readiness"), dict) else {}
+    if rl.get("text"):
+        parts.append(f"вистачить ≈ {rl['text']}")
+    elif isinstance(rd.get("hours"), (int, float)) and rd["hours"] > 0:
+        parts.append(f"вистачить ≈ {dur(rd['hours'] * 3600)}")
+    spans, has_tomorrow = sched_spans(d)
+    if spans is not None:
+        t = now or datetime.datetime.now()
+        nm = t.hour * 60 + t.minute
+        cur = next((x for x in spans if x[0] <= nm < x[1]), None)
+        if cur and (cur[1] < 1440 or has_tomorrow):
+            parts.append(f"за графіком до {_hm(cur[1])}" + (" завтра" if cur[1] >= 1440 else ""))
+    return l1, " · ".join(parts)
+
+
+def restore_text(d, was_off_s=None, now=None):
+    """(line 1, line 2) for «Світло є»: how long it was off, then the next planned outage when the schedule knows it."""
+    l1 = "Світло є" + (f" · не було {dur(was_off_s)}" if was_off_s else "")
+    spans, _ = sched_spans(d)
+    l2 = ""
+    if spans is not None:
+        t = now or datetime.datetime.now()
+        nm = t.hour * 60 + t.minute
+        up = next((x for x in spans if x[0] > nm), None)
+        if up:
+            l2 = f"наступне відключення о {_hm(up[0])}" + (" завтра" if up[0] >= 1440 else "")
+    return l1, l2
 
 
 class Debounce:
@@ -140,6 +262,15 @@ def door_rang(seen):
 
 
 def main():
+    setup_log()
+    screens = [Outbox("tv", connected, tv_send), Outbox("projector", proj_ready, proj_send)]
+
+    def toast(kind, text, sub="", dim=False, at=None):
+        for o in screens:
+            o.put(kind, text, sub, dim, at)
+            o.flush()
+
+    last_status = time.time()
     alert, grid = Debounce(), Debounce()
     door_seen = (0, 0)
     grid_off_at = None
@@ -156,7 +287,7 @@ def main():
             if grid.shown == "off" and grid_off_at is None:
                 grid_off_at = None if p.get("unusable") else p.get("since")
             ch = alert.feed(a_state)
-            if ch is not None and connected():
+            if ch is not None:
                 if ch:
                     why = short_threats(a)
                     # No source credit in the short toast: the Home hero and the Hub carry NEPTUN's credit visibly.
@@ -168,12 +299,12 @@ def main():
                 if ch == "off":
                     # Unusable voltage (bad frequency, open relay): the raw "since" is when voltage came, not when it went.
                     grid_off_at = now if p.get("unusable") else (p.get("since") or now)
-                    if not quiet() and connected():
-                        toast("grid-off", "Світло зникло" + (f" · {p['unusable']}" if p.get("unusable") else ""))
+                    if not quiet():
+                        toast("grid-off", *outage_text(d))
                 else:
                     was = grid_off_at; grid_off_at = None
-                    if not quiet() and connected():
-                        toast("grid-on", "Світло є" + (f" · не було {dur(now - was)}" if was else ""))
+                    if not quiet():
+                        toast("grid-on", *restore_text(d, now - was if was else None))
         except Exception as e:
             fails += 1
             if fails in (1, 20):
@@ -205,9 +336,16 @@ def main():
         # Between hub reads: the doorbell, once a second (a file stat; nothing on the TV is polled)
         for _ in range(POLL):
             time.sleep(1)
-            door_seen, d = door_rang(door_seen)
-            if d and connected():
-                toast("door", "Дзвінок у двері" + (f" · {d['name']}" if d.get("name") and d["name"] != "Двері" else ""), dim=quiet())
+            door_seen, ring = door_rang(door_seen)
+            if ring:
+                toast("door", "Дзвінок у двері" + (f" · {ring['name']}" if ring.get("name") and ring["name"] != "Двері" else ""),
+                      dim=quiet(), at=ring.get("at") or None)
+            for o in screens:                  # a toast that waits for its screen: shown within 15 s or dropped
+                if o.slot is not None:
+                    o.flush()
+        if time.time() - last_status >= 3600:
+            last_status = time.time()
+            log.info("toasts: %s", "; ".join(o.status() for o in screens))
 
 
 if __name__ == "__main__":

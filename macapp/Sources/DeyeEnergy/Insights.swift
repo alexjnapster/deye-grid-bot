@@ -612,9 +612,9 @@ struct ReadinessCard: View {
         if i.readiness != nil || i.hint != nil {
             VStack(alignment: .leading, spacing: Space.s) {
                 if let r = i.readiness {
-                    let c = r.level == "good" ? Palette.green : r.level == "low" ? Palette.red : Palette.yellow
+                    let c = r.houseOff ? Palette.teal : r.level == "good" ? Palette.green : r.level == "low" ? Palette.red : Palette.yellow
                     HStack(alignment: .center, spacing: Space.m) {
-                        Image(systemName: r.level == "good" ? "checkmark.shield.fill" : r.level == "low" ? "exclamationmark.shield.fill" : "shield.lefthalf.filled")
+                        Image(systemName: r.houseOff ? "moon.zzz.fill" : r.level == "good" ? "checkmark.shield.fill" : r.level == "low" ? "exclamationmark.shield.fill" : "shield.lefthalf.filled")
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(c)
                             .frame(width: 30, height: 30)
@@ -627,7 +627,7 @@ struct ReadinessCard: View {
                         }
                         Spacer(minLength: 0)
                         if let h = r.hours, !r.text.contains("год"), !r.text.contains("хв") {   // no repeat of the text
-                            Text(h >= 10 ? "\(Int(h)) год" : String(format: "%.1f год", h))
+                            Text(h >= 48 ? "\(Int((h / 24).rounded())) доби" : h >= 10 ? "\(Int(h)) год" : String(format: "%.1f год", h))
                                 .font(Typo.number(17)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(c)
                         }
                     }
@@ -642,11 +642,61 @@ struct ReadinessCard: View {
 
     func detail(_ r: Readiness) -> String? {
         var p: [String] = []
+        if r.houseOff, let w = r.idleW { p.append("інвертор ~\(Int(w)) Вт") }
         if let k = r.usableKWh { p.append(String(format: "Батарея %.1f кВт·год", k)) }
         if let n = r.stations, n > 0 {
             p.append(r.stationsKWh.map { String(format: "станції %.1f", $0) } ?? "станцій: \(n)")
         }
         return p.isEmpty ? nil : p.joined(separator: " · ")
+    }
+}
+
+/// Grid on, battery not charging: the bot's reason in one calm card (weak grid, over the grid limit, BMS, relay).
+/// Waits 5 minutes after the grid returns, like the bot's own warning, so a normal ramp-up never flashes it.
+struct ChargingCheckCard: View {
+    @EnvironmentObject var store: Store
+    let check: ChargingCheck
+
+    var style: (title: String, symbol: String, color: Color) {
+        switch check.reason {
+        case "weak_grid": return ("Мережа не тягне будинок", "bolt.trianglebadge.exclamationmark.fill", Palette.orange)
+        case "over_limit": return ("Будинок бере більше за ліміт", "gauge.with.dots.needle.100percent", Palette.red)
+        case "bms_limit": return (check.isCalm ? "Батарея відпочиває біля повного" : "BMS не дозволяє заряд",
+                                  "battery.100percent", check.isCalm ? Color.secondary : Palette.orange)
+        case "relay": return ("Інвертор не під'єднався до мережі", "powerplug", Palette.orange)
+        case "frequency": return ("Неправильна частота мережі", "waveform.path.ecg", Palette.orange)
+        default: return ("Батарея не заряджається", "battery.0percent", Palette.orange)
+        }
+    }
+
+    var body: some View {
+        let s = style
+        HStack(alignment: .top, spacing: Space.m) {
+            Image(systemName: s.symbol)
+                .symbolRenderingMode(.hierarchical)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(s.color)
+                .frame(width: 30, height: 30)
+                .background(Circle().fill(s.color.opacity(0.16)))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(s.title).font(.callout.weight(.semibold))
+                Text(check.text).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .card(padding: Space.m, tint: check.isCalm ? nil : s.color)
+        .accessibilityElement(children: .combine)
+        .copyable(check.text, title: "Скопіювати пояснення")
+    }
+
+    /// Shown only after the grid has been on for 5 minutes (the ramp needs a moment) and only with fresh data.
+    static func visible(_ store: Store) -> ChargingCheck? {
+        let l = store.live
+        guard l.grid == "on", let c = l.charge.extra.check else { return nil }
+        if let s = l.since, store.now.timeIntervalSince(s) < 300 { return nil }
+        if let age = store.dataAge, age > 900 { return nil }
+        return c
     }
 }
 

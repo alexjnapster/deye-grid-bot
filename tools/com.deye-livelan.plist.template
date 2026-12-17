@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Live on home Wi-Fi (livelan.py): TEMPLATE, not loaded. Install (owner, at release time):
+       cp tools/com.deye-livelan.plist.template ~/Library/LaunchAgents/com.deye-livelan.plist
+       launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.deye-livelan.plist
+     Needs the go2rtc "live" instance (tools/com.deye-go2rtc-live.plist.template) for the cameras.
+     Remove: launchctl bootout gui/$(id -u)/com.deye-livelan; rm ~/Library/LaunchAgents/com.deye-livelan.plist -->
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.deye-livelan</string>
+  <key>ProgramArguments</key><array>
+    <string>/usr/bin/python3</string><string>/Users/rodichev/Developer/deye-grid-bot/livelan.py</string><string>serve</string>
+  </array>
+  <key>WorkingDirectory</key><string>/Users/rodichev/Developer/deye-grid-bot</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>/Users/rodichev/Developer/deye-grid-bot/livelan.log</string>
+  <key>StandardErrorPath</key><string>/Users/rodichev/Developer/deye-grid-bot/livelan.log</string>
+</dict></plist>

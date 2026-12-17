@@ -83,10 +83,16 @@ final class GlanceRow extends FrameLayout implements Hub.Listener {
     private void fill(){
         if(data==null)return;
         long now=System.currentTimeMillis()/1000,age=Hub.ageSeconds();
-        boolean stale=!online&&age>300;
+        // Old measurements must never look live: the data's own age (power.collected_at, else written) counts too,
+        // not only the Mac link. «дані N хв тому» from 5 min, dimmed from 10 min. A missing field = fresh.
+        JSONObject p0=data.optJSONObject("power");
+        double mAt=p0==null?0:p0.optDouble("collected_at",p0.optDouble("written",0));if(Double.isNaN(mAt))mAt=0;
+        long mAge=mAt>0?Math.max(0,now-(long)mAt):0;
+        boolean lost=!online&&age>300,old=!lost&&mAge>=600;
+        boolean stale=lost||old;
         if(getVisibility()!=VISIBLE){setVisibility(VISIBLE);if(host.motion()){setAlpha(0);setTranslationX(px(12));animate().alpha(stale?.55f:1).translationX(0).setDuration(420).setInterpolator(ease).start();}}
         else{animate().cancel();setAlpha(stale?.55f:1);setTranslationX(0);}
-        String ago=stale?"Немає зв’язку з Mac · дані "+dur(age)+" тому":"";
+        String ago=lost?"Немає зв’язку з Mac · дані "+dur(age)+" тому":mAge>=300?"дані "+dur(mAge)+" тому":"";
         JSONObject p=data.optJSONObject("power"),a=data.optJSONObject("air"),s=data.optJSONObject("schedule"),ch=ChurchPage.testShift(getContext(),data.optJSONObject("church"));
         String next=s==null?"":s.optString("next","");
         // Power from the grid.
@@ -101,7 +107,7 @@ final class GlanceRow extends FrameLayout implements Hub.Listener {
             boolean goNow=on&&ah!=null&&"go".equals(ah.optString("kind"))&&p.optDouble("soc",0)>=90&&(air0==null||!air0.optBoolean("active"));
             grid.set(on?"bolt":"bolt-off",on?"Є":"Немає",on?(lasting+(v>100?" · "+v+" В":"")):!bad.isEmpty()?bad:(lasting.isEmpty()?"":"вже "+lasting),on?0xFF34C759:0xFFFF9F0A,false,
                 "Світло"+(lasting.isEmpty()?"":" · "+(on?"уже ":"вже ")+lasting)+"\u001F"+(on?"Світло є":"Світла немає"),
-                join(stale?ago:"",goNow?"гарний час для потужних приладів":"",!on&&!bad.isEmpty()?bad:"",since>0?(on?"з ":"з ")+clock(since):"",on&&v>100?v+" В":"",next));
+                join(ago,goNow?"гарний час для потужних приладів":"",!on&&!bad.isEmpty()?bad:"",since>0?(on?"з ":"з ")+clock(since):"",on&&v>100?v+" В":"",next));
         } else {grid.dot.progress(1f);grid.set("bolt","—","немає даних",ink(0x66),false,"Світло","Немає даних від інвертора");}
         // Battery.
         if(p!=null&&!p.isNull("soc")){
@@ -139,7 +145,7 @@ final class GlanceRow extends FrameLayout implements Hub.Listener {
             battery.glyph.level(soc/100f);battery.dot.progress(soc/100f);
             battery.set("battery",soc+"%",sub,!nc.isEmpty()?0xFFFF9F0A:soc<25?0xFFFF453A:soc<50?0xFFFF9F0A:0xFF34C759,false,
                 "Батарея · "+soc+"%"+"\u001F"+(!nc.isEmpty()?cap(cc.optString("text",nc)):bw>30&&left>0?"Вистачить "+lasts.replace("≈ ","≈ на "):bw<-30||!full.isEmpty()?"Заряджається"+(full.isEmpty()?"":" · "+full+" · "+clock(ef.optLong("at"))):soc>=99?"Повна":"У спокої"),
-                join(stale?ago:"",tl!=null&&!tl.isNull("avg_load_w")&&bw>30?"середнє "+kw(tl.optDouble("avg_load_w"))+" за годину":"",bw<-30?kw(bw):"",fast));
+                join(ago,tl!=null&&!tl.isNull("avg_load_w")&&bw>30?"середнє "+kw(tl.optDouble("avg_load_w"))+" за годину":"",bw<-30?kw(bw):"",fast));
         } else {battery.dot.progress(1f);battery.set("battery","—","немає даних",ink(0x66),false,"Батарея","Немає даних від інвертора");}
         // Air-raid alert, with its reason.
         if(a!=null&&a.optBoolean("known",false)){
@@ -161,7 +167,7 @@ final class GlanceRow extends FrameLayout implements Hub.Listener {
                 air.label.setText("Загроза");air.fitLabel();
                 air.set("siren","Загроза",wt.isEmpty()?"поруч є загроза":cap(wt),0xFFFFD60A,false,
                     "Загроза"+(wt.isEmpty()?"":" · "+cap(wt))+"\u001F"+"Тривоги тут немає, але поруч є загроза",
-                    join(stale?ago:"",a.optString("place","").replace(" область"," обл.")));
+                    join(ago,a.optString("place","").replace(" область"," обл.")));
             } else
             air.set("siren",on?"Тривога":"Немає",on?(why.isEmpty()?"причина невідома":cap(card)):(lasting.isEmpty()?"усе спокійно":"спокійно "+lasting),
                 on?0xFFFF453A:0xFF34C759,on,
@@ -169,8 +175,8 @@ final class GlanceRow extends FrameLayout implements Hub.Listener {
                   :"Тривоги немає"+"\u001F"+"Усе спокійно",
                 on&&(neptun||!near.isEmpty())
                   // NEPTUN's credit lives in Settings → About Luma (the owner asked for it off the alert itself).
-                  ?join(stale?ago:"",near)
-                  :join(stale?ago:"",a.optString("place","").replace(" область"," обл."),!on&&!lasting.isEmpty()?"без тривоги "+lasting:""));
+                  ?join(ago,near)
+                  :join(ago,a.optString("place","").replace(" область"," обл."),!on&&!lasting.isEmpty()?"без тривоги "+lasting:""));
         } else {air.label.setText("Тривога");air.dot.progress(1f);air.set("siren","—","немає даних",ink(0x66),false,"Тривога","Немає даних про тривоги");}
         // The next church service or meeting.
         JSONObject ev=null;JSONArray items=ch==null?null:ch.optJSONArray("items");

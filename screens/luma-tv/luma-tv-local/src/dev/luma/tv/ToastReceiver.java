@@ -20,15 +20,31 @@ import android.widget.TextView;
  *  Sent by the Mac (tv-agent) the moment the hub sees a change, so nothing polls on the TV. Only the shell (adb) or
  *  the system can send it (android.permission.DUMP). It never takes focus or touch, fades out after ~5 s, and is
  *  skipped while the church kiosk or hall screen is full screen.
- *  Extras: kind = alert | clear | grid-off | grid-on | door, text = the line to show, dim = true at night. */
+ *  Extras: kind = alert | clear | grid-off | grid-on | door, text = the line to show, sub = an optional second line,
+ *  at = when the event happened (epoch ms; a toast older than 15 s is dropped, missing = fresh), dim = true at night. */
 public final class ToastReceiver extends BroadcastReceiver {
     private static View showing;
+    static final long MAX_AGE_MS = 15000;
+
+    /** Older than 15 s when it would be shown: drop it. No "at" = fresh; a clock more than an hour off is not trusted. */
+    static boolean tooOld(Intent in) {
+        long at = in.getLongExtra("at", 0);
+        if (at <= 0) return false;
+        long d = System.currentTimeMillis() - at;
+        return d > MAX_AGE_MS && d < 3600000;
+    }
+    /** text, then the optional second line (sub) after sep. */
+    static String line(Intent in, String sep) {
+        String t = in.getStringExtra("text"), s = in.getStringExtra("sub");
+        if (t == null) t = "";
+        return s == null || s.isEmpty() ? t : t.isEmpty() ? s : t + sep + s;
+    }
 
     /** A system text toast: Google TV draws it over any app, video included (app overlays are hidden on this TV). */
     static void systemToast(Context c, Intent in) {
         String k = in.getStringExtra("kind");
         String mark = "alert".equals(k) ? "🔴  " : "clear".equals(k) ? "🟢  " : "grid-off".equals(k) ? "🟠  " : "door".equals(k) ? "🔔  " : "🟢  ";
-        android.widget.Toast.makeText(c.getApplicationContext(), mark + in.getStringExtra("text"), android.widget.Toast.LENGTH_LONG).show();
+        android.widget.Toast.makeText(c.getApplicationContext(), mark + line(in, "\n"), android.widget.Toast.LENGTH_LONG).show();
     }
     /** Fallback: a high-priority notification, which Google TV shows as a small pop-up over any app. */
     static void notify(Context c, Intent in) {
@@ -37,7 +53,7 @@ public final class ToastReceiver extends BroadcastReceiver {
         ch.setSound(null, null); ch.enableVibration(false); nm.createNotificationChannel(ch);
         String kind = in.getStringExtra("kind");
         android.app.Notification n = new android.app.Notification.Builder(c, "status")
-            .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle(in.getStringExtra("text"))
+            .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle(in.getStringExtra("text")).setContentText(in.getStringExtra("sub"))
             .setCategory(android.app.Notification.CATEGORY_STATUS).setTimeoutAfter(6000).setOnlyAlertOnce(false).build();
         nm.notify(kind == null ? 1 : kind.startsWith("grid") ? 2 : 3, n);
     }
@@ -45,6 +61,8 @@ public final class ToastReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context context, Intent intent) {
         android.util.Log.i("LumaToast", "kind=" + intent.getStringExtra("kind") + " kiosk=" + KioskActivity.inFront + " overlay=" + Settings.canDrawOverlays(context));
         if (KioskActivity.inFront) return;
+        if (tooOld(intent)) { android.util.Log.i("LumaToast", "dropped: older than 15 s"); return; }
+        if (line(intent, "").isEmpty()) return;
         if ("notify".equals(intent.getStringExtra("via"))) { notify(context, intent); return; }
         // Default: the system toast (shown over any app; this TV hides app overlay windows). via=overlay tries the pill.
         if (!"overlay".equals(intent.getStringExtra("via")) || !Settings.canDrawOverlays(context)) { systemToast(context, intent); return; }
@@ -52,7 +70,7 @@ public final class ToastReceiver extends BroadcastReceiver {
         final Context app = context.getApplicationContext();
         final WindowManager wm = (WindowManager) app.getSystemService(Context.WINDOW_SERVICE);
         final float u = app.getResources().getDisplayMetrics().widthPixels / 960f;
-        String kind = intent.getStringExtra("kind"), text = intent.getStringExtra("text");
+        String kind = intent.getStringExtra("kind"), text = line(intent, " · ");
         if (text == null || text.isEmpty()) { done.finish(); return; }
         int accent; String glyph;
         if ("alert".equals(kind)) { accent = 0xFFFF453A; glyph = "siren"; }
@@ -74,7 +92,7 @@ public final class ToastReceiver extends BroadcastReceiver {
         Glyph g = new Glyph(app).kind(glyph).color(Color.WHITE);
         LinearLayout.LayoutParams gl = new LinearLayout.LayoutParams(Math.round(13 * u), Math.round(13 * u)); gl.rightMargin = Math.round(8 * u);
         pill.addView(g, gl);
-        TextView t = new TextView(app); t.setText(text); t.setTextColor(Color.WHITE); t.setSingleLine(true);
+        TextView t = new TextView(app); t.setText(text); t.setTextColor(Color.WHITE); t.setSingleLine(true); t.setEllipsize(android.text.TextUtils.TruncateAt.END);
         t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, 14 * u); t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         t.setIncludeFontPadding(false);
         pill.addView(t);

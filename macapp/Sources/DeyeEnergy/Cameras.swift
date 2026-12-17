@@ -185,7 +185,9 @@ private struct CameraThumb: View {
             .onHover { h in hoverThumb = h; update() }
             .popover(isPresented: Binding(get: { shown }, set: { v in if !v { pinned = false; hoverThumb = false; hoverPop = false; update() } }),
                      arrowEdge: .bottom) {
-                CameraPreview(cam: cam, feed: feed, pinned: pinned) { pinned = false; hoverPop = false; hoverThumb = false; update() }
+                CameraPreview(cam: cam, feed: feed, pinned: pinned, pin: { pinned = true; update() }) {
+                    pinned = false; hoverPop = false; hoverThumb = false; update()
+                }
                     .onHover { h in hoverPop = h; update() }
             }
             .help(cam.name)
@@ -249,15 +251,37 @@ private struct CameraPreview: View {
     let cam: CameraFeed.Cam
     @ObservedObject var feed: CameraFeed
     let pinned: Bool
+    var pin: () -> Void = {}
     let close: () -> Void
+    // Live on home Wi-Fi (LiveLAN.swift / LivePlayer.swift): video with sound through livelan on this Mac
+    @State private var live = false
+    @State private var muted = false
+    @State private var liveFailed = false
 
     var body: some View {
         let f = feed.frames[cam.i]
+        let lan = LiveLAN.shared(feed.dir)
         VStack(alignment: .leading, spacing: Space.s) {
             HStack {
                 Text(cam.name).font(.headline)
                 Spacer()
-                if let f {
+                if lan.installed {
+                    if live {
+                        Button { muted.toggle() } label: {
+                            Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        }
+                        .buttonStyle(.plain).foregroundStyle(.secondary)
+                        .help(muted ? "Увімкнути звук" : "Вимкнути звук")
+                        .accessibilityLabel(muted ? "Увімкнути звук" : "Вимкнути звук")
+                    }
+                    Button { live.toggle(); liveFailed = false; if live { pin() } } label: {
+                        Label(live ? "Кадри" : "Наживо", systemImage: live ? "photo" : "play.fill")
+                            .font(.caption.weight(.semibold)).labelStyle(.titleAndIcon)
+                    }
+                    .buttonStyle(.bordered).controlSize(.small)
+                    .help(live ? "Повернутись до кадрів раз на секунду" : "Відео зі звуком (лише в домашній Wi-Fi)")
+                }
+                if !live, let f {
                     TimelineView(.periodic(from: .now, by: 1)) { ctx in
                         Text(age(ctx.date.timeIntervalSince(f.changed)))
                             .font(.caption).monospacedDigit()
@@ -272,7 +296,9 @@ private struct CameraPreview: View {
             }
             ZStack {
                 RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.black)
-                if let f {
+                if live, !liveFailed, let u = lan.playerURL(stream: String(cam.i)) {
+                    LivePlayerView(url: u, muted: muted) { st in if st == "error" { liveFailed = true } }
+                } else if let f {
                     Image(nsImage: f.image).resizable().aspectRatio(contentMode: .fit)
                 } else {
                     VStack(spacing: 6) {
@@ -284,7 +310,12 @@ private struct CameraPreview: View {
             }
             .frame(width: 480, height: 270)
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            if cam.error != nil, f != nil {
+            if live && liveFailed {
+                Label("Наживо лише в домашній Wi-Fi (livelan не відповідає) — показую кадри", systemImage: "wifi.slash")
+                    .font(.caption).foregroundStyle(Palette.orange).fixedSize(horizontal: false, vertical: true)
+            } else if live {
+                Text("Наживо зі звуком · домашня Wi-Fi").font(.caption2).foregroundStyle(.tertiary)
+            } else if cam.error != nil, f != nil {
                 Label("Камера не відповідає — показую останній кадр", systemImage: "exclamationmark.triangle")
                     .font(.caption).foregroundStyle(Palette.orange)
             } else if !pinned {
@@ -293,6 +324,7 @@ private struct CameraPreview: View {
         }
         .padding(Space.m)
         .onExitCommand { close() }
+        .onChange(of: live) { _, on in feed.watch(on ? nil : cam.i) }   // live: no 1 fps frames meanwhile
     }
 
     func age(_ s: TimeInterval) -> String {

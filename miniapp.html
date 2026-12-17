@@ -54,6 +54,13 @@
   .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
   .chip { background: var(--card2); border-radius: 999px; padding: 5px 10px; font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .chip.act { background: color-mix(in srgb, var(--teal) 22%, var(--card)); color: var(--teal); font-weight: 600; }
+  .cn { background: var(--card2); border-radius: 14px; padding: 10px 12px; margin: 10px 0; }
+  .cn .chips { margin-top: 8px; }
+  .chipBtn { width: auto; flex: 1 1 auto; min-width: 64px; padding: 9px 12px; border-radius: 999px; font: 600 14px/1 inherit;
+    background: color-mix(in srgb, var(--teal) 18%, var(--card)); color: var(--teal); }
+  .chipBtn.act { background: var(--teal); color: #fff; }
+  .chipBtn.ghost { background: transparent; color: var(--muted); border: 1px solid color-mix(in srgb, var(--muted) 40%, transparent); }
+  .cnStatus-blocked { color: var(--red); } .cnStatus-confirmed { color: var(--green); }
   button { width: 100%; border: 0; border-radius: 14px; padding: 14px; font: 600 16px/1 inherit; font-family: inherit;
     background: var(--card2); color: var(--ink); margin-top: 12px; cursor: pointer; transition: transform .1s; }
   button:active { transform: scale(.98); }
@@ -115,6 +122,12 @@
   .cam .wait { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 14px; }
   .cam.full { position: fixed; inset: 0; z-index: 50; border-radius: 0; aspect-ratio: auto; background: #000; cursor: zoom-out; }
   .cam.full img { object-fit: contain; }
+  .cam .live { position: absolute; top: 8px; right: 8px; width: auto; margin: 0; border: 0; border-radius: 99px; padding: 7px 12px; font: 600 13px/1.1 system-ui;
+    background: rgba(0,0,0,.55); color: #fff; -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); cursor: pointer; }
+  .cam.full .live { top: max(12px, env(safe-area-inset-top)); }
+  .srcTag { display: inline-block; font-size: 12px; padding: 2px 8px; border-radius: 99px; margin-top: 6px;
+    background: color-mix(in srgb, var(--ink) 8%, transparent); color: var(--muted); }
+  .srcTag.local { background: color-mix(in srgb, var(--green) 22%, transparent); color: var(--ink); }
   #err { display: none; text-align: center; color: var(--muted); padding: 40px 10px; }
 </style>
 </head>
@@ -130,6 +143,7 @@
       <div id="updated" class="sub"></div>
     </div>
     <div id="since" class="sub"></div>
+    <div id="srcTag" class="srcTag" style="display:none"></div>
     <div class="gauge">
       <svg viewBox="0 0 300 170" width="100%">
         <path d="M 30 150 A 120 120 0 0 1 270 150" fill="none" stroke="var(--track)" stroke-width="18" stroke-linecap="round"/>
@@ -192,6 +206,15 @@
     <div id="bands" class="chips"></div>
     <div id="cap" class="kv"></div>
     <div id="ownerBox" style="display:none">
+      <div id="cnBox" class="cn">
+        <div class="row between"><b data-t="cnTitle">⚡ Зарядити зараз</b><span id="cnStatus" class="sub"></span></div>
+        <div class="chips cnPick"><button class="chipBtn" data-min="15">15 хв</button><button class="chipBtn" data-min="30">30 хв</button><button class="chipBtn" data-min="60">60 хв</button><button class="chipBtn ghost" id="cnCancel" style="display:none" data-t="cnCancel">Скасувати</button></div>
+        <div class="sub" data-t="cnHelp">Бот лише поспішає в межах усіх захистів: нічого вручну, жодних прямих команд.</div>
+      </div>
+      <div id="gpBox" class="cn" style="display:none">
+        <div class="row between"><b data-t="gpTitle">Обмеження мережі</b><span id="gpNow" class="sub"></span></div>
+        <div id="gpChips" class="chips"></div>
+      </div>
       <button id="rampResetBtn" class="go">🔁 Почати зарядку з 5 А</button>
       <button id="restoreBtn" class="warn" data-t="restore">↩️ Повернути мої налаштування</button>
       <button id="resumeBtn" class="go" style="display:none" data-t="resume">Увімкнути автокерування</button>
@@ -236,22 +259,22 @@ let LANG = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsa
 const T = {
   uk: { on: 'Світло є', off: 'Світла немає', unk: 'Немає даних', since: 'з', volts: 'вольт', battery: 'Батарея', house: 'Будинок',
         day: 'Остання доба', lv: 'напруга', ls: 'батарея', lo: 'без світла', charging: 'Зарядка від мережі',
-        restore: '↩️ Повернути мої налаштування', resume: 'Увімкнути автокерування', today: 'Сьогодні', tomorrow: 'Завтра',
+        restore: '↩️ Повернути мої налаштування', resume: 'Увімкнути автокерування', cnTitle: '⚡ Зарядити зараз', cnCancel: 'Скасувати', cnHelp: 'Бот лише поспішає в межах усіх захистів: нічого вручну, жодних прямих команд.', cnMin: 'хв', gpTitle: 'Обмеження мережі', gpOff: 'без обмеження', gpNow: 'зараз', cnSent: 'Запит надіслано', today: 'Сьогодні', tomorrow: 'Завтра',
         offFor: 'без світла', h: 'год', m: 'хв', chargingNow: 'заряджається', giving: 'віддає', lasts: 'вистачить на',
         auto: 'авто', paused: 'на паузі', test: 'тест', step: 'крок', of: 'з', cap: 'Ліміт з мережі', week: ['відключень за 7 днів', 'год без світла', 'середня, В'],
         confirmRestore: 'Вимкнути автокерування зарядкою і повернути налаштування інвертора, які були до нього?',
         sched: 'Графік · черга', noOut: 'Відключень не заплановано', unknown: 'Графіка ще немає', ago: 'тому', data: 'Дані інвертора', refresh: 'оновлюється кожні 30 с',
         forbidden: 'Немає доступу. Відкрийте застосунок з бота.', notifyTitle: 'Сповіщення в Telegram', toFull: 'До 100%', ifClimbs: 'якщо струм виросте до {a} А:', airAlerts: 'Повітряні тривоги', airSub: 'Тихі сповіщення з причиною загрози в Дніпрі', weather: 'Погода', days: ['Сьогодні', 'Завтра', 'Післязавтра'], risk: 'Мережа може зникнути: краще тримати батарею зарядженою', frost: 'мороз', wind: 'вітер', storm: 'негода', recent: 'Останні відключення', people: 'Доступ', invite: 'Запросити людину',
-        nobody: 'Поки що лише ви', groupsN: 'груп', now: 'триває', removeQ: 'Забрати доступ у', inviteText: 'Запрошення до бота про світло й батарею', fcTitle: 'Прогноз · 24 год', d: 'д', yesterday: 'вчора', justNow: 'щойно', ifLost: 'без світла', full: 'повна', cams: 'Камери', camWait: 'вмикаю…', camOff: 'немає кадру', camSec: 'с тому', camShared: 'бачать усі, кому ви дали доступ', fcMin: 'мінімум', fcEmpty: 'За цим прогнозом батарея сяде о', fcFull: 'Повна о', fcOk: 'Вистачить до кінця всіх відключень за графіком', fcAssumed: 'якщо світла не буде весь час', fcLegend: 'червоне: без світла за графіком', kw: 'кВт', A: 'А', months: ['січня','лютого','березня','квітня','травня','червня','липня','серпня','вересня','жовтня','листопада','грудня'] },
+        nobody: 'Поки що лише ви', groupsN: 'груп', now: 'триває', removeQ: 'Забрати доступ у', inviteText: 'Запрошення до бота про світло й батарею', fcTitle: 'Прогноз · 24 год', d: 'д', yesterday: 'вчора', justNow: 'щойно', ifLost: 'без світла', full: 'повна', cams: 'Камери', camWait: 'вмикаю…', camOff: 'немає кадру', camSec: 'с тому', camShared: 'бачать усі, кому ви дали доступ', liveBtn: '▶ Наживо (домашній Wi-Fi)', liveHome: 'Наживо лише в домашній Wi-Fi', liveOpen: 'Відкриваю в браузері…', liveFail: 'Не вдалося відкрити наживо', srcLocal: 'Локально (домашній Wi-Fi)', srcCloud: 'Хмара', fcMin: 'мінімум', fcEmpty: 'За цим прогнозом батарея сяде о', fcFull: 'Повна о', fcOk: 'Вистачить до кінця всіх відключень за графіком', fcAssumed: 'якщо світла не буде весь час', fcLegend: 'червоне: без світла за графіком', kw: 'кВт', A: 'А', months: ['січня','лютого','березня','квітня','травня','червня','липня','серпня','вересня','жовтня','листопада','грудня'] },
   en: { on: 'Power on', off: 'Power off', unk: 'No data', since: 'since', volts: 'volts', battery: 'Battery', house: 'House',
         day: 'Last 24 hours', lv: 'voltage', ls: 'battery', lo: 'outage', charging: 'Grid charging',
-        restore: '↩️ Restore my settings', resume: 'Resume automatic control', today: 'Today', tomorrow: 'Tomorrow',
+        restore: '↩️ Restore my settings', resume: 'Resume automatic control', cnTitle: '⚡ Charge now', cnCancel: 'Cancel', cnHelp: 'The bot only hurries within every protection: no manual mode, no direct commands.', cnMin: 'min', gpTitle: 'Grid cap', gpOff: 'no cap', gpNow: 'now', cnSent: 'Request sent', today: 'Today', tomorrow: 'Tomorrow',
         offFor: 'off', h: 'h', m: 'min', chargingNow: 'charging', giving: 'supplying', lasts: 'lasts',
         auto: 'auto', paused: 'paused', test: 'test', step: 'step', of: 'of', cap: 'Grid limit', week: ['outages in 7 days', 'hours off', 'avg, V'],
         confirmRestore: 'Turn off automatic charge control and put back the inverter settings you had before?',
         sched: 'Schedule · queue', noOut: 'No outages planned', unknown: 'No schedule yet', ago: 'ago', data: 'Inverter data', refresh: 'refreshes every 30 s',
         forbidden: 'No access. Open the app from the bot.', notifyTitle: 'Telegram notifications', toFull: 'To 100%', ifClimbs: 'if the current climbs to {a} A:', airAlerts: 'Air-raid alerts', airSub: 'Silent alerts with the threat type for Dnipro', weather: 'Weather', days: ['Today', 'Tomorrow', 'Day after'], risk: 'The grid may go down: keep the battery charged', frost: 'frost', wind: 'wind', storm: 'storm', recent: 'Recent outages', people: 'Access', invite: 'Invite someone',
-        nobody: 'Only you so far', groupsN: 'groups', now: 'ongoing', removeQ: 'Remove access for', inviteText: 'Invite to the power and battery bot', fcTitle: 'Forecast · 24 h', d: 'd', yesterday: 'yesterday', justNow: 'just now', ifLost: 'on battery', full: 'full', cams: 'Cameras', camWait: 'starting…', camOff: 'no frame', camSec: 's ago', camShared: 'visible to everyone you gave access', fcMin: 'lowest', fcEmpty: 'By this forecast the battery runs out at', fcFull: 'Full at', fcOk: 'Lasts through every planned outage', fcAssumed: 'if the power stays off', fcLegend: 'red: planned outage', kw: 'kW', A: 'A', months: ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'] } };
+        nobody: 'Only you so far', groupsN: 'groups', now: 'ongoing', removeQ: 'Remove access for', inviteText: 'Invite to the power and battery bot', fcTitle: 'Forecast · 24 h', d: 'd', yesterday: 'yesterday', justNow: 'just now', ifLost: 'on battery', full: 'full', cams: 'Cameras', camWait: 'starting…', camOff: 'no frame', camSec: 's ago', camShared: 'visible to everyone you gave access', liveBtn: '▶ Live (home Wi-Fi)', liveHome: 'Live only on home Wi-Fi', liveOpen: 'Opening in the browser…', liveFail: 'Could not open live view', srcLocal: 'Local (home Wi-Fi)', srcCloud: 'Cloud', fcMin: 'lowest', fcEmpty: 'By this forecast the battery runs out at', fcFull: 'Full at', fcOk: 'Lasts through every planned outage', fcAssumed: 'if the power stays off', fcLegend: 'red: planned outage', kw: 'kW', A: 'A', months: ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'] } };
 let t = T[LANG];
 const $ = id => document.getElementById(id);
 const pad = n => String(n).padStart(2, '0');
@@ -431,6 +454,7 @@ function render() {
     if (planLine) $('cap').textContent += ($('cap').textContent ? ' · ' : '') + planLine;
     $('charge').innerHTML = ch.amps != null && g === 'on' ? `⚡ ${t.charging.toLowerCase()} <b>${ch.amps} ${t.A}</b>` : '';
     $('ownerBox').style.display = d.owner && ch.live ? '' : 'none';
+    renderChargeNow(d);
     $('restoreBtn').style.display = paused ? 'none' : '';
     $('resumeBtn').style.display = paused ? '' : 'none';
   }
@@ -456,6 +480,13 @@ function render() {
     });
   }
   document.querySelector('main').classList.remove('loading');
+  const es = d.energy_src;
+  if (es && es.at) {
+    const st = $('srcTag');
+    st.style.display = '';
+    st.className = 'srcTag' + (es.source === 'local' ? ' local' : '');
+    st.textContent = `${es.source === 'local' ? t.srcLocal : t.srcCloud} · ${ago(Date.now() / 1000 - es.at)}`;
+  }
   $('foot').textContent = d.collected_at ? `${t.data}: ${hm(d.collected_at)}, ${ago(Date.now() / 1000 - d.collected_at)} · ${t.refresh}` : '';
 }
 
@@ -517,6 +548,41 @@ async function load() {
   catch (e) { if (e.message === 'forbidden') { $('err').textContent = t.forbidden; $('err').style.display = 'block'; } }
 }
 
+// ⚡ Charge now + grid-cap presets (owner): requests only; the bot's controller and its protections decide
+function renderChargeNow(d) {
+  const cn = d.charge_now, act = cn && cn.active;
+  const st = $('cnStatus');
+  st.textContent = cn ? cn.text : '';
+  st.className = 'sub' + (cn ? ' cnStatus-' + cn.status : '');
+  $('cnCancel').style.display = act ? '' : 'none';
+  document.querySelectorAll('.cnPick [data-min]').forEach(b => {
+    b.textContent = b.dataset.min + ' ' + t.cnMin;
+    b.classList.toggle('act', !!(act && +b.dataset.min === cn.minutes));
+  });
+  const gp = d.grid_preset;
+  $('gpBox').style.display = gp && gp.presets && gp.presets.length ? '' : 'none';
+  if (gp) {
+    $('gpNow').textContent = gp.effective_kw ? `${t.gpNow}: ${gp.effective_kw} ${t.kw}` : '';
+    const opts = [0].concat(gp.presets);
+    $('gpChips').innerHTML = opts.map(k => `<button class="chipBtn ${(+gp.value || 0) === k ? 'act' : ''}" data-kw="${k}">${k ? k + ' ' + t.kw : t.gpOff}</button>`).join('');
+    $('gpChips').querySelectorAll('[data-kw]').forEach(b => b.onclick = async () => {
+      tg && tg.HapticFeedback && tg.HapticFeedback.selectionChanged();
+      const r = await api('/api/action', { action: 'grid_preset', kw: +b.dataset.kw });
+      if (!r.ok && r.error) tg ? tg.showAlert(r.error) : alert(r.error);
+      load();
+    });
+  }
+}
+document.querySelectorAll('.cnPick [data-min]').forEach(b => b.onclick = async () => {
+  tg && tg.HapticFeedback && tg.HapticFeedback.impactOccurred('medium');
+  const r = await api('/api/action', { action: 'charge_now', minutes: +b.dataset.min });
+  $('cnStatus').textContent = (r.charge_now && r.charge_now.text) || t.cnSent;
+  load();
+});
+$('cnCancel').onclick = async () => {
+  await api('/api/action', { action: 'charge_now_cancel' });
+  load();
+};
 $('rampResetBtn').onclick = async () => {
   tg && tg.HapticFeedback && tg.HapticFeedback.impactOccurred('medium');
   const r = await api('/api/action', { action: 'ramp_reset' });
@@ -550,6 +616,34 @@ $('airPref').onchange = async e => {
   tg && tg.HapticFeedback && tg.HapticFeedback.selectionChanged && tg.HapticFeedback.selectionChanged();
   await api('/api/action', { action: 'air_pref', on: e.target.checked });
 };
+// Live on home Wi-Fi (livelan.py on the Mac): the server says whether this phone looks like it is at home and gives a
+// 10-minute signed link; the page itself is plain http on the LAN, so it opens in the phone's browser (openLink),
+// never inside this https page (mixed content would block it).
+let LIVE = null;
+async function loadLive() {
+  if (FAMILY) return;
+  try { LIVE = await api('/api/live'); } catch (e) { LIVE = null; }
+  document.querySelectorAll('.cam .live').forEach(b => { b.style.display = LIVE && LIVE.enabled && LIVE.home !== false ? '' : 'none'; });
+  const note = $('camNote');
+  if (note && LIVE && LIVE.enabled && LIVE.home === false) note.textContent = t.liveHome;
+}
+// The Mac may be on Wi-Fi or a cable, with whatever address DHCP gave: the server lists its .local name first,
+// then its current LAN addresses. iPhone / Mac resolve .local (Bonjour); Android browsers often don't: use an address.
+function liveBase(r) {
+  const urls = (r.urls && r.urls.length ? r.urls : [r.url]).filter(Boolean);
+  const p = tg && tg.platform || '';
+  const apple = /^(ios|macos)$/.test(p) || /iPhone|iPad|Macintosh/.test(navigator.userAgent);
+  const ip = urls.find(u => !/\.local(:|\/|$)/.test(u));
+  return (apple ? urls[0] : (ip || urls[0])) || r.url;
+}
+async function openLive(i) {
+  tg && tg.HapticFeedback && tg.HapticFeedback.impactOccurred('light');
+  let r;
+  try { r = await api('/api/live'); } catch (e) { r = null; }
+  if (!r || !r.enabled || !r.ticket) { const m = r && r.home === false ? t.liveHome : t.liveFail; tg ? tg.showAlert(m) : alert(m); return; }
+  const url = `${liveBase(r)}/live/player?cam=${encodeURIComponent(i)}&t=${encodeURIComponent(r.ticket)}`;
+  tg ? tg.openLink(url) : window.open(url, '_blank', 'noopener');
+}
 // home cameras: the server asks home for frames while this is open (owners and people with access)
 const camSeen = {};
 async function loadCams() {
@@ -559,15 +653,19 @@ async function loadCams() {
   const card = $('camCard');
   if (!r || !r.enabled || !(r.cams || []).length) { card.style.display = 'none'; return; }
   card.style.display = '';
-  $('camNote').textContent = r.owner ? t.camShared : '';
+  $('camNote').textContent = LIVE && LIVE.enabled && LIVE.home === false ? t.liveHome : r.owner ? t.camShared : '';
   const grid = $('camGrid');
   for (const c of r.cams) {
     let tile = document.getElementById('cam' + c.i);
     if (!tile) {
       tile = document.createElement('div');
       tile.className = 'cam'; tile.id = 'cam' + c.i;
-      tile.innerHTML = `<img alt=""><div class="wait">${t.camWait}</div><div class="tag"><span></span><span></span></div>`;
+      tile.innerHTML = `<img alt=""><div class="wait">${t.camWait}</div><div class="tag"><span></span><span></span></div><button class="live" type="button" style="display:none"></button>`;
       tile.onclick = () => { tile.classList.toggle('full'); tg && tg.HapticFeedback && tg.HapticFeedback.impactOccurred('light'); };
+      const lb = tile.querySelector('.live');
+      lb.textContent = t.liveBtn;
+      lb.style.display = LIVE && LIVE.enabled && LIVE.home !== false ? '' : 'none';
+      lb.onclick = ev => { ev.stopPropagation(); openLive(c.i); };
       grid.appendChild(tile);
     }
     tile.querySelector('.tag span').textContent = c.name;
@@ -590,7 +688,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) { lo
 applyLang();
 load();
 setInterval(load, 30000);
-if (!FAMILY) { loadCams(); setInterval(loadCams, 4000); }
+if (!FAMILY) { loadLive().then(loadCams); setInterval(loadCams, 4000); setInterval(loadLive, 60000); }
 </script>
 </body>
 </html>

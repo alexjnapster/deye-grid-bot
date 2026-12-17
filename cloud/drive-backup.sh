@@ -139,6 +139,12 @@ PY
   done
   [[ -d "$HOME/.android" ]] && { mkdir -p "$S/home/.android"; cp -p "$HOME"/.android/adbkey* "$S/home/.android/" 2>/dev/null || true; }
   [[ -d "$HOME/.cloudflared" ]] && cp -Rp "$HOME/.cloudflared" "$S/home/.cloudflared"
+  # go2rtc lives outside the bot folder: the camera relay, the Apple Home bridge (with its pairing, so Home keeps the
+  # cameras) and the "live" instance. Binary kept (the configs match its version); logs, backups and downloads not.
+  if [[ -d "$HOME/Developer/go2rtc" ]]; then
+    rsync -a --exclude '*.log' --exclude '*.bak*' --exclude '/dl/' --exclude 'watch.err' \
+      "$HOME/Developer/go2rtc/" "$S/home/Developer/go2rtc/"
+  fi
   f="$HOME/Developer/ChurchUA/app/src/lib/env/supabase-public-fallback.ts"
   [[ -f "$f" ]] && { mkdir -p "$S/home/churchua"; cp -p "$f" "$S/home/churchua/"; }
   [[ -f "$CONF" ]] && { mkdir -p "$S/home/.config/deye-backup"; cp -p "$CONF" "$S/home/.config/deye-backup/"; }
@@ -202,6 +208,7 @@ run_backup() {
   # restore kit next to the backups (no secrets in these)
   upload "$BOT/cloud/restore-all.sh" "restore-all.sh"
   upload "$BOT/cloud/RESTORE.md" "RESTORE.md"
+  [[ -f "$BOT/cloud/MOVE-TO-NEW-MAC.md" ]] && upload "$BOT/cloud/MOVE-TO-NEW-MAC.md" "MOVE-TO-NEW-MAC.md"
   # prune: keep the newest $KEEP
   local n; n="$(remote_list | wc -l | tr -d ' ')"
   if (( n > KEEP )); then remote_list | head -n $(( n - KEEP )) | while read -r old; do remote_rm "$old"; done; fi
@@ -351,7 +358,7 @@ status)
   [[ -f "$CFG/last.json" ]] && echo "Last run: $(cat "$CFG/last.json")"
   launchctl print "gui/$UIDN/$LABEL" >/dev/null 2>&1 && echo "Schedule: on (04:15 daily)" || echo "Schedule: OFF"
   remote_list | grep -q . && true
-  if [[ -n "${RCLONE_REMOTE:-}" ]]; then rclone lsf "$RCLONE_REMOTE/key" 2>/dev/null | grep -q identity.age; else [[ -f "$DEST/key/identity.age" ]]; fi \
+  if [[ -n "${RCLONE_REMOTE:-}" ]]; then rclone lsf "$RCLONE_REMOTE/key" 2>/dev/null | grep identity.age >/dev/null; else [[ -f "$DEST/key/identity.age" ]]; fi \
     && echo "Passphrase key in Drive: yes" || echo "Passphrase key in Drive: MISSING (run: bash cloud/drive-backup.sh passphrase)"
   echo "Server backups in Drive: $(server_list | wc -l | tr -d ' ') (newest: $(server_list | tail -1))"
   "$PY" - "$CFG/last.json" <<'PY' || true

@@ -80,7 +80,7 @@ find_backup() {
     [[ -n "$f" ]] && { echo "$f"; return; }
   done
   # nothing local: fetch the newest backup + key with rclone, if a gdrive: remote is set up
-  if command -v rclone >/dev/null && rclone listremotes 2>/dev/null | grep -qx 'gdrive:'; then
+  if command -v rclone >/dev/null && rclone listremotes 2>/dev/null | grep -x 'gdrive:' >/dev/null; then
     local t n; t="$W/dl"; mkdir -p "$t"   # inside the work dir, so it is wiped with it
     n="$(rclone lsf --files-only gdrive:DeyeBackup --include 'deye-full-*.tar.gz.age' 2>/dev/null | sort | tail -1)"
     if [[ -n "$n" ]]; then
@@ -125,7 +125,7 @@ restore_mac() {
   local BOT="${INFO_bot_dir/#$OLDH/$H}"
   step "3. Files"
   if [[ -z "$DRY" ]]; then
-    for svc in com.deye-grid-bot com.deye-hubcast com.deye-energy com.deye-cloud-mirror com.deye-menubar; do
+    for svc in com.deye-grid-bot com.deye-menubar $(cd "$S/LaunchAgents" 2>/dev/null && ls *.plist 2>/dev/null | sed 's/\.plist$//'); do
       launchctl bootout "gui/$(id -u)/$svc" 2>/dev/null && warn "stopped $svc" || true
     done
   fi
@@ -149,6 +149,12 @@ restore_mac() {
   if [[ -f "$S/home/churchua/supabase-public-fallback.ts" ]]; then
     f="$H/Developer/ChurchUA/app/src/lib/env/supabase-public-fallback.ts"
     [[ -f "$f" ]] || { mkdir -p "$(dirname "$f")"; cp -p "$S/home/churchua/supabase-public-fallback.ts" "$f"; ok "Church UA public key file"; }
+  fi
+  if [[ -d "$S/home/Developer/go2rtc" ]]; then
+    f="$H/Developer/go2rtc"
+    if [[ -d "$f" ]]; then mv "$f" "$f.before-restore-$STAMP"; warn "your current go2rtc folder was kept as go2rtc.before-restore-$STAMP"; fi
+    mkdir -p "$H/Developer"; cp -Rp "$S/home/Developer/go2rtc" "$f"; chmod +x "$f/go2rtc" "$f"/homekit/*.sh 2>/dev/null || true
+    ok "go2rtc: cameras, Apple Home bridge (pairing kept), live instance"
   fi
   mkdir -p "$H/.config/deye-backup"; chmod 700 "$H/.config/deye-backup"
   [[ -f "$S/home/.config/deye-backup/backup.conf" ]] && cp -p "$S/home/.config/deye-backup/backup.conf" "$H/.config/deye-backup/"
@@ -178,20 +184,23 @@ restore_mac() {
   step "5. Services"
   if [[ "$INFO_bot_in_cloud" == 1 ]]; then
     touch "$BOT/.bot-in-cloud"
-    for svc in com.deye-cloud-mirror com.deye-hubcast com.deye-drive-backup; do
-      f="$H/Library/LaunchAgents/$svc.plist"; [[ -f "$f" ]] && run launchctl bootstrap "gui/$(id -u)" "$f" && ok "started $svc"
-    done
     rm -f "$H/Library/LaunchAgents/com.deye-grid-bot.plist"   # the bot runs on the server; never two copies
   else
     run bash "$BOT/mac-setup.sh"
-    for svc in com.deye-hubcast com.deye-drive-backup; do
-      f="$H/Library/LaunchAgents/$svc.plist"; [[ -f "$f" ]] && run launchctl bootstrap "gui/$(id -u)" "$f" && ok "started $svc"
-    done
   fi
+  # every other com.deye* service from the backup (mirror, Hub cast, go2rtc + Apple Home bridge + its watchdog, live
+  # on Wi-Fi, nightly jobs, backup). The menu bar app (com.deye-energy) is started by its build below.
+  local svc
+  for f in "$H"/Library/LaunchAgents/com.deye*.plist; do
+    [[ -f "$f" ]] || continue; svc="$(basename "$f" .plist)"
+    case "$svc" in com.deye-grid-bot|com.deye-energy|com.deye-menubar) continue ;; esac
+    if run launchctl bootstrap "gui/$(id -u)" "$f"; then ok "started $svc"; else warn "could not start $svc (see  launchctl print gui/$(id -u)/$svc)"; fi
+  done
   if command -v swift >/dev/null || [[ -n "$DRY" ]]; then run bash "$BOT/macapp/build.sh"; else hands "Deye Energy menu bar app: after Xcode Command Line Tools finish, run  bash $BOT/macapp/build.sh"; fi
 
   hands "Nest Hub / cameras: if macOS asks to allow \"Local Network\" for Python, click Allow (System Settings › Privacy & Security › Local Network)."
   hands "Deye Energy: allow notifications when asked (System Settings › Notifications › Deye Energy)."
+  hands "Cameras / Apple Home / Live on Wi-Fi: when macOS asks to allow \"go2rtc\" or \"python3\" to find devices on the Local Network or to accept incoming connections, click Allow. The Home app keeps the \"Second Floor\" cameras (the pairing is restored); if they say No Response, wait 2 minutes (the bridge watchdog restarts it)."
   hands "If macOS says \"Background items added\", leave them on (System Settings › General › Login Items)."
   hands "TV / projector: the adb key is restored, so try  adb connect 192.168.86.81:<port from TV › Developer options › Wireless debugging>. If the TV asks, tick Always allow. If it refuses, tap Pair device with code there and run  adb pair <ip:port> <code>."
   hands "Nightly backups upload to Google Drive with rclone: if it is not set up on this Mac yet, run  brew install rclone && rclone config create gdrive drive scope=drive.file  (redo the sign-in later with  rclone config reconnect gdrive:) (check:  bash $BOT/cloud/drive-backup.sh status)."
@@ -218,7 +227,7 @@ pick_server_backup() { # $1 = stamp of the bundle's server part (YYYYMMDD-HHMM o
     cand="$(ls -1 "$d"/deye-server-*.tar.gz.age 2>/dev/null | sort | tail -1 || true)"
     if [[ -n "$cand" ]] && { [[ -z "$f" ]] || [[ "$(basename "$cand")" > "$(basename "$f")" ]]; }; then f="$cand"; fi
   done
-  if command -v rclone >/dev/null && rclone listremotes 2>/dev/null | grep -qx "${SERVER_REMOTE%%:*}:"; then
+  if command -v rclone >/dev/null && rclone listremotes 2>/dev/null | grep -x "${SERVER_REMOTE%%:*}:" >/dev/null; then
     n="$(RCLONE_LOG_LEVEL=ERROR rclone lsf --files-only "$SERVER_REMOTE" --include 'deye-server-*.tar.gz.age' 2>/dev/null | sort | tail -1 || true)"
   fi
   local lname=""; [[ -n "$f" ]] && lname="$(basename "$f")"
@@ -317,7 +326,7 @@ dry_checks() {
     "$PYC" -m py_compile "$B"/*.py "$B"/cloud/*.py 2>/dev/null && ok "all Python files compile" || { echo "✗ some Python files don't compile"; bad=1; }
     local f; for f in "$H"/Library/LaunchAgents/*.plist; do plutil -lint -s "$f" || bad=1; [[ "$H" != "$INFO_mac_home" ]] && sed "s#$H/##g" "$f" | grep -q "$INFO_mac_home/" && { echo "✗ old path left in $f"; bad=1; }; done
     ok "launchd plists valid ($(ls "$H"/Library/LaunchAgents/*.plist 2>/dev/null | wc -l | tr -d ' '))"
-    for f in "$H"/.ssh/oracle_bot_free "$H"/.android/adbkey "$B/hub_token.txt"; do [[ -f "$f" ]] && ok "present: ${f#$TARGET/}" || warn "not in backup: ${f#$TARGET/}"; done
+    for f in "$H"/.ssh/oracle_bot_free "$H"/.android/adbkey "$B/hub_token.txt" "$H/Developer/go2rtc/go2rtc" "$H/Developer/go2rtc/go2rtc.yaml" "$H/Developer/go2rtc/homekit/go2rtc-hk.yaml"; do [[ -f "$f" ]] && ok "present: ${f#$TARGET/}" || warn "not in backup: ${f#$TARGET/}"; done
   fi
   [[ $bad == 0 ]] && ok "dry run passed" || die "dry run found problems"
 }

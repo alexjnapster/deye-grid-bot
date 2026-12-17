@@ -253,6 +253,7 @@ struct Live: Sendable {
     }
     var inbox: [InboxItem]?     // the bot's request inbox (nil: older bot without one)
     var changes: [ChangeEntry] = []   // settings change history, newest first
+    var ext = LiveExt()               // ⚡ charge now, grid-cap presets, inverter orders (ChargeNow.swift)
     var relayOpen = false       // inverter's grid relay is open ("Break"): grid present but not used
     var gridUsable: Bool?       // the bot's verdict (preferred over the app's own detection)
     var gridUnusableReason: String?   // "frequency" / "relay"
@@ -291,6 +292,7 @@ struct Live: Sendable {
         insights = Insights(d)
         inbox = InboxItem.list(d["inbox"])
         changes = ChangeEntry.list(d["changes"])
+        ext = LiveExt(d)
         gridUsable = d["grid_usable"] as? Bool
         if let r = d["grid_unusable_reason"] as? String, !r.isEmpty { gridUnusableReason = r }
         soc = num(d["soc"])

@@ -1,0 +1,16 @@
+[Unit]
+Description=Deye -> Apple Home sensor bridge (HAP-python)
+# OPTIONAL. Surfaces grid / battery / air-raid state into Apple Home.
+After=network-online.target deye-grid-bot.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/deye-grid-bot
+Environment=LIVE_JSON=/opt/deye-grid-bot/live.json
+ExecStart=/opt/deye-grid-bot/.venv/bin/python /opt/deye-grid-bot/orangepi/bridge/hk_sensors.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

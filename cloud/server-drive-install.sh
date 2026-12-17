@@ -33,7 +33,7 @@ SSHC=(ssh -i "$K" -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking
 echo "== Mac side"
 command -v rclone >/dev/null || die "rclone missing on the Mac: brew install rclone"
 command -v age >/dev/null || die "age missing on the Mac: brew install age"
-rclone listremotes | grep -qx "$REMOTE_NAME:" || die "no $REMOTE_NAME: remote: rclone config create gdrive drive scope=drive.file"
+rclone listremotes | grep -x "$REMOTE_NAME:" >/dev/null || die "no $REMOTE_NAME: remote: rclone config create gdrive drive scope=drive.file"
 rclone lsd "$REMOTE_NAME:" >/dev/null 2>&1 || die "$REMOTE_NAME: is not authorized: rclone config reconnect gdrive:"
 [[ -f "$ID" ]] || die "no backup key at $ID (run: bash cloud/drive-backup.sh init)"
 RECIPIENT="$(age-keygen -y "$ID")"
@@ -85,7 +85,8 @@ fi
 "${SSHC[@]}" "umask 077; mkdir -p ~/.config/deye-backup && printf '%s\n' '$RECIPIENT' > ~/.config/deye-backup/recipient.txt"
 ok "public key on the server"
 # only the gdrive section; contains the Drive token: piped, never printed
-env -u RCLONE_LOG_LEVEL rclone config show "$REMOTE_NAME" | grep -q '^type = drive' || die "rclone config show gdrive gave no drive section"
+# grep -c, not grep -q: -q quits early, rclone gets SIGPIPE and pipefail turns that into a failure
+[[ "$(env -u RCLONE_LOG_LEVEL rclone config show "$REMOTE_NAME" | grep -c '^type = drive')" == 1 ]] || die "rclone config show gdrive gave no drive section"
 env -u RCLONE_LOG_LEVEL rclone config show "$REMOTE_NAME" | "${SSHC[@]}" "umask 077; mkdir -p ~/.config/rclone; f=~/.config/rclone/rclone.conf; [ -f \$f ] && cp -p \$f \$f.bak-\$(date +%Y%m%d-%H%M); cat > \$f.new && mv \$f.new \$f && chmod 600 \$f"
 "${SSHC[@]}" "rclone lsd gdrive: >/dev/null 2>&1 && rclone mkdir '$DEST'" || die "rclone on the server cannot reach Google Drive"
 ok "rclone on the server reaches Google Drive"

@@ -1,0 +1,14 @@
+[Unit]
+Description=AirConnect - makes Google/Chromecast speakers appear as AirPlay targets
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# -Z = no raw PCM (better compatibility). Run `/opt/airconnect/airupnp -h` for all flags.
+ExecStart=/opt/airconnect/airupnp -Z
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

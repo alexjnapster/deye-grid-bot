@@ -2383,6 +2383,10 @@ class Hub:
                                                 "outage_forecast", "runner", "house_off")}
                      | {"charging_check": (live.get("charge") or {}).get("charging_check")},
             "charge_text": {k: (live.get("charge") or {}).get(k) for k in ("status_text", "reason_text")},
+            # «Зарядити зараз» (the bot's time-limited request, charge_now.py) and the grid-cap preset: as the bot wrote them.
+            "charge_now": live.get("charge_now") if isinstance(live.get("charge_now"), dict) else None,
+            "grid_preset": live.get("grid_preset") if isinstance(live.get("grid_preset"), dict) else None,
+            "hold": live.get("hold") if isinstance(live.get("hold"), dict) else None,   # F56 hold: the bot holds charge orders
             # The page's own version: an open screen reloads itself when hub.html changes (new design in ~30 s).
             "page_v": int(hub_file().stat().st_mtime),
             "release": release_version(),
@@ -2397,6 +2401,188 @@ _SEEN: Dict[Tuple[str, str], float] = {}
 # The receiver page's heartbeat (/api/alive, once a minute): when it last came and what it said. Read by the Mac's
 # supervisor (Supervisor.alive_check) to tell a page that is really on screen and working from a stale Cast status.
 _ALIVE: Dict[str, Any] = {}
+
+
+def write_request(folder: Path, name: str, body: Dict[str, Any]) -> None:
+    """A request file for the bot's inbox, written like the widget writes it: a temp file, then one rename."""
+    tmp = folder / f".{name}.{os.getpid()}.tmp"
+    tmp.write_text(json.dumps(body, ensure_ascii=False))
+    os.replace(tmp, folder / name)
+
+
+def charge_request(folder: Path, a: Dict[str, Any]) -> Dict[str, Any]:
+    """The Hub's «Зарядити зараз»: only the bot's time-limited request (or its cancel) — never an inverter write.
+    The bot's controller decides; its answer comes back in live.json charge_now."""
+    import uuid
+    op = str(a.get("op") or "")
+    if op == "start":
+        try:
+            minutes = int(a.get("minutes") or 30)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "bad minutes"}
+        if not 5 <= minutes <= 120:
+            return {"ok": False, "error": "bad minutes"}
+        rid = uuid.uuid4().hex
+        write_request(folder, "charge_now.request", {"id": rid, "minutes": minutes, "source": "hub"})
+        log.info("charge now: requested %d min from the Hub (%s)", minutes, rid[:8])
+        return {"ok": True, "op": op, "id": rid, "minutes": minutes, "at": time.time()}
+    if op == "cancel":
+        rid = uuid.uuid4().hex
+        body = {"id": rid, "source": "hub"}
+        if a.get("request_id"):
+            body["request_id"] = str(a["request_id"])[:64]
+        write_request(folder, "charge_now_cancel.request", body)
+        log.info("charge now: cancel from the Hub (%s)", rid[:8])
+        return {"ok": True, "op": op, "id": rid, "at": time.time()}
+    return {"ok": False, "error": "bad op"}
+
+
+def livelan(folder: Path, method: str, path: str, body: Optional[bytes] = None, ctype: str = "", timeout: float = 3) -> Any:
+    """One call to livelan on this Mac (LIVELAN_PORT, default 8792) with its token, which never leaves the Mac."""
+    try:
+        tok = (folder / "livelan_token.txt").read_text().strip()
+    except OSError:
+        tok = ""
+    h = {"X-Live-Token": tok}
+    if ctype:
+        h["Content-Type"] = ctype
+    return _client().request(method, livelan_base(folder) + path, headers=h, content=body, timeout=timeout)
+
+
+def livelan_base(folder: Path) -> str:
+    """livelan from this Mac: the port of .env LIVELAN_URL (or LIVELAN_PORT), on loopback, since livelan binds every
+    interface and runs on this same Mac: no mDNS lookup per second, and it keeps working when the Mac moves between
+    cable and Wi-Fi. LIVELAN_LOCAL overrides the whole base when livelan ever runs elsewhere."""
+    env = dict(read_env(folder / ".env"), **{k: v for k, v in os.environ.items() if k.startswith("LIVELAN_")})
+    if env.get("LIVELAN_LOCAL"):
+        return env["LIVELAN_LOCAL"].rstrip("/")
+    port = env.get("LIVELAN_PORT") or ""
+    if not port and env.get("LIVELAN_URL"):
+        try:
+            port = str(urlparse(env["LIVELAN_URL"]).port or "")
+        except ValueError:
+            port = ""
+    return "http://127.0.0.1:%d" % int(port or 8792)
+
+
+def lan_candidates(sdp: str) -> str:
+    """Only home-network ICE candidates in go2rtc's answer (the Mac has cable .61 and Wi-Fi .250, plus link-local,
+    VPN and IPv6 ones the Hub cannot reach): the Hub tries the reachable ones first. Unchanged if none would remain."""
+    import ipaddress
+    lines = sdp.split("\r\n") if "\r\n" in sdp else sdp.split("\n")
+    def home(l: str) -> bool:
+        p = l.split()
+        try:
+            ip = ipaddress.ip_address(p[4])
+        except (IndexError, ValueError):
+            return False
+        return ip.version == 4 and ip.is_private and not ip.is_link_local and not ip.is_loopback and not str(ip).startswith("100.")
+    cands = [l for l in lines if l.startswith("a=candidate:")]
+    if not cands or not any(home(l) for l in cands):
+        return sdp
+    sep = "\r\n" if "\r\n" in sdp else "\n"
+    return sep.join(l for l in lines if not l.startswith("a=candidate:") or home(l))
+
+
+LIVE_KEYS = ("source", "at", "age_s", "soc", "battery_w", "grid_w", "grid_v", "grid_hz", "load_w", "pv_w",
+             "batt_v", "batt_a", "verified", "live", "reason")
+
+
+def live_snapshot(folder: Path) -> Optional[Dict[str, Any]]:
+    r = livelan(folder, "GET", "/live/energy")
+    j = r.json() if r.status_code == 200 else None
+    return {k: j.get(k) for k in LIVE_KEYS} if isinstance(j, dict) else None
+
+
+_CAMS: Dict[str, Any] = {"at": 0.0, "list": []}
+
+
+def live_cams(folder: Path) -> list:
+    """The cameras the Hub may stream live: Tapo only (never the doorbell, which livelan never lists anyway),
+    the SD stream when there is one (the Hub's screen is 1024x600). Cached a minute."""
+    if time.time() - _CAMS["at"] < 60:
+        return _CAMS["list"]
+    out = []
+    try:
+        r = livelan(folder, "GET", "/live/cams")
+        j = r.json() if r.status_code == 200 else {}
+        if j.get("go2rtc"):
+            for c in j.get("cams") or []:
+                st = str(c.get("stream") or "")
+                if st.startswith("tapo_") and "door" not in st:
+                    out.append({"i": c.get("i"), "name": c.get("name"), "stream": c.get("sd") or st})
+    except Exception:
+        out = []
+    _CAMS.update(at=time.time(), list=out)
+    return out
+
+
+def cam_request(folder: Path, a: Dict[str, Any]) -> Dict[str, Any]:
+    """Live camera for the Hub: the WebRTC offer goes through this Mac to go2rtc (via livelan); the video and sound
+    then flow straight over the home Wi-Fi (no http:// fetch from the https page, so no mixed content)."""
+    op = str(a.get("op") or "")
+    if op == "list":
+        return {"op": "list", "cams": live_cams(folder)}
+    if op == "offer":
+        cams = live_cams(folder)
+        c = next((x for x in cams if str(x["i"]) == str(a.get("i"))), None)
+        sdp = str(a.get("sdp") or "")
+        if c is None:
+            return {"op": "offer", "id": a.get("id"), "error": "no live stream"}
+        if not sdp.startswith("v=0") or len(sdp) > 20000:
+            return {"op": "offer", "id": a.get("id"), "error": "bad offer"}
+        from urllib.parse import quote as _q
+        r = livelan(folder, "POST", "/live/go2rtc/api/webrtc?src=" + _q(c["stream"]),
+                    json.dumps({"type": "offer", "sdp": sdp}).encode(), "application/json", timeout=10)
+        try:
+            j = r.json()
+        except Exception:
+            j = {}
+        if r.status_code not in (200, 201) or not str(j.get("sdp") or "").startswith("v=0"):
+            log.info("live camera %s: no answer (%s)", c["stream"], r.status_code)
+            return {"op": "offer", "id": a.get("id"), "error": "camera did not answer"}
+        log.info("live camera %s: on (Hub)", c["stream"])
+        return {"op": "offer", "id": a.get("id"), "sdp": lan_candidates(j["sdp"])}
+    return {"op": op, "error": "bad op"}
+
+
+class LiveEnergy:
+    """Second-by-second inverter numbers for the Hub's energy page, from livelan (the one logger reader; its token
+    stays on this Mac). Runs only while the page asks (it renews every 10 s), then stops by itself."""
+
+    def __init__(self, folder: Path, send: Any):
+        self.folder, self.send, self.until, self.thread = folder, send, 0.0, None
+        self.sent, self.fails = 0, 0
+
+    def want(self, on: bool) -> None:
+        self.until = time.time() + 20 if on else 0.0
+        if on and (self.thread is None or not self.thread.is_alive()):
+            self.thread = threading.Thread(target=self._run, name="live-energy", daemon=True)
+            self.thread.start()
+
+    def _run(self) -> None:
+        log.info("live energy: on")
+        while time.time() < self.until:
+            t0 = time.time()
+            try:
+                j = live_snapshot(self.folder)
+                if j is not None:
+                    self.send({"live": j})
+                    self.sent, self.fails = self.sent + 1, 0
+                else:
+                    self.fails += 1
+            except Exception:
+                self.fails += 1
+            if self.fails >= 5:   # livelan not running: tell the page once, then retry slowly
+                try:
+                    self.send({"live": {"source": "none"}})
+                except Exception:
+                    pass
+                time.sleep(10)
+                self.fails = 0
+                continue
+            time.sleep(max(0.2, 1.0 - (time.time() - t0)))
+        log.info("live energy: off (%d updates)", self.sent)
 _STARTED = time.time()
 
 
@@ -2477,6 +2663,35 @@ def make_handler(hub: Hub, key: str):
             u = urlparse(self.path)
             if len(self.path) > 2048 or not secrets.compare_digest((parse_qs(u.query).get("k") or [""])[0], key):
                 return self._send(403, b"forbidden", "text/plain")
+            if u.path == "/api/cam":
+                if getattr(hub, "sup", None) is None:
+                    return self._send(503, b'{"error": "only at home"}', "application/json")
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    if not 0 < n <= 24000:
+                        return self._send(413, b"too big", "text/plain")
+                    a = json.loads(self.rfile.read(n))
+                    assert isinstance(a, dict)
+                except Exception:
+                    return self._send(400, b"bad request", "text/plain")
+                try:
+                    out = cam_request(hub.cfg.folder, a)
+                except Exception:
+                    out = {"error": "livelan unavailable"}
+                return self._send(200, json.dumps(out).encode(), "application/json", {"Cache-Control": "no-store"})
+            if u.path == "/api/charge":
+                if getattr(hub, "sup", None) is None:   # only the Mac (where the bot reads its inbox) takes requests
+                    return self._send(503, b'{"ok": false, "error": "only at home"}', "application/json")
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    if not 0 < n <= 512:
+                        return self._send(413, b"too big", "text/plain")
+                    a = json.loads(self.rfile.read(n))
+                    assert isinstance(a, dict)
+                except Exception:
+                    return self._send(400, b"bad request", "text/plain")
+                out = charge_request(hub.cfg.folder, a)
+                return self._send(200 if out.get("ok") else 400, json.dumps(out).encode(), "application/json")
             if u.path != "/api/timers":
                 return self._refuse()
             try:
@@ -2525,6 +2740,17 @@ def make_handler(hub: Hub, key: str):
                 return self._send(200, raw, "application/json; charset=utf-8", {"ETag": tag}, gz=gz)
             if u.path == "/status":
                 return self._send(200, status_page(hub, key), "text/html; charset=utf-8")
+            if u.path == "/api/live":   # one live-energy snapshot for a page this Mac serves itself (keyed; Mac only)
+                if not secrets.compare_digest((q.get("k") or [""])[0], key):
+                    return self._send(403, b"forbidden", "text/plain")
+                j = None
+                if getattr(hub, "sup", None) is not None:
+                    try:
+                        j = live_snapshot(hub.cfg.folder)
+                    except Exception:
+                        j = None
+                return self._send(200, json.dumps(j or {"source": "none"}).encode(), "application/json",
+                                  {"Cache-Control": "no-store"})
             if u.path == "/api/alive":   # heartbeat in (from the page), or the last one out (?q=1, for the Mac)
                 if (q.get("q") or [""])[0] == "1":
                     at = _ALIVE.get("at")
@@ -2676,6 +2902,33 @@ class Supervisor:
     def on_rx(self, data: Dict[str, Any], reply: Any = None) -> None:
         """A message from our app on the Hub: music commands (only this Mac reaches the speakers). From a group
         session the answer goes back on that session's channel."""
+        if isinstance(data, dict) and isinstance(data.get("charge"), dict):   # «Зарядити зараз» / its cancel
+            try:
+                out = charge_request(self.hub.cfg.folder, data["charge"])
+            except Exception as e:
+                log.info("charge now request failed (%s)", e)
+                out = {"ok": False, "error": "не вдалося записати запит"}
+            try:
+                (reply or self.rx).send_message({"charge": out})
+            except Exception:
+                pass
+            return
+        if isinstance(data, dict) and isinstance(data.get("cam"), dict):   # live camera: list / WebRTC offer
+            try:
+                out = cam_request(self.hub.cfg.folder, data["cam"])
+            except Exception as e:
+                log.info("live camera request failed (%s)", e)
+                out = {"op": str(data["cam"].get("op") or ""), "id": data["cam"].get("id"), "error": "Mac не відповів"}
+            try:
+                (reply or self.rx).send_message({"cam": out})
+            except Exception:
+                pass
+            return
+        if isinstance(data, dict) and isinstance(data.get("live"), dict):   # the energy page is open: live numbers
+            if getattr(self, "live", None) is None:
+                self.live = LiveEnergy(self.hub.cfg.folder, self.to_page)
+            self.live.want(bool(data["live"].get("on")))
+            return
         m = data.get("music") if isinstance(data, dict) else None
         if not isinstance(m, dict):
             return

@@ -43,6 +43,9 @@ struct ChangeEntry: Identifiable, Equatable, Sendable {
         case "auto", "watchdog": return ("авто", "gearshape.2", Palette.orange)
         case "request", "owner", "manual", "user": return ("ви", "person.fill", Palette.blue)
         case "revert": return ("скасування", "arrow.uturn.backward", .gray)
+        case "hub": return ("Nest Hub", "homepod.and.homepodmini", Palette.teal)
+        case "telegram": return ("Telegram", "paperplane.fill", Palette.blue)
+        case "readback": return ("перевірка", "checkmark.arrow.trianglehead.counterclockwise", .gray)
         case "review": return ("огляд бота", "moon.stars", Palette.battery)
         default: return ("бот", "paperplane", Palette.battery)
         }

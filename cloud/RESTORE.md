@@ -10,6 +10,9 @@ Everything secret (.env with Deye, Telegram, EcoFlow/Anker, DeepSeek, camera log
 adb key; Hub token; Cloudflare settings) is only inside the encrypted `.age` files. Without your
 passphrase nobody can open them, including Google and Claude.
 
+**Moving to a new Mac (old one still works, or not)?** Follow `MOVE-TO-NEW-MAC.md` (in this folder
+and in `cloud/` of the bot): step by step, including what to stop on the old Mac.
+
 ## The Mac died: set up a new one
 
 1. In a browser open **drive.google.com**, folder **DeyeBackup**. Download into one folder

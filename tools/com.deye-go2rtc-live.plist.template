@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- go2rtc "live" instance for livelan.py: TEMPLATE, not loaded. Its config holds the Tapo passwords, so it is generated
+     from .env (0600) instead of being kept in the repo:
+       python3 livelan.py go2rtc-config --out ~/Developer/go2rtc/go2rtc-live.yaml
+       cp tools/com.deye-go2rtc-live.plist.template ~/Library/LaunchAgents/com.deye-go2rtc-live.plist
+       launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.deye-go2rtc-live.plist
+     API 127.0.0.1:1986 and RTSP 127.0.0.1:8556 (Mac only), WebRTC media :8557 (LAN). It reads c22 from the main
+     go2rtc (rtsp://127.0.0.1:8554/c22) and never touches go2rtc.yaml or homekit/go2rtc-hk.yaml.
+     Remove: launchctl bootout gui/$(id -u)/com.deye-go2rtc-live; rm ~/Library/LaunchAgents/com.deye-go2rtc-live.plist -->
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.deye-go2rtc-live</string>
+  <key>ProgramArguments</key><array>
+    <string>/Users/rodichev/Developer/go2rtc/go2rtc</string><string>-config</string><string>/Users/rodichev/Developer/go2rtc/go2rtc-live.yaml</string>
+  </array>
+  <key>WorkingDirectory</key><string>/Users/rodichev/Developer/go2rtc</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string>/Users/rodichev/Developer/go2rtc/go2rtc-live.log</string>
+  <key>StandardErrorPath</key><string>/Users/rodichev/Developer/go2rtc/go2rtc-live.log</string>
+</dict></plist>

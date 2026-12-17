@@ -395,7 +395,11 @@ struct MainPage: View {
             }
             MorningBriefCard()
             HeroView()
+            LiveEnergyStrip(dir: store.dir)   // Live on home Wi-Fi (LiveLAN.swift); hidden without livelan
             ReadinessCard()
+            if let c = ChargingCheckCard.visible(store) {
+                ChargingCheckCard(check: c).transition(.opacity)
+            }
             ScheduleStrip()
             if let f = store.live.forecast { ForecastCard(f: f) }
             CamerasRow(dir: store.dir)
@@ -1632,6 +1636,8 @@ struct ChargeCard: View {
             }
             ChargeLiveHeader()
             ChargePlanRow()
+            HoldBanner()                                                       // F56 hold (ChargeNow.swift)
+            if store.live.charge.live { ChargeNowCard(); GridPresetChips() }   // ⚡ ChargeNow.swift
             // bands: voltage thresholds and the current each one allows; the band the grid voltage is in now is outlined
             let here = voltageBand(c)
             if let g = c.gridMode {

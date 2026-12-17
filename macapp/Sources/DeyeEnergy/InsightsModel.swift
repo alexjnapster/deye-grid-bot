@@ -36,6 +36,7 @@ struct ChargeExtras: Equatable, Sendable {
     var suggested: BandSuggestion?
     var suggestedSettings: SettingsSuggestion?   // kind "settings": weekly grid-limit tuning
     var plan: ChargePlan?
+    var check: ChargingCheck?    // grid on but the battery isn't charging: why (weak grid, over limit, BMS...)
 
     init() {}
     init(_ d: [String: Any]) {
@@ -60,7 +61,26 @@ struct ChargeExtras: Equatable, Sendable {
         suggested = BandSuggestion(d["suggested"])
         suggestedSettings = SettingsSuggestion(d["suggested"])
         plan = ChargePlan(d["plan"])
+        check = ChargingCheck(d["charging_check"])
     }
+}
+
+/// live.json charge.charging_check: the bot's verdict while the grid is on. Only the failing case is kept
+/// ({ok: false, reason, text, soc}); a healthy charge ({ok: true, watts}) needs no card.
+struct ChargingCheck: Equatable, Sendable {
+    var reason: String      // weak_grid / over_limit / bms_limit / relay / frequency / not_charging
+    var text: String
+    var soc: Double?
+
+    init?(_ any: Any?) {
+        guard let d = any as? [String: Any], (d["ok"] as? Bool) == false, let t = str(d["text"]) else { return nil }
+        reason = str(d["reason"]) ?? "not_charging"
+        text = t
+        soc = num(d["soc"])
+    }
+
+    /// The BMS resting near full is normal: shown quietly, not as a warning.
+    var isCalm: Bool { reason == "bms_limit" && (soc ?? 0) >= 90 }
 }
 
 /// What the bot is charging for: be full by `until` (from the schedule or learned outages).
@@ -127,10 +147,21 @@ struct Readiness: Equatable, Sendable {
     var usableKWh: Double?
     var stations: Int?
     var stationsKWh: Double?
+    var basis: String?
+    var houseOffSince: Date?    // the house is switched off on battery: only the inverter's idle draw
+    var idleW: Double?
+    var ifOnHours: Double?      // how long it would last with the house switched back on
+    var houseOff: Bool { houseOffSince != nil }
 
     init?(_ any: Any?) {
         guard let d = any as? [String: Any], let t = str(d["text"]) else { return nil }
         text = t
+        basis = str(d["basis"])
+        if let h = d["house_off"] as? [String: Any] {
+            houseOffSince = date(h["since"])
+            idleW = num(h["idle_w"])
+        }
+        ifOnHours = num(d["if_on_hours"])
         hours = num(d["hours"])
         level = (d["level"] as? String) ?? "ok"
         soc = num(d["soc"])

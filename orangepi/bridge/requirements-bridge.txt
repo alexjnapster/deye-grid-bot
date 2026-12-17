@@ -1,0 +1,6 @@
+# Optional phase-2: Deye -> Apple Home sensor bridge.
+# Install inside the box venv (which is --system-site-packages, so cryptography/cffi
+# come prebuilt from apt: python3-cryptography python3-cffi python3-zeroconf).
+HAP-python>=4.9
+# For a scannable QR pairing code in the logs (optional):
+# HAP-python[QRCode]>=4.9

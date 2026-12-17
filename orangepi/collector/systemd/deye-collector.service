@@ -1,0 +1,28 @@
+[Unit]
+Description=Deye read-only telemetry collector + redacted dashboard (phase 1)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# NON-ROOT. Read-only: no device writes, no sends, no secrets.
+User=deye
+Group=deye
+WorkingDirectory=/opt/deye-collector
+Environment=COLLECT_SOURCE=file:/opt/deye-collector/live.sample.json
+Environment=COLLECT_PORT=8899
+Environment=COLLECT_LOG=/opt/deye-collector/collect.log
+ExecStart=/usr/bin/python3 /opt/deye-collector/collect.py
+Restart=always
+RestartSec=10
+# Hardening: it needs nothing but to read its own dir and serve a port.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/deye-collector
+MemoryMax=120M
+OOMScoreAdjust=300
+
+[Install]
+WantedBy=multi-user.target
