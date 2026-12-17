@@ -1827,7 +1827,7 @@ function camTick() {
   const cams = D.cams || [], c = cams[camIdx % (cams.length || 1)];
   const night = document.body.classList.contains('night') || document.body.classList.contains('viewing') && !document.body.classList.contains('v-cams');
   const h = new Date().getHours(); document.body.classList.toggle('dusk', h >= 21 || h < 7);
-  if (c && !night && !document.hidden) showCam();
+  if (c && !night) showCam();   // not gated on document.hidden: on the Hub it is 1 while the page is on screen
   camLive = setTimeout(camTick, c && c.motion ? 1500 : 3000);
 }
 function renderNight() {
@@ -2580,6 +2580,27 @@ setInterval(() => {
 // Frame rate on the real screen: 5 s with live blur, then 5 s with pre-rendered glass, both reported to the
 // server log (the "before → after"). The page keeps pre-rendered glass unless ?glass=blur; if even that can't
 // keep up, it falls back to the lighter look. Measured again every 15 min while it runs.
+// Frame diagnostics (batch 6e): does the Hub stop producing frames, or is the sampler wrong?
+// Every rAF callback the page runs stamps rafLastAt (a wrapper, no extra loop), the clock text is watched, and the
+// page-lifecycle events are counted. frameDiag() puts it in one short beacon (the tap log keeps 40 chars):
+// dg-r<rAF calls in 2 s>-t<setTimeout(2 s) drift ms>-l<s since a rAF last ran>-a<running animations>
+//   -c<clock text changed in the last minute 1/0>-v<visibilitychange count><h|v now>-z<freeze count>
+let rafLastAt = performance.now(), visN = 0, frzN = 0, clkSeen = { t: '', at: Date.now() };
+(() => { const raw = window.requestAnimationFrame.bind(window);
+  window.requestAnimationFrame = cb => raw(ts => { rafLastAt = performance.now(); cb(ts); }); })();
+document.addEventListener('visibilitychange', () => { visN++; });
+document.addEventListener('freeze', () => { frzN++; });
+setInterval(() => { const e = document.querySelector('#gClk, #gClkTop, .clock .t'), t = e ? e.textContent : '';
+  if (t !== clkSeen.t) clkSeen = { t, at: Date.now() }; }, 10000);
+function frameDiag() {
+  return new Promise(res => {
+    const t0 = performance.now(); let n = 0, done = false;
+    (function f() { if (done) return; n++; requestAnimationFrame(f); })();
+    setTimeout(() => { done = true; const drift = Math.round(performance.now() - t0 - 2000);
+      let an = -1; try { an = document.getAnimations().filter(a => a.playState === 'running').length; } catch (e) {}
+      const since = Math.round((performance.now() - rafLastAt) / 1000), clk = Date.now() - clkSeen.at < 70000 ? 1 : 0;
+      res(`dg-r${n - 1}-t${drift}-l${since}-a${an}-c${clk}-v${visN}${document.hidden ? 'h' : 'v'}-z${frzN}`); }, 2000); });
+}
 function sampleFps(ms) {   // never hangs: where frames are paused (a hidden page) a timer ends the sample with what it counted
   return new Promise(res => { let n = 0, done = false; const t0 = performance.now();
     const end = () => { if (!done) { done = true; res(Math.round(n * 1000 / Math.max(1, performance.now() - t0))); } };
@@ -2620,7 +2641,8 @@ function visFlags() {   // what each source says about the screen: the page's ow
   }
   // Every 15 min, hidden or not: on the Cast receiver document.hidden can stay true while the Hub shows the page,
   // which silenced this reading. The flags say what the page (-dh), the receiver (-cnv) and standby (-sb) report.
-  setInterval(async () => { const f = await sampleFps(4000); if (!TV && !TEST) beacon(`fps-now-${f}${B.classList.contains('lite') ? '-lite' : ''}${visFlags()}`); }, 15 * 60000);
+  setInterval(async () => { const f = await sampleFps(4000); if (!TV && !TEST) beacon(`fps-now-${f}${B.classList.contains('lite') ? '-lite' : ''}${visFlags()}`);
+    await new Promise(r => setTimeout(r, 3000)); const g = await frameDiag(); if (!TV && !TEST) beacon(g); }, 15 * 60000);
 })();
 
 // TV: scale the 1024×648 shell (tabs + page) to the screen, centred (zoom keeps text sharp)
