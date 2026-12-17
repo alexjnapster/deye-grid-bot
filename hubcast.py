@@ -2480,8 +2480,10 @@ _ALIVE: Dict[str, Any] = {}
 
 
 def peaks_view(pk: Dict[str, Any], now: Optional[float] = None) -> Optional[Dict[str, Any]]:
-    """peaks.json (rows [minute_ts, peak_amps, second_of_peak, peak_kva, avg_amps], 24 h, + now) for the Hub, small:
-    24 h as one peak-amps list per minute from t0 (null where no minute), the last 2 h in full, and "now" when fresh."""
+    """peaks.json (rows [minute_ts, peak_amps, second_of_peak, peak_kva, avg_amps, peak_kw_est], 24 h, + now) for the
+    Hub, small: 24 h as one peak-amps list per minute from t0 (null where no minute), the last 2 h in full (6 values;
+    peak_kw_est null when the power factor is unknown or the row is older), "now" (with pf) when fresh, and the
+    24 h top peak with its kW estimate."""
     rows = pk.get("rows") if isinstance(pk, dict) else None
     if not isinstance(rows, list) or not rows:
         return None
@@ -2496,12 +2498,15 @@ def peaks_view(pk: Dict[str, Any], now: Optional[float] = None) -> Optional[Dict
         i = (int(r[0]) // 60 * 60 - t0) // 60
         if 0 <= i < len(a) and isinstance(r[1], (int, float)):
             a[i] = round(max(a[i] or 0.0, float(r[1])), 1)
-    rec = [[int(r[0]), r[1], r[2], r[3], r[4]] for r in good if r[0] >= now - 7200 - 60]
+    kw = lambda r: r[5] if len(r) > 5 and isinstance(r[5], (int, float)) else None   # noqa: E731
+    rec = [[int(r[0]), r[1], r[2], r[3], r[4], kw(r)] for r in good if r[0] >= now - 7200 - 60]
+    top = max((r for r in good if isinstance(r[1], (int, float))), key=lambda r: r[1], default=None)
     n = pk.get("now") if isinstance(pk.get("now"), dict) else None
     fresh = n if n and isinstance(n.get("at"), (int, float)) and now - n["at"] < 180 else None
     return {"t0": t0, "a": a, "rec": rec,
-            "now": {k: fresh.get(k) for k in ("amps", "kva", "volts", "at")} if fresh else None,
-            "max24": max((x for x in a if x is not None), default=None)}
+            "now": {k: fresh.get(k) for k in ("amps", "kva", "volts", "at", "pf")} if fresh else None,
+            "max24": max((x for x in a if x is not None), default=None),
+            "max24kw": kw(top) if top else None}
 
 
 def write_request(folder: Path, name: str, body: Dict[str, Any]) -> None:

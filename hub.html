@@ -2928,9 +2928,11 @@ function peaksSvg() {
   const lim = pkLimits(), top = Math.max(10, (P.max24 || 0) * 1.08, ...lim.map(l => l.a * 1.12)), Y = a => 282 - a / top * 262;
   let body = '';
   if (two) {   // the last 2 h: one bar per minute, coloured against the lowest cap; the average as a line
-    const lo = lim.length ? lim[0].a : top, w = 1000 / 120 * .72;
+    const lo = lim.length ? lim[0].a : top, lokw = lim.length ? lim[0].kw : null, w = 1000 / 120 * .72;
     for (const r of P.rec || []) { if (r[0] < t0 - 60) continue; const a = +r[1] || 0, x = X(r[0]);
-      const c = a > lo ? '#ff5a5a' : a > lo * .8 ? '#ffb340' : '#5fd3a8';
+      // the caps are kW: judge a minute by its kW estimate where the bot has one, else by amps at the present voltage
+      const [v, cap] = r[5] != null && lokw ? [+r[5], lokw] : [a, lo];
+      const c = v > cap ? '#ff5a5a' : v > cap * .8 ? '#ffb340' : '#5fd3a8';
       body += `<rect x="${(x - w / 2).toFixed(1)}" y="${Y(a).toFixed(1)}" width="${w.toFixed(1)}" height="${(282 - Y(a)).toFixed(1)}" rx="2" fill="${c}" opacity=".9"/>`; }
     const avg = (P.rec || []).filter(r => r[0] >= t0 - 60 && r[4] != null).map(r => `${X(r[0]).toFixed(1)},${Y(+r[4]).toFixed(1)}`).join(' ');
     if (avg) body += `<polyline points="${avg}" fill="none" stroke="#9cc3ff" stroke-width="2.2" opacity=".9"/>`;
@@ -2947,11 +2949,17 @@ function peaksSvg() {
     <text x="8" y="${(Y(l.a) - 6).toFixed(1)}" fill="${k === lim.length - 1 ? '#ff8a8a' : '#ffd27a'}" font-size="15" font-weight="700">${String(l.kw).replace('.', ',')} кВт · ${off ? '≈ ' : ''}${Math.round(l.a)} А${off ? ` при ${vv} В` : ''}</text>`).join('') + '</g>'
     + (off ? `<text x="500" y="150" text-anchor="middle" fill="rgba(255,255,255,.5)" font-size="17" font-weight="700">мережі немає · ліміти довідково</text>` : '');
   const ticks = [0, .25, .5, .75, 1].map(f => { const t = t0 + f * span; return `<text x="${(f * 1000).toFixed(0)}" y="298" text-anchor="${f === 0 ? 'start' : f === 1 ? 'end' : 'middle'}" fill="rgba(255,255,255,.45)" font-size="15" font-weight="600">${hm(t)}</text>`; }).join('');
-  const mx = pkMax(), mxl = mx ? `<text x="992" y="${Math.max(86, Y(mx) - 8).toFixed(1)}" text-anchor="end" fill="#fff" font-size="16" font-weight="760">макс ${String(mx.toFixed(1)).replace('.', ',')} А</text>` : '';
+  const mx = pkMax(), mk = pkMaxKw(), mxl = mx ? `<text x="992" y="${Math.max(86, Y(mx) - 8).toFixed(1)}" text-anchor="end" fill="#fff" font-size="16" font-weight="760">макс ${String(mx.toFixed(1)).replace('.', ',')} А${mk != null ? ` · ≈ ${kwTxt(mk)} кВт` : ''}</text>` : '';
   return `<svg class="sh pk" viewBox="0 0 1000 300" preserveAspectRatio="none">${body}${lines}${mxl}${ticks}</svg>`;
 }
 function pkTitle() { const two = pwMode === 'p2';
   return `Піки струму · ${two ? '2 год' : '24 год'}`; }
+const kwTxt = k => String((+k).toFixed(1)).replace('.', ',');
+function pkMaxKw() {   // the kW estimate of the top peak shown (null when the bot has no power factor for it)
+  const P = D.peaks; if (pwMode !== 'p2') return P.max24kw != null ? +P.max24kw : null;
+  const rows = (P.rec || []).filter(r => r[0] >= Date.now() / 1000 - 7200 && r[1] != null); if (!rows.length) return null;
+  const t = rows.reduce((m, r) => +r[1] > +m[1] ? r : m); return t[5] != null ? +t[5] : null;
+}
 function pkMax() { const P = D.peaks, two = pwMode === 'p2', rows = two ? (P.rec || []).filter(r => r[0] >= Date.now() / 1000 - 7200) : [];
   return two ? Math.max(0, ...rows.map(r => +r[1] || 0)) : P.max24 || 0; }
 const pwPill = () => pkOk() ? `<div class="pwm" data-act="pw-mode">${PWM.map(m => `<i class="${m === pwMode ? 'on' : ''}"></i>`).join('')}${pwMode === 'bat' ? 'Піки струму' : pwMode === 'p24' ? '2 год' : 'Батарея'} ⇄</div>` : '';
@@ -2960,12 +2968,16 @@ function gridOffNow() {   // no grid right now: the power flag, a live reading u
   const p = D && D.power || {}; if (p.grid === 'off') return true;
   const n = D && D.peaks && D.peaks.now; return !!(n && n.volts != null && n.volts < 100 && Date.now() / 1000 - n.at < 180);
 }
+function pkKwNow(kva) {   // « · ≈ N кВт» from the cloud's power factor (fresh, 0–1); nothing when it is unknown
+  const n = D.peaks && D.peaks.now, pf = n && n.pf != null && Date.now() / 1000 - n.at < 180 ? +n.pf : null;
+  return pf > 0 && pf <= 1 && kva > 0 ? ` · ≈ ${kwTxt(kva * pf)} кВт` : '';
+}
 function pkNowTxt() {
   if (gridOffNow()) return '';   // the grid current now: the live reading at home, else the bot's last 5 s read (fresh)
   if (LIVE && Date.now() - liveAt < 4000 && LIVE.source === 'local' && LIVE.grid_w != null && LIVE.grid_v > 100) { const a = Math.abs(LIVE.grid_w) / LIVE.grid_v;
-    return `${String(a.toFixed(1)).replace('.', ',')} А · ${String((Math.abs(LIVE.grid_w) / 1000).toFixed(1)).replace('.', ',')} кВА`; }
+    return `${String(a.toFixed(1)).replace('.', ',')} А · ${kwTxt(Math.abs(LIVE.grid_w) / 1000)} кВА${pkKwNow(Math.abs(LIVE.grid_w) / 1000)}`; }
   const n = D.peaks && D.peaks.now; if (!n || n.amps == null || Date.now() / 1000 - n.at > 180) return '';
-  return `${String((+n.amps).toFixed(1)).replace('.', ',')} А · ${String((+n.kva || 0).toFixed(1)).replace('.', ',')} кВА`;
+  return `${String((+n.amps).toFixed(1)).replace('.', ',')} А · ${kwTxt(+n.kva || 0)} кВА${pkKwNow(+n.kva || 0)}`;
 }
 let cnSent = null, LIVE = null, liveAt = 0, liveAsk = 0, liveBusy = false;
 const holdNow = () => { const h = D && D.hold; return h && (h.label || h.text) ? h : null; };
@@ -2996,8 +3008,8 @@ function cnHtml() {
   const gp = D.grid_preset, cap = gp && (gp.effective_kw || gp.value || gp.limit_kw);
   const live = LIVE && t - liveAt < 4000 && LIVE.source === 'local', p = D.power || {};
   const ago = D.now ? Math.max(0, Math.round(t / 1000 - (p.collected_at || D.now))) : null;
-  const pa = pkNowTxt();
-  const lv = live ? `<span><i></i>Наживо · локально</span><small>${gridOffNow() ? 'мережі немає · від батареї' : `${pa || 'мережа ' + kw(LIVE.grid_w)} · ${LIVE.grid_v != null ? Math.round(LIVE.grid_v) + ' В' : '—'} · ${LIVE.grid_hz != null ? String((+LIVE.grid_hz).toFixed(2)).replace('.', ',') + ' Гц' : '—'}`}</small>`
+  const pa = pkNowTxt();   // with « · ≈ N кВт» the row drops Hz so it still fits at 1024 px
+  const lv = live ? `<span><i></i>Наживо · локально</span><small>${gridOffNow() ? 'мережі немає · від батареї' : `${pa || 'мережа ' + kw(LIVE.grid_w)} · ${LIVE.grid_v != null ? Math.round(LIVE.grid_v) + ' В' : '—'}${/кВт/.test(pa) ? '' : ` · ${LIVE.grid_hz != null ? String((+LIVE.grid_hz).toFixed(2)).replace('.', ',') + ' Гц' : '—'}`}`}</small>`
     : `<span><i></i>Хмара${ago != null ? ' · ' + (ago < 90 ? ago + ' с' : dur(ago)) + ' тому' : ''}</span><small>${gridOffNow() ? 'мережі немає' : pa ? 'струм ' + pa : 'наживо лише вдома'}</small>`;
   return cnRow(st, cap, live, lv);
 }
