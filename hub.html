@@ -2931,8 +2931,10 @@ function peaksSvg() {
     if (open) d += 'V282';
     body += `<path d="${d}" fill="rgba(255,179,64,.22)" stroke="#ffb340" stroke-width="1.6" stroke-linejoin="round"/>`;
   }
-  const lines = lim.map((l, k) => `<line x1="0" x2="1000" y1="${Y(l.a).toFixed(1)}" y2="${Y(l.a).toFixed(1)}" stroke="${k === lim.length - 1 ? 'rgba(255,90,90,.75)' : 'rgba(255,210,122,.7)'}" stroke-width="1.6" stroke-dasharray="7 6"/>
-    <text x="8" y="${(Y(l.a) - 6).toFixed(1)}" fill="${k === lim.length - 1 ? '#ff8a8a' : '#ffd27a'}" font-size="15" font-weight="700">${String(l.kw).replace('.', ',')} кВт · ${Math.round(l.a)} А</text>`).join('');
+  const off = gridOffNow(), vv = Math.round(pkVolts());   // no grid: the caps are only a reference at the nominal voltage, not a live margin
+  const lines = `<g opacity="${off ? .45 : 1}">` + lim.map((l, k) => `<line x1="0" x2="1000" y1="${Y(l.a).toFixed(1)}" y2="${Y(l.a).toFixed(1)}" stroke="${k === lim.length - 1 ? 'rgba(255,90,90,.75)' : 'rgba(255,210,122,.7)'}" stroke-width="1.6" stroke-dasharray="7 6"/>
+    <text x="8" y="${(Y(l.a) - 6).toFixed(1)}" fill="${k === lim.length - 1 ? '#ff8a8a' : '#ffd27a'}" font-size="15" font-weight="700">${String(l.kw).replace('.', ',')} кВт · ${off ? '≈ ' : ''}${Math.round(l.a)} А${off ? ` при ${vv} В` : ''}</text>`).join('') + '</g>'
+    + (off ? `<text x="500" y="150" text-anchor="middle" fill="rgba(255,255,255,.5)" font-size="17" font-weight="700">мережі немає · ліміти довідково</text>` : '');
   const ticks = [0, .25, .5, .75, 1].map(f => { const t = t0 + f * span; return `<text x="${(f * 1000).toFixed(0)}" y="298" text-anchor="${f === 0 ? 'start' : f === 1 ? 'end' : 'middle'}" fill="rgba(255,255,255,.45)" font-size="15" font-weight="600">${hm(t)}</text>`; }).join('');
   const mx = pkMax(), mxl = mx ? `<text x="992" y="${Math.max(86, Y(mx) - 8).toFixed(1)}" text-anchor="end" fill="#fff" font-size="16" font-weight="760">макс ${String(mx.toFixed(1)).replace('.', ',')} А</text>` : '';
   return `<svg class="sh pk" viewBox="0 0 1000 300" preserveAspectRatio="none">${body}${lines}${mxl}${ticks}</svg>`;
@@ -2942,7 +2944,13 @@ function pkTitle() { const two = pwMode === 'p2';
 function pkMax() { const P = D.peaks, two = pwMode === 'p2', rows = two ? (P.rec || []).filter(r => r[0] >= Date.now() / 1000 - 7200) : [];
   return two ? Math.max(0, ...rows.map(r => +r[1] || 0)) : P.max24 || 0; }
 const pwPill = () => pkOk() ? `<div class="pwm" data-act="pw-mode">${PWM.map(m => `<i class="${m === pwMode ? 'on' : ''}"></i>`).join('')}${pwMode === 'bat' ? 'Піки струму' : pwMode === 'p24' ? '2 год' : 'Батарея'} ⇄</div>` : '';
-function pkNowTxt() {   // the grid current now: the live reading at home, else the bot's last 5 s read (fresh)
+function gridOffNow() {   // no grid right now: the power flag, a live reading under 100 V, or the bot's last 5 s read under 100 V
+  if (LIVE && Date.now() - liveAt < 4000 && LIVE.source === 'local' && LIVE.grid_v != null) return LIVE.grid_v < 100;   // the freshest reading wins
+  const p = D && D.power || {}; if (p.grid === 'off') return true;
+  const n = D && D.peaks && D.peaks.now; return !!(n && n.volts != null && n.volts < 100 && Date.now() / 1000 - n.at < 180);
+}
+function pkNowTxt() {
+  if (gridOffNow()) return '';   // the grid current now: the live reading at home, else the bot's last 5 s read (fresh)
   if (LIVE && Date.now() - liveAt < 4000 && LIVE.source === 'local' && LIVE.grid_w != null && LIVE.grid_v > 100) { const a = Math.abs(LIVE.grid_w) / LIVE.grid_v;
     return `${String(a.toFixed(1)).replace('.', ',')} А · ${String((Math.abs(LIVE.grid_w) / 1000).toFixed(1)).replace('.', ',')} кВА`; }
   const n = D.peaks && D.peaks.now; if (!n || n.amps == null || Date.now() / 1000 - n.at > 180) return '';
@@ -2978,8 +2986,8 @@ function cnHtml() {
   const live = LIVE && t - liveAt < 4000 && LIVE.source === 'local', p = D.power || {};
   const ago = D.now ? Math.max(0, Math.round(t / 1000 - (p.collected_at || D.now))) : null;
   const pa = pkNowTxt();
-  const lv = live ? `<span><i></i>Наживо · локально</span><small>${pa || 'мережа ' + kw(LIVE.grid_w)} · ${LIVE.grid_v != null ? Math.round(LIVE.grid_v) + ' В' : '—'} · ${LIVE.grid_hz != null ? String((+LIVE.grid_hz).toFixed(2)).replace('.', ',') + ' Гц' : '—'}</small>`
-    : `<span><i></i>Хмара${ago != null ? ' · ' + (ago < 90 ? ago + ' с' : dur(ago)) + ' тому' : ''}</span><small>${pa ? 'струм ' + pa : 'наживо лише вдома'}</small>`;
+  const lv = live ? `<span><i></i>Наживо · локально</span><small>${gridOffNow() ? 'мережі немає · від батареї' : `${pa || 'мережа ' + kw(LIVE.grid_w)} · ${LIVE.grid_v != null ? Math.round(LIVE.grid_v) + ' В' : '—'} · ${LIVE.grid_hz != null ? String((+LIVE.grid_hz).toFixed(2)).replace('.', ',') + ' Гц' : '—'}`}</small>`
+    : `<span><i></i>Хмара${ago != null ? ' · ' + (ago < 90 ? ago + ' с' : dur(ago)) + ' тому' : ''}</span><small>${gridOffNow() ? 'мережі немає' : pa ? 'струм ' + pa : 'наживо лише вдома'}</small>`;
   return cnRow(st, cap, live, lv);
 }
 function safeHtml() {   // the bot's safeguards (2026-12-17): their own line under the charge row, short chips (full text on hold)

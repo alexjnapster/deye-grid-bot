@@ -22,7 +22,7 @@ echo "== screens' page folder ($HUB)"
 mkdir -p "$HUB/data" "$HUB/cams"; chmod 700 "$HUB/cams"
 # the page reads live.json, schedule.json, history.db: links to the bot's files, so its own church.json and
 # cache stay apart and the bot's folder gets no second writer
-for f in live.json schedule.json history.db settings.json; do ln -sfn "$BOT/$f" "$HUB/data/$f"; done
+for f in live.json schedule.json history.db settings.json peaks.json; do ln -sfn "$BOT/$f" "$HUB/data/$f"; done
 # settings the page needs from the bot's .env (no secrets), plus church keys pushed by the Mac (church.env)
 { grep -E '^(SCHEDULE_QUEUE|SCHEDULE_CITY|QUIET_HOURS|TZ)=' "$BOT/.env" 2>/dev/null || true
   [[ -f "$HUB/church.env" ]] && cat "$HUB/church.env"
