@@ -1414,6 +1414,19 @@ def test_grid_limit_strategy_is_retired_to_voltage_and_override_migrated(server,
     asyncio.run(go())
 
 
+def test_retired_strategy_in_the_override_file_alone_is_rewritten(server, tmp_path):
+    """Seen on the server 2026-12-17: .env without CHARGE_STRATEGY, the override file with grid_limit. The loader skips
+    the retired value, so the migration has to read the raw file."""
+    async def go():
+        bot.safeio.write_json(tmp_path / "settings_override.json", {"CHARGE_STRATEGY": "grid_limit", "GRID_UP_VOLTS": 195})
+        b = _bot(server, tmp_path, charge_setting="max")
+        assert b.cfg.charge_strategy == "voltage"
+        ov = json.loads((tmp_path / "settings_override.json").read_text())
+        assert ov == {"CHARGE_STRATEGY": "voltage", "GRID_UP_VOLTS": 195}
+        await b.deye.close()
+    asyncio.run(go())
+
+
 def test_no_path_sends_peak_shaving_on(server, tmp_path):
     """Owner 2026-12-17: with PEAK_SAFE off, no path turns grid peak shaving on; only "off" may go out."""
     async def go():

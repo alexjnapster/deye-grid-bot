@@ -87,6 +87,8 @@ class StepPolicy:
                 alarm: bool = False, bms_amps: float | None = None, at: float | None = None) -> str | None:
         """Feed every reading. Returns why it is unstable, or None."""
         at = at or self.clock()
+        if not self.seen and not self.unstable_at:
+            self.unstable_at = at                   # stability is counted from the first reading, not from 1970
         self.t = max(self.t, at)
         self.seen = True
         self.connected = bool(grid_on and relay_closed)
@@ -142,7 +144,8 @@ class StepPolicy:
         stable = self.stable_for(k, at)
         if stable < self.hold_s:
             why = (f"holding {last} A: stable {int(max(0, stable))} of {int(self.hold_s)} s"
-                   + (f" (last problem: {self.unstable_why})" if self.unstable_at > self.up_at.get(k, 0) else ""))
+                   + (f" (last problem: {self.unstable_why})" if self.unstable_why and self.unstable_at > self.up_at.get(k, 0)
+                      else ""))
             return "hold", None, why
         nxt = min(want, last + STEP_A)
         if nxt != want:

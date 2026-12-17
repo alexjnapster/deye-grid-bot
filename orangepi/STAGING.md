@@ -5,7 +5,24 @@ action** — no flashing, no deploy, no stopping the Mac/Fly, no inverter/chargi
 purchase, no real-camera pairing, no credential transfer. Each phase runs **only after explicit,
 separate go-ahead**, and only after the previous phase's gate passes.
 
-Suggested order: **boot only → read-only local telemetry → audio bridge → separate doorbell.**
+Box order: **boot only → read-only local telemetry → audio bridge.**
+**Doorbell is pulled forward (owner, 17 Dec) into its own parallel lane on the Mac** — independent of
+the box gates. See `doorbell/SETUP.md`. The owner still runs the live steps (Device Access $5, OAuth,
+HomeKit pairing); staging-only until each is done.
+
+### Live progress log — doorbell lane (17 Dec, done by Claude on the Mac)
+- Google Cloud `mapsforapp-385012`: Pub/Sub topic `nest-sdm-events` + default sub created; publisher
+  grant to `sdm-publisher@googlegroups.com`; **Smart Device Management** + **Cloud Pub/Sub** APIs enabled. ✅
+- Device Access project created by owner ($5 paid), events → that topic. ✅ ("It worked.")
+- Scrypted installed (service, `https://localhost:10443`) + **admin account** (creds in `~/.scrypted/admin-credentials.txt`, 0600). ✅
+- Scrypted plugins installed: **google-device-access**, **homekit**, **cloud**. ✅
+- Built + tested `doorbell/ring_adapter.py` (24/24) — redacted Telegram ring line. ✅
+- **Still owner-gated** (see `doorbell/SETUP.md` A–F): Scrypted Cloud login, OAuth consent+client,
+  Google "Allow", Pub/Sub push subscription, HomeKit pairing. Not started while owner away (their account/consent).
+
+### Box lane (Orange Pi Zero) — still queued for the owner
+SD card (confirmed removable 32 GB `/dev/disk8`) **not yet flashed** — `dd` needs the owner's password
+(I can't run sudo). Four commands are in `doorbell/SETUP.md` / README. Image verified and ready.
 
 ---
 
@@ -18,9 +35,9 @@ Suggested order: **boot only → read-only local telemetry → audio bridge → 
 | Variant | **Debian 13 Trixie, Minimal (CLI)**, kernel **6.18.64** (board page "current 6.18.64", build 2026‑11‑20) |
 | Alias URL | `https://dl.armbian.com/orangepizero/Trixie_current_minimal` (+ `.sha`, `.asc`, `.torrent`) |
 | Resolved file (17 Dec, **rolling**) | `Armbian_community_26.11.0-trunk.137_Orangepizero_trixie_current_6.18.64_minimal.img.xz` |
-| Checksum | SHA256 via the `.sha` file — **not yet read**; record the actual value at download |
-| Signature | `.asc` (GPG). Armbian signing key **not yet pinned**; verify if key+asc available |
-| Authentication status | **UNVERIFIED** — this is a moving trunk alias. Pin the real filename + SHA + signature result at download time before flashing. |
+| Checksum | **VERIFIED 17 Dec** — SHA256 `b2f6d1c542e7edcadaf38f68c96174e7a6e1277e9d7f14b013e607cba467bd25`, matches the publisher `.sha` fetched over HTTPS. Image size 352,413,020 B (~336 MB). |
+| Signature | `.asc` downloaded (Armbian key `0x93D6889F0E78D5`). **Not checked — no gpg on the Mac.** Checksum-over-HTTPS stands in; install gpg to also verify the signature. |
+| Authentication status | **Checksum verified over HTTPS; signature unchecked (no gpg).** Acceptable to flash; signature is the remaining optional belt-and-suspenders. |
 
 Explicitly rejected: DietPi (its current table omits the *original* Zero), any Zero 2W/3/Plus
 image, any Raspberry Pi image.

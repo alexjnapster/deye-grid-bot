@@ -2587,14 +2587,18 @@ class GridBot:
             log.warning("CHARGE_STRATEGY=%s is retired (2026-12-17): using the voltage ramp; the bot never turns "
                         "grid peak shaving on", self.cfg.charge_strategy)
             self.cfg.charge_strategy = "voltage"
-            try:
-                p = settings.override_path(self.cfg)
-                ov = safeio.read_json(p, {}) or {}
-                if ov.get("CHARGE_STRATEGY") in ("grid_limit", "grid_dry"):
-                    ov["CHARGE_STRATEGY"] = "voltage"
-                    safeio.write_json(p, ov)
-            except Exception as e:
-                log.warning("Could not migrate settings_override.json: %s", e)
+        # the raw file too: load_overrides skips the retired value (it no longer validates), so cfg never sees it
+        # and the file kept "grid_limit" (seen on the server 2026-12-17 18:20); later settings saves copied it along
+        try:
+            p = settings.override_path(self.cfg)
+            ov = safeio.read_json(p, {}) or {}
+            if ov.get("CHARGE_STRATEGY") in ("grid_limit", "grid_dry"):
+                log.warning("settings_override.json had CHARGE_STRATEGY=%s (retired): rewritten to voltage",
+                            ov["CHARGE_STRATEGY"])
+                ov["CHARGE_STRATEGY"] = "voltage"
+                safeio.write_json(p, ov)
+        except Exception as e:
+            log.warning("Could not migrate settings_override.json: %s", e)
 
     def _connected(self) -> bool:
         return self.state.grid == "on" and getattr(self, "_grid_bad", None) is None

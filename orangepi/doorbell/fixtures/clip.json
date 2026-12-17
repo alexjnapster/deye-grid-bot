@@ -1,0 +1,13 @@
+{
+  "eventId": "evt-top-124",
+  "timestamp": "2026-12-17T10:11:13.000Z",
+  "resourceUpdate": {
+    "name": "enterprises/proj-uuid/devices/DEVICE-UUID",
+    "events": {
+      "sdm.devices.events.CameraClipPreview.ClipPreview": {
+        "eventSessionId": "SESSION-abc",
+        "previewUrl": "https://googleusercontent.example/clip/SECRET-PREVIEW-URL"
+      }
+    }
+  }
+}

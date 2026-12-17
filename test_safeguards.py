@@ -92,7 +92,9 @@ def test_restart_reloads_the_last_value_but_never_jumps(tmp_path):
     p2 = StepPolicy(f, hold_s=60)
     assert p2.last["MAX_CHARGE_CURRENT"] == 40
     _obs(p2, 10_000)
-    assert p2.decide("MAX_CHARGE_CURRENT", 95, 10_000) == ("clamp", 45, "+5 A per step (40 -> 45 A, asked 95 A)")
+    assert p2.decide("MAX_CHARGE_CURRENT", 95, 10_000)[0] == "hold"           # a full hold after the start first
+    _obs(p2, 10_061)
+    assert p2.decide("MAX_CHARGE_CURRENT", 95, 10_061) == ("clamp", 45, "+5 A per step (40 -> 45 A, asked 95 A)")
 
 
 def test_random_walk_never_more_than_5a_above_the_previous_order_nor_without_a_stable_hold():

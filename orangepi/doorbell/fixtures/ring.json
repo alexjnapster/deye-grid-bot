@@ -1,0 +1,15 @@
+{
+  "eventId": "evt-top-123",
+  "timestamp": "2026-12-17T10:11:12.345Z",
+  "resourceUpdate": {
+    "name": "enterprises/proj-uuid/devices/DEVICE-UUID",
+    "events": {
+      "sdm.devices.events.DoorbellChime.Chime": {
+        "eventSessionId": "SESSION-abc",
+        "eventId": "MEDIA-TOKEN-xyz-sensitive"
+      }
+    }
+  },
+  "userId": "AVPHwUID-sensitive",
+  "resourceGroup": ["enterprises/proj-uuid/devices/DEVICE-UUID"]
+}
