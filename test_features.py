@@ -561,6 +561,7 @@ def _steady(b, amps=None):
     (tests of the older ramp mechanics start from here)."""
     b.steps.connected = b.steps.seen = True
     b.steps.up_at, b.steps.unstable_at = {}, 0.0
+    b.steps.readings = [(1.0, 220.0), (2.0, 220.0)]   # 2026-12-18: a hold needs 2 fresh readings
     if amps is not None:
         b.steps.last = {"MAX_CHARGE_CURRENT": amps, "GRID_CHARGE_AMPS": amps}
 
