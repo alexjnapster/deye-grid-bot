@@ -23,6 +23,7 @@ import climb_rules
 
 AMP_KEYS = ("MAX_CHARGE_CURRENT", "GRID_CHARGE_AMPS", "GRID_CHARGE_AMPERE")
 STEP_A = 5
+CHARGE_NOW_STEP_A = 15          # owner 2026-12-18 03:03: Charge now climbs +15 A per stable hold (nothing else does)
 START_A = 5
 MIN_HOLD_S = 60
 HOLD_MIN_VOLTS = 158.0
@@ -66,6 +67,9 @@ class StepPolicy:
         self.fast_return = True                 # FAST_RETURN=on
         self.fast_return_min_volts = FAST_RETURN_MIN_VOLTS
         self.rules_on = True                    # CLIMB_RULES=on
+        # owner 2026-12-18 03:03 «charge now need to have not 5A jumps but quickly climb by 15A»: the ONE exception to
+        # +5 A. The bot sets this to CHARGE_NOW_STEP_AMPS (15) only while a Charge-now request is active; else 5.
+        self.step_a = STEP_A
         self.readings: list[tuple[float, float]] = []   # (reading time, volts) of stable readings, last 30 min
         self.last_stable: dict[str, dict] = {}  # key -> {"amps", "at"}: the last level that held >= 5 min
         # owner's picks 2026-12-18 (1-3, 5-8, 16-19): sag prediction, trend, ceiling, cool-down, relay floor, ...
@@ -247,7 +251,8 @@ class StepPolicy:
             return "hold", None, why
         if fresh < MIN_FRESH:                       # Deye data can lag: never step on a single (or repeated) reading
             return "hold", None, f"holding {last} A: waiting for {MIN_FRESH} fresh readings ({fresh} so far)"
-        nxt = min(want, last + STEP_A)
+        step = self.step_a if self.step_a in (STEP_A, CHARGE_NOW_STEP_A) else STEP_A   # never anything else
+        nxt = min(want, last + step)
         if self.rules_on:
             win = self.window(k, at)
             recent = [x for x in win if x[0] >= at - need - 30] or win[-MIN_FRESH:]
@@ -257,7 +262,7 @@ class StepPolicy:
             if why:
                 return "hold", None, why
         if nxt != want:
-            return "clamp", nxt, f"+{STEP_A} A per step ({last} -> {nxt} A, asked {want} A)"
+            return "clamp", nxt, f"+{step} A per step ({last} -> {nxt} A, asked {want} A)"
         return "send", want, ""
 
     def sent(self, key: str, value, at: float | None = None) -> None:
@@ -283,7 +288,7 @@ class StepPolicy:
         at = self.now(at)
         k = "MAX_CHARGE_CURRENT"
         need, fresh, fast = self.hold_needed(k, at)
-        return {"step_a": STEP_A, "hold_s": int(self.hold_s), "min_volts": self.min_volts,
+        return {"step_a": self.step_a, "hold_s": int(self.hold_s), "min_volts": self.min_volts,
                 "amps": self.last.get(k), "connected": self.connected,
                 "stable_s": int(max(0, self.stable_for(k, at))) if self.seen else None,
                 "next_step_in_s": (int(max(0, need - self.stable_for(k, at))) if self.seen else None),

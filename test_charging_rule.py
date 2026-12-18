@@ -146,3 +146,31 @@ def test_menubar_has_no_charging_writes():
     src = (HERE / "menubar.py").read_text(encoding="utf-8")
     for w in WRITERS | {"set_work_mode", "set_energy_pattern", "set_solar_sell", "set_tou_switch"}:
         assert w not in src, w
+
+
+# ---- owner 2026-12-18 03:03: the one exception, Charge now climbs +15 A per stable hold ------------------------------
+def _held_policy(step_a):
+    p = StepPolicy(None, hold_s=60)
+    p.rules_on = False
+    p.observe(grid_on=True, relay_closed=True, volts=200, hz=50, at=1000)
+    p.sent("MAX_CHARGE_CURRENT", 20, 1000)
+    for t in (1030, 1061, 1090):
+        p.observe(grid_on=True, relay_closed=True, volts=200, hz=50, at=t)
+    p.step_a = step_a
+    return p
+
+
+@pytest.mark.parametrize("step_a, expect", [(5, 25), (15, 35), (10, 25), (50, 25), (0, 25)])
+def test_raises_are_5_a_except_15_a_for_charge_now_and_nothing_else(step_a, expect):
+    verdict, new, _ = _held_policy(step_a).decide("MAX_CHARGE_CURRENT", 95, 1090)
+    assert verdict == "clamp" and new == expect
+
+
+def test_charge_now_step_keeps_the_start_and_the_hold():
+    p = StepPolicy(None, hold_s=60)
+    p.step_a = 15
+    p.observe(grid_on=True, relay_closed=True, volts=200, hz=50, at=1)
+    assert p.decide("MAX_CHARGE_CURRENT", 95, 1)[1] == 5                  # the start is still 5 A
+    p.sent("MAX_CHARGE_CURRENT", 5, 1)
+    p.observe(grid_on=True, relay_closed=True, volts=200, hz=50, at=20)
+    assert p.decide("MAX_CHARGE_CURRENT", 95, 20)[0] == "hold"           # and the hold is still there

@@ -175,6 +175,7 @@ class Config:
     fast_return: str = "on"            # after a short drop, climb back to the last stable level with the fast hold
     fast_return_min_volts: float = 170.0   # owner's card 02:19: on the way back, the 40 s hold from 170 V
     climb_rules: str = "on"            # owner's picks 2026-12-18 (climb_rules.py)
+    charge_now_step_amps: int = 15     # owner 2026-12-18 03:03: Charge now climbs +15 A per stable hold (5 = off)
     sag_margin_volts: float = 2.0
     relay_floor_margin_volts: float = 5.0
     hold_max_swing_volts: float = 12.0
@@ -301,6 +302,7 @@ class Config:
             fast_return=(os.getenv("FAST_RETURN", "on") or "on").strip().lower(),
             fast_return_min_volts=float(os.getenv("FAST_RETURN_MIN_VOLTS", "170") or 170),
             climb_rules=(os.getenv("CLIMB_RULES", "on") or "on").strip().lower(),
+            charge_now_step_amps=int(os.getenv("CHARGE_NOW_STEP_AMPS", "15") or 15),
             sag_margin_volts=float(os.getenv("SAG_MARGIN_VOLTS", "2") or 2),
             relay_floor_margin_volts=float(os.getenv("RELAY_FLOOR_MARGIN_VOLTS", "5") or 5),
             hold_max_swing_volts=float(os.getenv("HOLD_MAX_SWING_VOLTS", "12") or 12),
@@ -2787,6 +2789,7 @@ class GridBot:
         self.steps.fast_hold_s = max(20.0, float(getattr(self.cfg, "hold_fast_seconds", 40) or 40))
         self.steps.fast_min_volts = max(self.steps.min_volts, float(getattr(self.cfg, "hold_fast_min_volts", 180) or 180))
         self.steps.fast_return = getattr(self.cfg, "fast_return", "on") != "off"
+        self.steps.step_a = self.charge_now_step()     # +15 A only while Charge now is active, else +5 A
         self.steps.fast_return_min_volts = max(self.steps.min_volts,
                                                float(getattr(self.cfg, "fast_return_min_volts", 170) or 170))
         c, ru = self.cfg, self.steps.rules
@@ -3246,6 +3249,19 @@ class GridBot:
         self.write_live()
         return ok
 
+    def charge_now_step(self) -> int:
+        """The step up: +5 A, or CHARGE_NOW_STEP_AMPS (15) while a Charge-now request is active (requested / active /
+        confirmed; not when blocked, ended or paused). The hold, the start at 5 A, the step-downs and every cap stay."""
+        try:
+            d = self.charge_now_live()
+        except Exception:
+            d = None
+        big = int(getattr(self.cfg, "charge_now_step_amps", 15) or 5)
+        if (d and d.get("active") and d.get("status") in ("requested", "active", "confirmed")
+                and not self._cn_paused() and big == charge_safety.CHARGE_NOW_STEP_A):
+            return big
+        return charge_safety.STEP_A
+
     def charge_now_live(self, r: Reading | None = None) -> dict | None:
         tel = getattr(self, "_cn_tel", None)
         return self.cn.live(self.cfg.lang, tel)
@@ -3493,6 +3509,9 @@ class GridBot:
         cn = self.charge_now_live()
         if cn and cn.get("active"):
             lines.append("⚡ " + esc(cn["text"]))
+            if self.charge_now_step() > charge_safety.STEP_A:
+                lines.append((f"⚡ Зарядити зараз: кроки +{self.charge_now_step()} А" if uk else
+                              f"⚡ Charge now: +{self.charge_now_step()} A steps"))
         pl = self.presets.live(uk)
         if pl.get("cap"):
             lines.append("🎛 " + esc(charge_presets.fmt_cap(pl["cap"], uk, self.clock)))
