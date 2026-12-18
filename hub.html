@@ -2376,6 +2376,43 @@ function mSend(cmd) {
 // The fallback when the group session could not play: the Hub's own speaker plays the station on this page while
 // the other speakers play it through Cast (close, not sample-exact). null stops it.
 let hubA = null;
+// Keep-awake (R&D 2026-12-18; off unless the caster sends keepawake: 1, i.e. HUB_KEEPAWAKE=1): a Nest Hub lays its
+// photo frame over a Cast app that plays nothing. The receiver's own player plays cast/silence.mp3 (120 s of digital
+// silence, 8 kbps) on the hidden, muted element at volume 0; the Hub's volume is never touched. contentId is always
+// "hub-keepalive" (hubcast never counts it as someone playing), title «Дім · панель» (what Google Home and phones
+// show). It loads again when it ends; real radio (a LOAD from hubcast) replaces it and the silence returns 90 s after
+// the radio stopped; a stop from outside ("Hey Google, stop") is followed after 60 s, at most 6 times an hour.
+// Never in the night hours (D.night) and never while the page's own fallback audio plays.
+const KA = { on: false, mine: false, n: 0, restarts: [], block: 0 };
+function kaAllowed() { return KA.on && !(typeof D !== 'undefined' && D && D.night) && !hubA && Date.now() >= KA.block; }
+function keepAwake(on, ctx) {
+  KA.on = on; KA.ctx = ctx || KA.ctx;
+  let pm = null; try { pm = KA.ctx && KA.ctx.getPlayerManager(); } catch (_) {}
+  if (!pm) return;
+  let st = ''; try { st = pm.getPlayerState(); } catch (_) {}
+  if (!kaAllowed()) { if (KA.mine && st && st !== 'IDLE') { try { pm.stop(); } catch (_) {} } return; }
+  if (st && st !== 'IDLE') return;   // something plays (our silence, or real radio): leave it
+  try {
+    const el = document.getElementById('rxAudio'); if (el) { el.muted = true; el.volume = 0; }
+    const M = cast.framework.messages, r = new M.LoadRequestData(), mi = new M.MediaInformation();
+    mi.contentId = 'hub-keepalive'; mi.contentUrl = location.origin + '/cast/silence.mp3'; mi.contentType = 'audio/mpeg';
+    mi.streamType = M.StreamType.BUFFERED;
+    mi.metadata = new M.GenericMediaMetadata(); mi.metadata.title = 'Дім · панель';
+    r.media = mi; r.autoplay = true;
+    KA.mine = true; pm.load(r);
+    if (KA.n++ === 0) beacon('ka-on');
+  } catch (e) { beacon('ka-err-' + String(e && e.name || '').slice(0, 20)); }
+}
+function kaAfterEnd(why) {   // the track ended, or something stopped it
+  if (!KA.on) return;
+  if (KA.mine && why === 'END_OF_STREAM') return setTimeout(() => keepAwake(true), 200);   // the 120 s loop
+  const now = Date.now(); KA.restarts = KA.restarts.filter(t => now - t < 3600000);
+  if (KA.mine && KA.restarts.length >= 6) { KA.block = now + 3600000; beacon('ka-stopped-outside'); return; }   // someone keeps stopping it: an hour off
+  if (KA.mine) KA.restarts.push(now);
+  KA.block = now + (KA.mine ? 60000 : 90000);   // after a stop: 60 s; after real radio ended: 90 s
+  setTimeout(() => keepAwake(true), (KA.mine ? 60000 : 90000) + 500);
+}
+setInterval(() => { try { if (KA.on) keepAwake(true); } catch (_) {} }, 60000);   // night start/end, a missed restart
 function hubAudio(a) {
   if (hubA) { try { hubA.pause(); hubA.removeAttribute('src'); hubA.load(); } catch (_) {} hubA = null; }
   if (!a || !/^https:\/\//.test(a.url || '')) return;
@@ -3406,6 +3443,7 @@ if (CASTRX) {
         if (m.live) return onLive(m.live);
         if (m.cam) return onCam(m.cam);
         if ('audio' in m) return hubAudio(m.audio);
+        if ('keepawake' in m) keepAwake(!!m.keepawake, ctx);
         if (m.k && m.k !== K) { const fresh = !!K; K = String(m.k); try { localStorage.setItem('hubk', K); } catch (_) {} if (fresh) location.reload(); }
         go();
         try { ctx.sendCustomMessage(NS, e.senderId, { ok: true, v: (D && D.release) || '' }); } catch (_) {}
@@ -3422,10 +3460,14 @@ if (CASTRX) {
           mi.streamType = cast.framework.messages.StreamType.LIVE;
           if (!mi.contentType || !/^audio\//.test(mi.contentType)) mi.contentType = /aac/i.test(mi.contentId || mi.contentUrl || '') ? 'audio/aac' : 'audio/mpeg';
           if (!mi.contentUrl && /^https?:/.test(mi.contentId || '')) mi.contentUrl = mi.contentId;
-          hubAudio(null);   // never two streams on the Hub
-          beacon('gl-load'); return req;
+          const quiet = mi.contentId === 'hub-keepalive';
+          KA.mine = quiet;
+          if (!quiet) { hubAudio(null); beacon('gl-load'); }   // never two streams on the Hub; real radio replaces the silence
+          return req;
         });
-        pm.addEventListener(E.PLAYING, () => beacon('gl-playing'));
+        pm.addEventListener(E.PLAYING, () => { if (!KA.mine) beacon('gl-playing'); });
+        // keep-awake: the silent track ended (120 s) or real radio stopped → load the silence again (radio after 90 s)
+        pm.addEventListener(E.MEDIA_FINISHED, ev => kaAfterEnd((ev && ev.endedReason) || 'END_OF_STREAM'));
         pm.addEventListener(E.ERROR, ev => beacon('gl-err-' + ((ev && ev.detailedErrorCode) || '')));
       } catch (e) { beacon('gl-noplayer'); }
       const o = new cast.framework.CastReceiverOptions();

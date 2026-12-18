@@ -204,3 +204,13 @@ def test_photo_frame_over_our_page_brings_the_page_back(monkeypatch):
     assert not s.hidden_check(1500, 30) and s._hidden_n == 0
     s._alive_h = 1                                    # stale heartbeat: unknown, nothing done
     assert not s.hidden_check(2000, 400)
+def test_keepalive_is_off_by_default_and_never_counts_as_someone_playing(tmp_path, monkeypatch):
+    """HUB_KEEPAWAKE (R&D 18 Dec): the receiver's silent track must not make the Hub look busy to hubcast."""
+    import hubcast
+    class MS:
+        def __init__(self, cid, ps="PLAYING"): self.content_id, self.player_state = cid, ps
+    assert not hubcast.real_media(MS("hub-keepalive")) and hubcast.real_media(MS("https://radio/x.mp3"))
+    page = (Path(hubcast.__file__).parent / "hub.html").read_text()
+    assert "mi.contentId = 'hub-keepalive'" in page and "el.volume = 0" in page and "D.night" in page
+    snd = Path(hubcast.__file__).parent / "cast" / "silence.mp3"
+    assert snd.exists() and snd.stat().st_size < 200_000

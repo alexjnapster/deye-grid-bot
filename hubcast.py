@@ -64,6 +64,14 @@ log = logging.getLogger("hubcast")
 DASHCAST_APP = "84912283"
 DMR_APP = "CC1AD845"   # Google's Default Media Receiver
 RX_NS = "urn:x-cast:dev.deye.hub"   # our receiver's message channel: hubcast sends it the page key
+KEEPALIVE_ID = "hub-keepalive"   # the receiver's own silent track (HUB_KEEPAWAKE): never "someone playing"
+
+
+def real_media(ms: Any) -> bool:
+    """A media status that is someone's real media, not our keep-awake silence."""
+    return getattr(ms, "content_id", None) != KEEPALIVE_ID
+
+
 IDLE_APPS = {None, "", "E8C28D3C"}  # nothing / Backdrop (the ambient home screen)
 IDLE_NAMES = {"backdrop", "ambient", "photo frame", "home screen"}
 
@@ -335,7 +343,8 @@ class Music:
         for n in names:
             d = self.devs.get(n)
             try:
-                if d is not None and getattr(d.media_controller.status, "player_state", None) in ("PLAYING", "BUFFERING", "PAUSED"):
+                ms = d.media_controller.status if d is not None else None
+                if ms is not None and real_media(ms) and getattr(ms, "player_state", None) in ("PLAYING", "BUFFERING", "PAUSED"):
                     out.append(n)
             except Exception:
                 pass
@@ -893,6 +902,9 @@ class Cfg:
         # Our own Cast receiver (Cast Developer Console app id; the page is <HUB_CAST_URL host>/cast/receiver.html and lets
         # the Hub's touch screen through). Empty: DashCast as before. A launch that fails falls back to DashCast for 6 h.
         self.cast_app = g("HUB_CAST_APP_ID", "").strip().upper()
+        # R&D 2026-12-18, off unless HUB_KEEPAWAKE=1: the receiver plays a muted, truly silent track (cast/silence.mp3)
+        # so the Hub does not lay its photo frame over an idle app. Real radio replaces it; the Hub volume is untouched.
+        self.keepawake = g("HUB_KEEPAWAKE", "0").strip() == "1"
         # The id the Hub reports while it leads a speaker group running our app (the group session's copy of it):
         # that is our dashboard too, never something to step aside for or relaunch over. More ids: comma-separated.
         self.cast_group_apps = {x.strip().upper() for x in g("HUB_CAST_GROUP_APP_IDS", "531A4F84").split(",") if x.strip()}
@@ -2960,6 +2972,11 @@ def make_handler(hub: Hub, key: str):
             if u.path == "/radio/stations.json":
                 f = HERE / "radio" / "stations.json"
                 return self._send(200, f.read_bytes() if f.is_file() else b"[]", "application/json; charset=utf-8")
+            if u.path == "/cast/silence.mp3":   # the keep-awake track (public: 120 s of digital silence, 8 kbps)
+                f = Path(__file__).resolve().parent / "cast" / "silence.mp3"
+                if f.exists():
+                    return self._send(200, f.read_bytes(), "audio/mpeg", {"Cache-Control": "public, max-age=86400"})
+                return self._send(404, b"", "audio/mpeg")
             if u.path == "/cast/receiver.html":   # our Cast receiver: the page only, its key comes in a Cast message
                 raw, gz = hub.page()
                 return self._send(200, raw, "text/html; charset=utf-8", {"Cache-Control": "no-cache"}, gz=gz)
@@ -3100,7 +3117,7 @@ class Supervisor:
         try:  # what was just played, for a quiet «Щойно грало» line on the page
             md = getattr(status, "media_metadata", None) or {}
             title = md.get("title") or md.get("songName")
-            if title and self.cast and not self.ours_app(getattr(self.cast.status, "app_id", None)):
+            if title and real_media(status) and self.cast and not self.ours_app(getattr(self.cast.status, "app_id", None)):
                 self.hub.cast_state["played"] = {"title": str(title)[:80],
                                                  "artist": str(md.get("artist") or md.get("albumArtist") or "")[:60],
                                                  "at": time.time()}
@@ -3197,7 +3214,7 @@ class Supervisor:
         """Hand our receiver the page key (in a Cast message: never in the address the console stores)."""
         try:
             k = (parse_qs(urlparse(self.hub.cfg.cast_url).query).get("k") or [""])[0]   # the server page's own key
-            self.rx.send_message({"k": k})
+            self.rx.send_message({"k": k, "keepawake": 1 if self.hub.cfg.keepawake else 0})
             if self.music is not None and self.music.page_msg and self.music.page_msg.get("audio"):
                 self.rx.send_message(self.music.page_msg)   # the fallback radio, on the Hub's own speaker again
         except Exception as e:
@@ -3457,7 +3474,7 @@ class Supervisor:
             self.key_at = now
             try:
                 k = (parse_qs(urlparse(self.hub.cfg.cast_url).query).get("k") or [""])[0]
-                self.rx.send_message({"k": k})
+                self.rx.send_message({"k": k, "keepawake": 1 if self.hub.cfg.keepawake else 0})
             except Exception as e:
                 log.info("receiver hello not sent (%s)", e)
         idle = app in IDLE_APPS or disp in IDLE_NAMES
