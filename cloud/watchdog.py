@@ -219,7 +219,9 @@ def c_pi_watchdog():
 def c_go2rtc_c22():
     """The Mac's go2rtc that holds the Xiaomi C22 login (the Pi can't relay that camera to Apple Home)."""
     d = get_json("http://127.0.0.1:1984/api/streams", timeout=6)
-    return "c22" in d, "go2rtc answers" + (" with the C22 stream" if "c22" in d else ", but without the C22 stream")
+    # go2rtc answering is the check; the C22 itself may be switched off or taken out of the config on purpose
+    # (2026-12-18), which is not something a restart fixes, so it is only reported.
+    return True, "go2rtc answers" + (" with the C22 stream" if "c22" in d else " (no C22 stream configured)")
 
 
 CHECKS_PI = [
