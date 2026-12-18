@@ -1,0 +1,9 @@
+[Unit]
+Description=Nightly tests on the server at 03:10 (Kyiv)
+
+[Timer]
+OnCalendar=*-*-* 03:10:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
