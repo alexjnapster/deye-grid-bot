@@ -41,6 +41,7 @@ After=network-online.target
 User=$U
 WorkingDirectory=$HUB
 Environment=HUB_PORT=8790
+Environment=HUB_BIND=127.0.0.1
 Environment=HUB_CHURCH_PAIR=1
 ExecStart=$BOT/.venv/bin/python $BOT/cloud/hubweb.py --no-cast --log-file $HUB/hubweb.log
 Restart=always

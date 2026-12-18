@@ -183,5 +183,17 @@ hubcast.Cameras = RemoteCams
 hubcast.Doorbell = RemoteDoor
 hubcast.Hub.watch = _watch_fast
 
+# On the server only Caddy (same machine) talks to this page: listen on HUB_BIND (127.0.0.1 from deye-hubweb.service)
+# instead of every address. hubcast.main() binds "0.0.0.0"; swap it here without touching hubcast.py.
+_BIND = os.getenv("HUB_BIND", "").strip()
+if _BIND:
+    _orig_init = hubcast.ThreadingHTTPServer.__init__
+
+    def _bound_init(self, addr, *a, **kw):
+        if isinstance(addr, tuple) and addr[0] == "0.0.0.0":
+            addr = (_BIND,) + tuple(addr[1:])
+        _orig_init(self, addr, *a, **kw)
+    hubcast.ThreadingHTTPServer.__init__ = _bound_init
+
 if __name__ == "__main__":
     hubcast.main()
