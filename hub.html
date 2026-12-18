@@ -1516,8 +1516,10 @@ const TI = {
   target: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="#ffb3ba" stroke-width="1.8"/><circle cx="12" cy="12" r="3" fill="#ffb3ba"/></svg>',
   q: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="#ffb3ba" stroke-width="1.8"/><path d="M9.8 9.6a2.3 2.3 0 1 1 3 2.2c-.6.3-.8.7-.8 1.4M12 16.4v.1" stroke="#ffb3ba" stroke-width="1.8" fill="none" stroke-linecap="round"/></svg>' };
 function threatList(a) {
-  const codes = (a.threat_codes || []).filter(c => TH[c]);
-  if (codes.length) return codes.map(c => ({ t: TH[c][0], i: TH[c][1] }));
+  // A code this page does not know yet is shown in words («загроза: new type»), never as snake_case or dropped.
+  const codes = (a.threat_codes || []).filter(Boolean);
+  if (codes.some(c => TH[c])) return codes.map(c => TH[c] ? { t: TH[c][0], i: TH[c][1] }
+    : { t: 'загроза: ' + String(c).replace(/[_-]+/g, ' ').trim().toLowerCase(), i: 'q' });
   // Older data: the reason as text, «💣 керовані авіабомби (КАБ), 🛩 ударні дрони (шахеди)».
   return String(a.threats || '').split(/\s*[,;]\s*/).map(x => x.replace(/^[^\p{L}\p{N}(]+/u, '').trim()).filter(Boolean).map(t => ({ t, i: 'q' }));
 }

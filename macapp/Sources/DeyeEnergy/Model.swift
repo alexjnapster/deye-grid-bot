@@ -120,7 +120,7 @@ struct AirAlert: Equatable, Sendable {
             since = num(d["since"]).map { Date(timeIntervalSince1970: $0) }
             kinds = ((d["kinds"] as? [Any]) ?? []).compactMap { $0 as? String }
             threats = ((d["threats"] as? [Any]) ?? []).compactMap { $0 as? String }
-                .map { AirAlert.threatNames[$0] ?? $0.replacingOccurrences(of: "_", with: " ") }
+                .map { AirAlert.threatName($0) }
         }
     }
 
@@ -150,7 +150,7 @@ struct AirAlert: Equatable, Sendable {
             level = d["level"] as? String
             since = num(d["since"]).map { Date(timeIntervalSince1970: $0) }
             text = (d["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if text.isEmpty { text = AirAlert.threatNames[type] ?? type.replacingOccurrences(of: "_", with: " ") }
+            if text.isEmpty { text = (d["name"] as? String) ?? AirAlert.threatName(type) }
             if text.isEmpty { return nil }
             text = String(text.prefix(60))
         }
@@ -189,7 +189,18 @@ struct AirAlert: Equatable, Sendable {
         "ballistic_missiles": "Балістика", "drones": "Дрони", "cruise_missiles": "Крилаті ракети",
         "guided_aerial_bombs": "КАБи", "mig31k_departure": "Зліт МіГ-31К", "artillery": "Артобстріл",
         "aviation": "Авіація", "missiles": "Ракети",
+        // every alerts.in.ua threat_type (unspecified_missiles is what it sends most, Dec 2026)
+        "unspecified_missiles": "Ракети", "strategic_aircraft_activity": "Стратегічна авіація",
+        "tactic_aircraft_activity": "Тактична авіація", "air_defense": "Робота ППО",
+        "recon_drones": "Розвідувальні дрони", "unknown": "Невідома загроза",
     ]
+    /// A threat code in words: the map, else «Загроза: some new type», never raw snake_case.
+    static func threatName(_ code: String) -> String {
+        if let n = threatNames[code] { return n }
+        let words = code.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")
+            .split(separator: " ").joined(separator: " ").lowercased()
+        return words.isEmpty ? "Невідома загроза" : "Загроза: " + words
+    }
 
     init?(_ any: Any?) {
         guard let d = any as? [String: Any] else { return nil }
@@ -203,7 +214,7 @@ struct AirAlert: Equatable, Sendable {
         if let t = d["threat_text"] as? String, !t.trimmingCharacters(in: .whitespaces).isEmpty {
             threats = t.components(separatedBy: ", ").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         } else if let codes = d["threats"] as? [String] {
-            threats = codes.map { Self.threatNames[$0] ?? $0.replacingOccurrences(of: "_", with: " ") }
+            threats = codes.map { Self.threatName($0) }
         }
         if let s = d["threat_source"] as? String, !s.isEmpty { threatSource = s }
         if let c = d["threat_credit"] as? String, !c.trimmingCharacters(in: .whitespaces).isEmpty {

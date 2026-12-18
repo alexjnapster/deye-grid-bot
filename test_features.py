@@ -2343,3 +2343,54 @@ def test_air_matches_oblast_by_title_when_uid_is_the_locations_own():
     ]
     h = airalert.history_summary(hist, "9", "Дніпро", now)
     assert h["count_24h"] == 1 and h["count_7d"] == 2 and h["count_30d"] == 2
+
+
+# ---- air alerts: every threat type in words, never raw snake_case (2026-12-18) -------------------------------------
+def test_air_threat_names_cover_every_type_and_never_show_a_raw_code():
+    import re
+    import airalert
+    documented = ["drones", "ballistic_missiles", "cruise_missiles", "unspecified_missiles", "guided_aerial_bombs",
+                  "strategic_aircraft_activity", "tactic_aircraft_activity", "mig31k_departure", "air_defense",
+                  "recon_drones", "unknown"]
+    aliases = ["shahed", "uav", "missiles", "ballistic", "kab", "aviation", "artillery", "recon", "mig31k"]
+    for code in documented + aliases:
+        assert code in airalert.THREATS_UK and code in airalert.THREATS_EN, code
+    assert airalert.threat_name("unspecified_missiles", "uk") == "ракети"
+    assert airalert.threat_name("unspecified_missiles", "en") == "missiles"
+    assert airalert.threat_name("drones", "uk") == "ударні дрони (шахеди)"
+    assert airalert.threat_name("guided_aerial_bombs", "uk") == "керовані авіабомби (КАБ)"
+    # an unknown code: a generic word plus the code as words
+    assert airalert.threat_name("hypersonic_glide_vehicle", "uk") == "загроза: hypersonic glide vehicle"
+    assert airalert.threat_name("hypersonic_glide_vehicle", "en") == "threat: hypersonic glide vehicle"
+    assert airalert.threat_name("", "uk") == "невідома загроза"
+    # callers that write names.get(code, code) (bot.py) get words too
+    assert airalert.THREATS_UK.get("new_thing", "new_thing") == "загроза: new thing"
+    text = airalert.threat_text(["unspecified_missiles", "new_thing"], "uk")
+    assert "ракети" in text and "загроза: new thing" in text and not re.search(r"\w_\w", text)
+    assert "unspecified" not in airalert.threat_text(["unspecified_missiles"], "en")
+
+
+def test_air_threat_items_carry_translated_names():
+    import airalert
+    from datetime import datetime, timezone
+    now = datetime(2026, 12, 18, 3, 30, tzinfo=timezone.utc).timestamp()
+    recs = [_rec(1, "м. Дніпро", "city", "red",
+                 [{"id": 78, "threat_type": "unspecified_missiles", "level": "red", "started_at": "2026-12-18T03:18:13Z"},
+                  {"id": 79, "threat_type": "brand_new_type", "level": "yellow", "started_at": "2026-12-18T03:19:00Z"}],
+                 started="2026-12-18T03:18:13Z")]
+    st = airalert.summarize(recs, "9", "Дніпро", now)
+    items = {i["type"]: i for i in st.threat_items}
+    assert items["unspecified_missiles"]["name"] == "ракети" and items["unspecified_missiles"]["name_en"] == "missiles"
+    assert items["brand_new_type"]["name"] == "загроза: brand new type"
+    assert st.threats == ["unspecified_missiles"] and "ракети" in airalert.threat_text(st.threats, "uk")
+    assert st.as_dict()["threat_items"][0]["name"]
+
+
+def test_widget_threat_words_never_raw():
+    import importlib.util, pathlib
+    spec = importlib.util.spec_from_file_location("cloud_widget", pathlib.Path(__file__).parent / "cloud" / "widget.py")
+    w = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(w)
+    assert w.threat_word("unspecified_missiles") == "ракети"
+    assert w.threat_word("ballistic_missiles") == "балістика"
+    assert w.threat_word("brand_new_type") == "загроза: brand new type"
