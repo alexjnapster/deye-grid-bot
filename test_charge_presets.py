@@ -218,7 +218,7 @@ def test_status_text_and_keyboards(server, tmp_path):
     b._applied_amps = 15
     b.preset_apply("night")
     txt = b.preset_status_text()
-    assert "13 %" in txt and "190 В" in txt and "15 А" in txt and "158" in txt and "обмеження 15 А" in txt
+    assert "13%" in txt and "190 В" in txt and "15 А" in txt and "158" in txt and "обмеження 15 А" in txt
     kb = b.presets_kb()
     datas = [btn.callback_data for row in kb.inline_keyboard for btn in row]
     assert "cp:pin" in datas and datas[0] == "cp:night"            # recent first
@@ -254,7 +254,7 @@ def test_callbacks_owner_only_and_undo(server, tmp_path):
         assert b.cn.load() is None and u.callback_query.answered[0][1].get("show_alert")
         u = U("cp:n30", 1)
         await b.on_preset(u, None)
-        assert b.cn.load().minutes == 30 and u.callback_query.edited[0].startswith("✓")
+        assert b.cn.load().minutes == 30 and "<b>Заряджаю 30 хв</b>" in u.callback_query.edited[0]
         await b.on_preset(U("cp:kettle", 1), None)
         await b.on_preset(U("cp:undo", 1), None)
         assert b.cn.load().ended and b.presets.load()["cap"] is None

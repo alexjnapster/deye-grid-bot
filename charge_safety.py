@@ -34,6 +34,7 @@ FAST_MIN_VOLTS = 180.0          # HOLD_FAST_MIN_VOLTS
 FAST_RETURN_MIN_VOLTS = 170.0   # owner's card 2026-12-18 02:19: on the way back to the last stable level, 40 s from 170 V
 MIN_FRESH = 2                   # a hold needs at least 2 fresh readings (Deye data can lag): never step on one
 STABLE_LEVEL_S = 300            # a level held this long counts as "last stable"
+RESTART_GAP_S = 5 * 60          # a restart counts as "the grid stayed on" only if the bot was gone at most this long
 FAST_RETURN_WINDOW_S = 30 * 60  # after a short drop, the way back to the last stable level (if it was this recent)
 
 
@@ -75,6 +76,13 @@ class StepPolicy:
         # owner's picks 2026-12-18 (1-3, 5-8, 16-19): sag prediction, trend, ceiling, cool-down, relay floor, ...
         self.rules = climb_rules.ClimbRules(Path(path).with_name("charge_climb.json") if path else None)
         self._relay_prev: tuple[bool, float | None] | None = None
+        # coordinator 2026-12-18 (the owner's "improve the charging bot"): a restart (release) starts at 5 A again and
+        # cost ~15 min of climbing. held = the last level that passed its hold (a step up was approved from it);
+        # conn_at = the last reading with the grid on and the relay closed. Both are saved; after a restart with the
+        # grid on throughout, the fast return goes back up to `held` (still from 5 A, +5 A / +15 A per hold).
+        self.held: dict[str, dict] = {}
+        self.conn_at = 0.0
+        self._restart: dict | None = None
         self._load()
 
     def now(self, at: float | None = None) -> float:
@@ -86,11 +94,17 @@ class StepPolicy:
             return
         try:
             d = json.loads(self.path.read_text())
-        except (OSError, ValueError):
-            return
-        self.last = {k: int(v) for k, v in (d.get("last") or {}).items() if v is not None}
-        self.up_at = {k: float(v) for k, v in (d.get("up_at") or {}).items()}
-        self.last_stable = {k: v for k, v in (d.get("last_stable") or {}).items() if isinstance(v, dict)}
+            if not isinstance(d, dict):
+                return
+            self.last = {k: int(v) for k, v in (d.get("last") or {}).items() if v is not None}
+            self.up_at = {k: float(v) for k, v in (d.get("up_at") or {}).items()}
+            self.last_stable = {k: {"amps": int(v["amps"]), "at": float(v["at"])}
+                                for k, v in (d.get("last_stable") or {}).items() if isinstance(v, dict)}
+            held = {k: {"amps": int(v["amps"]), "at": float(v["at"])}
+                    for k, v in (d.get("held") or {}).items() if isinstance(v, dict)}
+            self._restart = {"held": held, "conn_at": float(d.get("conn_at") or 0)}
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            self.last, self.up_at, self.last_stable, self._restart = {}, {}, {}, None   # corrupt: start clean
 
     def _save(self) -> None:
         if not self.path:
@@ -98,7 +112,7 @@ class StepPolicy:
         try:
             tmp = self.path.with_name("." + self.path.name + ".tmp")
             tmp.write_text(json.dumps({"last": self.last, "up_at": self.up_at, "last_stable": self.last_stable,
-                                       "saved": self.clock()}))
+                                       "held": self.held, "conn_at": self.conn_at, "saved": self.clock()}))
             tmp.replace(self.path)
         except OSError:
             pass
@@ -118,6 +132,11 @@ class StepPolicy:
         self.t = max(self.t, at)
         self.seen = True
         self.connected = bool(grid_on and relay_closed)
+        if self._restart is not None:
+            self._after_restart(at)
+        if self.connected and at - self.conn_at >= 60:
+            self.conn_at = at
+            self._save()
         # 16: learn the volts where the inverter opens its relay with the grid still there (not in an inverter alarm)
         prev = self._relay_prev
         # (and not with the battery at its low level: on Dec 17-18 every relay opening was at SOC 13-18 %, the
@@ -170,6 +189,23 @@ class StepPolicy:
                 if cur and self.stable_for(k, at) >= STABLE_LEVEL_S:
                     self.rules.held(at, cur)
         return why
+
+    def _after_restart(self, at: float) -> None:
+        """The first reading after a start. If the grid stayed on (this reading connected, the last connected one at
+        most RESTART_GAP_S before) the level that last held, if it held within FAST_RETURN_WINDOW_S, becomes the fast
+        return's target. Otherwise (grid off, relay open, a long gap, stale): the normal climb, no fast return."""
+        rs, self._restart = self._restart, None
+        ok = self.connected and rs.get("conn_at") and 0 <= at - rs["conn_at"] <= RESTART_GAP_S
+        if not ok:
+            self.last_stable = {}
+            return
+        for k, h in (rs.get("held") or {}).items():
+            if at - h["at"] > FAST_RETURN_WINDOW_S or h["amps"] <= START_A:
+                continue
+            ls = self.last_stable.get(k)
+            if not ls or at - ls["at"] > FAST_RETURN_WINDOW_S or ls["amps"] < h["amps"]:
+                self.last_stable[k] = {"amps": int(h["amps"]), "at": h["at"]}
+        self.held = dict(rs.get("held") or {})
 
     def hold_needed(self, key: str, at: float | None = None) -> tuple[float, int, bool]:
         """(seconds of hold this step needs, fresh readings in the hold so far, fast). 40 s when every fresh reading
@@ -253,6 +289,9 @@ class StepPolicy:
             return "hold", None, f"holding {last} A: waiting for {MIN_FRESH} fresh readings ({fresh} so far)"
         step = self.step_a if self.step_a in (STEP_A, CHARGE_NOW_STEP_A) else STEP_A   # never anything else
         nxt = min(want, last + step)
+        back = self.fast_return_to(k, at)
+        if back is not None and last < back:
+            nxt = min(nxt, back)                    # a +15 A step never overshoots the level it is returning to
         if self.rules_on:
             win = self.window(k, at)
             recent = [x for x in win if x[0] >= at - need - 30] or win[-MIN_FRESH:]
@@ -261,6 +300,8 @@ class StepPolicy:
             why = self.rules.block(last, nxt, recent, at)      # the hold itself: its last `need` seconds
             if why:
                 return "hold", None, why
+        if last > START_A:
+            self.held[k] = {"amps": int(last), "at": at}          # it passed its hold: remembered for a restart
         if nxt != want:
             return "clamp", nxt, f"+{step} A per step ({last} -> {nxt} A, asked {want} A)"
         return "send", want, ""

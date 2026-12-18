@@ -928,16 +928,20 @@ def test_time_to_full_at_current_speed(server, tmp_path):
         b.cfg.charge_mode, b._applied_amps = "on", 40
         b.state.grid = "on"
         r = _reading(200, soc=50, batt=-2080, load=900)     # 40 A × 52 V; 5.2 kWh battery
+        lin = b._charge_eta_linear(r)
+        # the plain fallback: 45 % bulk at 2.08 kW (1.125 h) + last 5 % at half speed (0.25 h) ≈ 1 h 22 min
+        assert 4800 < lin["seconds"] < 5100 and lin["watts"] == 2080
+        assert lin["fast_amps"] == 100 and lin["fast_seconds"] < lin["seconds"]   # (6300 W - 900 W house) / 52 V → 100 A
+        # design audit 2026-12-18 #1: one ETA source. charge_eta() is the round-3 forecast (charge_forecast) to 100 %
         eta = b.charge_eta(r)
-        # 45 % bulk at 2.08 kW (1.125 h) + last 5 % at half speed (0.25 h) ≈ 1 h 22 min
-        assert 4800 < eta["seconds"] < 5100 and eta["watts"] == 2080
-        assert eta["fast_amps"] == 100 and eta["fast_seconds"] < eta["seconds"]   # (6300 W - 900 W house) / 52 V → 100 A
-        assert "До 100%" in eta["text"]
+        assert abs(eta["at"] - b.charge_forecast(r, 100)["at"]) < 60 and eta["watts"] == 2080
+        assert eta["fast_amps"] == 100                                           # the what-if stays for the widget
+        assert "Повна ≈" in eta["text"]
         txt = b.voltage_report(r)
-        assert "До 100%" in txt and "вистачить" not in txt
+        assert "Повна ≈" in txt and "вистачить" not in txt
         b._cache = (time.time(), r)
         live = b.live_dict()
-        assert live["eta_full"]["seconds"] == eta["seconds"] and live["hours_left"] is None
+        assert abs(live["eta_full"]["seconds"] - eta["seconds"]) <= 2 and live["hours_left"] is None
         assert live["charge"]["eta_full"]
         assert b.charge_eta(_reading(200, soc=50, batt=900)) is None             # discharging: no ETA
         await b.deye.close()
@@ -1506,7 +1510,7 @@ def test_grid_flickers_are_grouped_into_one_message(server, tmp_path):
         await b.grid_message(ctx, "on", 1200, "💡 Світло з'явилося", b"png")
         await b.grid_message(ctx, "off", 1400, "🔌 Світло зникло", b"png")
         assert len(ctx.bot.sent) - n0 == 2                       # one message per chat (2 chats), then edits
-        assert any("3 перебої" in e and "світла немає" in e for e in edits if e)
+        assert any("3 рази" in e and "світла немає" in e for e in edits if e)
         b.state.grid = "off"
         await b.flicker_settle(ctx, 1500)
         assert len(ctx.bot.sent) - n0 == 2                       # not settled yet
@@ -2115,7 +2119,7 @@ def test_weak_grid_and_over_limit_are_explained(server, tmp_path):
         r2 = _reading(228, soc=60, batt=900, load=7000)
         r2.values["TotalGridPower"] = ("6200", "W")
         st = b.charging_status(r2, 228, now)
-        assert st["reason"] == "over_limit" and "6.3 кВт" in st["text"]
+        assert st["reason"] == "over_limit" and "6,3 кВт" in st["text"]
         # a small discharge (inverter noise) is not "weak grid"
         assert b.charging_status(_reading(210, soc=60, batt=60), 210, now)["reason"] == "not_charging"
         await b.deye.close()
@@ -2293,3 +2297,49 @@ def test_not_charging_alert_states_relay_and_measured_voltage(server, tmp_path):
         assert "нижча за його захист" not in msg[-1]
         await b.deye.close()
     asyncio.run(go())
+
+
+# ---- air alerts: alerts.in.ua puts the location's own uid in location_oblast_uid (2026-12-18) ----------------------
+def _live_rec(i, title, typ, uid, oblast="Дніпропетровська область", raion=None, level="red", started=None,
+              finished=None, oblast_uid="same"):
+    a = {"id": i, "location_title": title, "location_type": typ, "location_uid": uid, "location_oblast": oblast,
+         "location_raion": raion, "alert_type": "air_raid", "alert_level": level, "started_at": started,
+         "finished_at": finished, "updated_at": started, "notes": None}
+    if oblast_uid == "same":
+        a["location_oblast_uid"] = int(uid)          # as the API sent it on 2026-12-18: 332 for м. Дніпро, 44 for its raion
+    elif oblast_uid is not None:
+        a["location_oblast_uid"] = oblast_uid
+    return a
+
+
+def test_air_matches_oblast_by_title_when_uid_is_the_locations_own():
+    import airalert
+    from datetime import datetime, timezone
+    now = datetime(2026, 12, 18, 3, 30, tzinfo=timezone.utc).timestamp()
+    iso = lambda h: datetime.fromtimestamp(now - h * 3600, timezone.utc).isoformat().replace("+00:00", "Z")
+    live = [
+        _live_rec(1, "м. Дніпро", "city", "5332", started=iso(0.2), oblast_uid=332),
+        _live_rec(2, "Дніпровський район", "raion", "44", started=iso(0.2)),
+        _live_rec(3, "м. Дніпро", "city", "5332", started=iso(0.2), oblast_uid=None),     # field missing
+        _live_rec(4, "м. Київ", "city", "31", oblast="м. Київ", started=iso(0.2)),        # another oblast
+    ]
+    st = airalert.summarize(live, "9", "Дніпро", now)
+    assert st.active
+
+    # Нікополь is in our oblast but is not our place: never an alert for us
+    nik = [_live_rec(5, "м. Нікополь", "city", "5351", started=iso(1)),
+           _live_rec(6, "Нікопольська територіальна громада", "hromada", "351", raion="Нікопольський район",
+                     started=iso(1))]
+    assert not airalert.summarize(nik, "9", "Дніпро", now).active
+    # a "Дніпровський район" of another oblast (Kyiv's) is not ours either
+    assert not airalert.summarize([_live_rec(7, "Дніпровський район", "raion", "700", oblast="м. Київ",
+                                             started=iso(1))], "9", "Дніпро", now).active
+
+    hist = [
+        _live_rec(10, "Дніпровська територіальна громада", "hromada", "332", raion="Дніпровський район",
+                  started=iso(3), finished=iso(1)),
+        _live_rec(11, "м. Дніпро", "city", "5332", started=iso(30), finished=iso(29)),
+        _live_rec(12, "м. Нікополь", "city", "5351", started=iso(10), finished=iso(9)),
+    ]
+    h = airalert.history_summary(hist, "9", "Дніпро", now)
+    assert h["count_24h"] == 1 and h["count_7d"] == 2 and h["count_30d"] == 2

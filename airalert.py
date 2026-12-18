@@ -202,7 +202,12 @@ def _ts(s: str | None) -> float | None:
 def relevant(alert: dict, oblast_uid: str, place: str) -> bool:
     """Our oblast as a whole, or the raion/hromada/city whose title contains our place
     (e.g. 'Дніпро' matches 'м. Дніпро', 'Дніпровський район', 'Дніпровська територіальна громада')."""
-    if str(alert.get("location_oblast_uid")) != str(oblast_uid):
+    # alerts.in.ua now puts the location's own uid in location_oblast_uid (м. Дніпро: 332, Дніпровський район: 44),
+    # so the oblast id alone matched nothing from Dec 2026; the oblast title still names it.
+    in_oblast = (str(alert.get("location_oblast_uid")) == str(oblast_uid)
+                 or (OBLASTS.get(str(oblast_uid)) is not None
+                     and str(alert.get("location_oblast") or "").strip() == OBLASTS[str(oblast_uid)]))
+    if not in_oblast:
         return False
     if alert.get("location_type") == "oblast":
         return True
@@ -440,6 +445,8 @@ class AirAlerts:
         elif r.status_code == 200:
             self._last_modified = r.headers.get("Last-Modified")
             alerts = self._cached = r.json().get("alerts") or []
+        elif r.status_code in (401, 403):
+            raise RuntimeError(f"alerts.in.ua refused the token (HTTP {r.status_code})")
         else:
             raise RuntimeError(f"alerts.in.ua HTTP {r.status_code}")
         st = summarize(alerts, self.oblast_uid, self.place, now)
@@ -459,7 +466,8 @@ class AirAlerts:
             if r.status_code == 200:
                 self.history = history_summary(r.json().get("alerts") or [], self.oblast_uid, self.place, now)
             else:
-                self.errors["alerts.in.ua history"] = f"HTTP {r.status_code}"
+                self.errors["alerts.in.ua history"] = (f"token refused (HTTP {r.status_code})"
+                                                       if r.status_code in (401, 403) else f"HTTP {r.status_code}")
         except Exception as e:
             self.errors["alerts.in.ua history"] = str(e)[:200]
 

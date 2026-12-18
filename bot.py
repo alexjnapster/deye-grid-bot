@@ -328,7 +328,7 @@ class Config:
 # ----------------------------------------------------------------------------
 TEXTS = {
     "uk": {
-        "btn": "⚡ Напруга",
+        "btn": "💡 Світло",
         "btn_batt": "🔋 Батарея",
         "btn_more": "⋯ Ще",
         "btn_app": "✨ Застосунок",
@@ -342,7 +342,7 @@ TEXTS = {
         "air_more": "⚠️ <b>Нова загроза</b>: {x}",
         "air_off": "✅ <b>Відбій тривоги</b> · {p}\nТривала {d}.",
         "air_now": "🚨 <b>{k}</b> · {p} з {s}",
-        "btn_week": "🗓 Підсумок тижня",
+        "btn_week": "📊 Підсумок тижня",
         "btn_weather": "🌤 Погода",
         "wx_title": "<b>🌤 Погода, {p}</b>",
         "wx_now": "Зараз {i} {t}°, {d}",
@@ -353,7 +353,7 @@ TEXTS = {
         "wx_risk_frost": "мороз до {t}°", "wx_risk_wind": "вітер до {g} км/год", "wx_risk_storm": "{d}",
         "wx_none": "Прогноз поки недоступний.",
         "wx_cold": "Мороз до {t}° під час відключення: запас +{m}% на обігрів.",
-        "btn_tune": "🎛 Підлаштувати кроки",
+        "btn_tune": "📐 Підлаштувати кроки",
         "gap": "⚠️ Бот не працював з {a} до {b} ({d}). Мабуть, Mac спав або не було інтернету. Сповіщення за цей час могли не прийти.",
         "anom_load": "⚠️ <b>Незвично велике споживання: {p}</b>. Зазвичай о цій порі до {u}. Перевірте, чи не забули щось увімкнене.",
         "pc_offer": "🔋 <b>Варто підзарядитися</b>: за графіком відключення {s}–{e} (через {h}). При звичному споживанні знадобиться ≈ {need} кВт·год, а в батареї зараз ≈ {have}. Раджу зарядити до {soc}%.",
@@ -369,17 +369,17 @@ TEXTS = {
         "wk_out": "🔌 {n} відключень, без світла {h} год{tr}",
         "wk_more": " (на {d} год більше, ніж минулого тижня)", "wk_less": " (на {d} год менше, ніж минулого тижня)", "wk_same": " (як минулого тижня)",
         "wk_house": "🏠 Будинок спожив {k} кВт·год (≈ {d} на день)",
-        "wk_grid": "⚡ З мережі взято {k} кВт·год",
+        "wk_grid": "↘️ З мережі взято {k} кВт·год",
         "wk_charged": "🔋 Батарея набрала від мережі {k} кВт·год",
         "wk_peak_ok": "✅ Пік з мережі {p} кВт, ліміт {l} кВт дотримано",
         "wk_peak_over": "⚠️ Пік з мережі {p} кВт, понад ліміт {l} кВт ≈ {m} хв",
-        "wk_volt": "📈 Середня напруга {v} В, низька напруга {h} год",
+        "wk_volt": "📶 Середня напруга {v} В, низька напруга {h} год",
         "wk_days": "Найкращий день: {b} · найгірший: {w}",
         "wk_batt": "🔋 Реальна ємність батареї ≈ {k} кВт·год ({p}% від паспортної)",
         "wk_batt_low": "⚠️ Батарея помітно втратила ємність",
         "wk_peak_hour": "⏰ Найбільше споживаєте о {h}:00 (≈ {p})",
         "bf_usual": "🧠 За вашим звичним споживанням по годинах: <b>{d}</b> (до ≈ {at})",
-        "ask_nokey": "Напишіть питання, і я відповім, щойно в .env з'явиться DEEPSEEK_API_KEY. А поки: ⚡ стан, 🔋 батарея, 🗓 графік.",
+        "ask_nokey": "Напишіть питання, і я відповім, щойно в .env з'явиться DEEPSEEK_API_KEY. А поки: 💡 світло, 🔋 батарея, 🗓 графік.",
         "ask_fail": "Не вдалося отримати відповідь. Спробуйте ще раз трохи згодом.",
         "btn_share": "📤 Надіслати запрошення",
         "invite_share": "Запрошення до бота про світло й батарею",
@@ -391,7 +391,7 @@ TEXTS = {
         "btn_users": "👥 Доступ",
         "placeholder": "Світло, батарея, графік…",
         "menu": "<b>Меню</b>\n📌 Жива панель: одне закріплене повідомлення, яке оновлюється само.\n🌙 Тихі години {q}: повідомлення без звуку, кроки зарядки не надсилаються. Про світло й аварійні відключення сповіщаю завжди.",
-        "dash_caption": "📌 <b>Жива панель</b> · оновлюється сама · {t}",
+        "dash_caption": "<i>Оновлено {t}</i>",
         "dash_refreshing": "Оновлюю…",
         "card_step": "крок {l} з {n}",
         "card_test": "тест",
@@ -402,7 +402,7 @@ TEXTS = {
         "bf_full": "⬆️ Заряджається {p}: повна через {d} (≈ {at})",
         "bf_unknown": "🔋 Немає даних про батарею від інвертора.",
         "btn_stats": "📊 Статистика",
-        "btn_chart": "📈 Графік",
+        "btn_chart": "📈 Динаміка",
         "battery": "🔋 {soc}",
         "charging": "⬆️ заряджається {p}",
         "discharging": "⬇️ віддає {p}",
@@ -495,20 +495,20 @@ TEXTS = {
         "off": "🔌 <b>Світло зникло</b>",
         "was_off": "Не було {d}",
         "was_on": "Було {d}",
-        "now": "⚡ <b>{v}</b>",
+        "now": "📶 <b>{v}</b>",
         "phases": "Фази: {p}",
         "freq": " · {f} Гц",
         "status_on": "💡 Світло є",
         "status_off": "🔌 Світла немає",
         "status_unknown": "❔ Стан невідомий",
         "since": " з {t} · {d}",
-        "data_time": "<i>Дані інвертора: {t}, {d} тому</i>",
+        "data_time": "<i>Дані інвертора {d} тому · {t}</i>",
         "stale": "⚠️ Дані старі: інвертор не оновлювався {d}. Можливо, немає зв'язку з Deye Cloud.",
         "offline": "⚠️ Deye Cloud показує інвертор офлайн.",
         "stale_alert": "⚠️ Немає свіжих даних від інвертора вже {d}. Сповіщення про світло можуть затримуватися.",
         "stale_ok": "✅ Дані від інвертора знову надходять.",
         "error": "❗ Не вдалося отримати дані з Deye Cloud: {e}",
-        "start": "Привіт! Я надсилатиму сповіщення, коли світло з'являється і зникає.\nНатисніть «⚡ Напруга» або /voltage, щоб перевірити напругу зараз.\n/stop — вимкнути сповіщення.",
+        "start": "Привіт! Я надсилатиму сповіщення, коли світло з'являється і зникає.\nНатисніть «💡 Світло» або /voltage, щоб перевірити напругу зараз.\n/stop — вимкнути сповіщення.",
         "stop": "Сповіщення вимкнено. /start — увімкнути знову.",
         "denied": "⛔ Немає доступу. Попросіть власника бота надіслати вам запрошення (/invite).",
         "denied_group": "⛔ Бот ще не підключений до цієї групи. Власник бота має надіслати тут /start.",
@@ -518,7 +518,7 @@ TEXTS = {
         "v": "В", "w": "Вт", "kw": "кВт",
     },
     "en": {
-        "btn": "⚡ Voltage",
+        "btn": "💡 Power",
         "btn_batt": "🔋 Battery",
         "btn_more": "⋯ More",
         "btn_app": "✨ App",
@@ -559,17 +559,17 @@ TEXTS = {
         "wk_out": "🔌 {n} outages, {h} h without power{tr}",
         "wk_more": " ({d} h more than last week)", "wk_less": " ({d} h less than last week)", "wk_same": " (same as last week)",
         "wk_house": "🏠 House used {k} kWh (≈ {d} a day)",
-        "wk_grid": "⚡ Took {k} kWh from the grid",
+        "wk_grid": "↘️ Took {k} kWh from the grid",
         "wk_charged": "🔋 Battery charged {k} kWh from the grid",
         "wk_peak_ok": "✅ Grid peak {p} kW, the {l} kW limit held",
         "wk_peak_over": "⚠️ Grid peak {p} kW, over the {l} kW limit for ≈ {m} min",
-        "wk_volt": "📈 Average voltage {v} V, low voltage for {h} h",
+        "wk_volt": "📶 Average voltage {v} V, low voltage for {h} h",
         "wk_days": "Best day: {b} · worst: {w}",
         "wk_batt": "🔋 Real battery capacity ≈ {k} kWh ({p}% of rated)",
         "wk_batt_low": "⚠️ The battery has lost noticeable capacity",
         "wk_peak_hour": "⏰ You use the most at {h}:00 (≈ {p})",
         "bf_usual": "🧠 At your usual hour-by-hour load: <b>{d}</b> (until ≈ {at})",
-        "ask_nokey": "Type a question and I'll answer once DEEPSEEK_API_KEY is in .env. Meanwhile: ⚡ status, 🔋 battery, 🗓 schedule.",
+        "ask_nokey": "Type a question and I'll answer once DEEPSEEK_API_KEY is in .env. Meanwhile: 💡 power, 🔋 battery, 🗓 schedule.",
         "ask_fail": "Couldn't get an answer. Please try again a bit later.",
         "btn_share": "📤 Send invite",
         "invite_share": "Invite to the power and battery bot",
@@ -581,7 +581,7 @@ TEXTS = {
         "btn_users": "👥 Access",
         "placeholder": "Power, battery, schedule…",
         "menu": "<b>Menu</b>\n📌 Live panel: one pinned message that updates itself.\n🌙 Quiet hours {q}: messages arrive silently and charge steps are not sent. Power on/off and emergency outages always notify.",
-        "dash_caption": "📌 <b>Live panel</b> · updates itself · {t}",
+        "dash_caption": "<i>Updated {t}</i>",
         "dash_refreshing": "Refreshing…",
         "card_step": "step {l} of {n}",
         "card_test": "test",
@@ -685,7 +685,7 @@ TEXTS = {
         "off": "🔌 <b>Grid power is off</b>",
         "was_off": "It was off for {d}",
         "was_on": "It was on for {d}",
-        "now": "⚡ <b>{v}</b>",
+        "now": "📶 <b>{v}</b>",
         "phases": "Phases: {p}",
         "freq": " · {f} Hz",
         "status_on": "💡 Grid on",
@@ -698,7 +698,7 @@ TEXTS = {
         "stale_alert": "⚠️ No fresh data from the inverter for {d}. Grid alerts may be delayed.",
         "stale_ok": "✅ The inverter is sending data again.",
         "error": "❗ Could not get data from Deye Cloud: {e}",
-        "start": "Hi! I will message you when grid power comes on and goes off.\nTap “⚡ Voltage” or send /voltage to check the voltage now.\n/stop turns alerts off.",
+        "start": "Hi! I will message you when grid power comes on and goes off.\nTap “💡 Power” or send /voltage to check the voltage now.\n/stop turns alerts off.",
         "stop": "Alerts are off. /start turns them on again.",
         "denied": "⛔ No access. Ask the bot owner for an invite (/invite).",
         "denied_group": "⛔ The bot is not connected to this group yet. The bot owner has to send /start here.",
@@ -708,6 +708,16 @@ TEXTS = {
         "v": "V", "w": "W", "kw": "kW",
     },
 }
+
+
+# Reply-keyboard labels renamed 2026-12-18 (design audit): old keyboards keep working until the next /start.
+LEGACY_VOLTAGE_BTNS = ("⚡ Напруга", "⚡ Voltage")
+
+
+def num(x: float, d: int = 1, uk: bool = True) -> str:
+    """A number for people: Ukrainian copy uses the decimal comma (design audit 2026-12-18 #2): 1,4 · 16,2 · 50."""
+    s = f"{float(x):.{d}f}"
+    return s.replace(".", ",") if uk else s
 
 
 def fmt_duration(seconds: float, t: dict) -> str:
@@ -1102,13 +1112,28 @@ class GridBot:
             return reading
 
     def fmt_v(self, v: float | None) -> str:
-        return "—" if v is None else f"{v:.0f} {self.t['v']}" if v >= 100 or v == 0 else f"{v:.1f} {self.t['v']}"
+        return "—" if v is None else f"{v:.0f} {self.t['v']}" if v >= 100 or v == 0 else f"{self.n(v)} {self.t['v']}"
 
     def fmt_w(self, w: float | None) -> str:
         if w is None:
             return "—"
         w = abs(w)
-        return f"{w / 1000:.1f} {self.t['kw']}" if w >= 1000 else f"{w:.0f} {self.t['w']}"
+        return f"{self.n(w / 1000)} {self.t['kw']}" if w >= 1000 else f"{w:.0f} {self.t['w']}"
+
+    def data_time(self, at: float, age: float) -> str:
+        """«Дані інвертора щойно · 04:47» / «… 5 хв тому · 04:47» (design audit §3.14)."""
+        if age < 60 and self.cfg.lang == "uk":
+            return f"<i>Дані інвертора щойно · {self.clock(at)}</i>"
+        return self.t["data_time"].format(t=self.clock(at), d=fmt_duration(age, self.t))
+
+    def n(self, x: float, d: int = 1) -> str:
+        """num() in the bot's language: «1,4» in Ukrainian, «1.4» in English."""
+        return num(x, d, self.cfg.lang == "uk")
+
+    def ng(self, x: float) -> str:
+        """Like f"{x:g}", with the decimal comma in Ukrainian: 1,5 · 2 · 6,3."""
+        s = f"{float(x):g}"
+        return s.replace(".", ",") if self.cfg.lang == "uk" else s
 
     def battery_lines(self, r: Reading, with_left: bool) -> list[str]:
         t, b = self.t, battery_info(r, self.cfg)
@@ -1125,7 +1150,7 @@ class GridBot:
             extra.append(t["left"].format(d=fmt_duration(b.hours_left * 3600, t)))
         if extra:
             lines.append(" · ".join(extra))
-        eta = self.charge_eta(r)
+        eta = self.charge_eta(r) if self.state.grid != "off" else None   # never a charging ETA in an outage message
         if eta:
             lines.append(eta["text"])
         return lines
@@ -1195,8 +1220,27 @@ class GridBot:
     TAPER = 0.5
 
     def charge_eta(self, r: Reading) -> dict | None:
-        """Time to 100 % at the current charging speed (smoothed over readings, slower last 5 %),
-        plus how fast it would be if the ramp climbs to what the voltage rules and the grid cap allow."""
+        """Time to 100 % while charging. Taken from charge_forecast() (the one ETA source, design audit 2026-12-18 #1:
+        two different «до 100%» times were on screen at once); the plain linear estimate below is only the fallback
+        when the forecast has no time."""
+        try:
+            fc = self.charge_forecast(r, 100.0)
+        except Exception as e:
+            log.debug("charge forecast: %s", e)
+            fc = None
+        b0 = battery_info(r, self.cfg)
+        if fc and fc.get("at") and fc.get("basis") != "reached" and b0.power is not None and b0.power <= -30:
+            now = time.time()
+            sec = max(0.0, fc["at"] - now)
+            out = {"seconds": round(sec), "at": fc["at"], "watts": round(-b0.power), "soc": b0.soc,
+                   "basis": fc.get("basis"), "text": fc["text"], "short": fmt_duration(sec, self.t)}
+            lin = self._charge_eta_linear(r) or {}
+            out.update({k: lin[k] for k in ("fast_amps", "fast_seconds") if k in lin})   # the "if it climbs" what-if
+            return out
+        return self._charge_eta_linear(r)
+
+    def _charge_eta_linear(self, r: Reading) -> dict | None:
+        """Fallback: time to 100 % at the current charging speed (smoothed over readings, slower last 5 %)."""
         b, kwh = battery_info(r, self.cfg), battery_kwh(r, self.cfg)
         if b.soc is None or not kwh or b.soc >= 99.5 or b.power is None or b.power > -30:
             self._chg_w = None
@@ -1225,8 +1269,8 @@ class GridBot:
                 fsec = hours(top * volts) * 3600
                 out.update(fast_seconds=round(fsec), fast_amps=int(top))
         t, uk = self.t, self.cfg.lang == "uk"
-        txt = (f"🔌 До 100%: ≈ {fmt_duration(sec, t)} (о {self.clock(now + sec)}) при {self.fmt_w(w)}" if uk else
-               f"🔌 To 100%: ≈ {fmt_duration(sec, t)} (at {self.clock(now + sec)}) at {self.fmt_w(w)}")
+        txt = (f"⏱ Повна ≈ {self.clock(now + sec)} ({fmt_duration(sec, t)}) при {self.fmt_w(w)}" if uk else
+               f"⏱ Full ≈ {self.clock(now + sec)} ({fmt_duration(sec, t)}) at {self.fmt_w(w)}")
         if out.get("fast_seconds"):
             txt += (f"\n   якщо струм виросте до {out['fast_amps']} А: ≈ {fmt_duration(out['fast_seconds'], t)}" if uk else
                     f"\n   if the current climbs to {out['fast_amps']} A: ≈ {fmt_duration(out['fast_seconds'], t)}")
@@ -1234,9 +1278,10 @@ class GridBot:
         out["short"] = fmt_duration(sec, t)
         return out
 
-    def charge_forecast(self, r: Reading | None) -> dict | None:
-        """«до 80 % о 05:40 при цьому темпі»: an estimate (charge_forecast.py), smoothed; unknown when not charging or
-        during F56. Target: the preset target if one is set, else 100 %."""
+    def charge_forecast(self, r: Reading | None, target: float | None = None) -> dict | None:
+        """«до 80% ≈ 05:40»: an estimate (charge_forecast.py), smoothed; unknown when not charging or during F56.
+        Target: the given one, else the preset target, else 100 %. The ONE time-to-full source (design audit
+        2026-12-18 #1): charge_eta(), the panel, the replies and live.json all take it from here."""
         if r is None:
             return None
         b, kwh = battery_info(r, self.cfg), battery_kwh(r, self.cfg)
@@ -1247,12 +1292,16 @@ class GridBot:
         if b.soc is not None and (not hist or hist[-1][0] != r.collected_at):
             hist.append((r.collected_at or now, float(b.soc)))
             del hist[:-40]
-        try:
-            tg = (self.presets.load().get("target") or {}).get("soc")
-        except Exception:
-            tg = None
-        target = float(tg) if tg else 100.0
+        if target is None:
+            try:
+                tg = (self.presets.load().get("target") or {}).get("soc")
+            except Exception:
+                tg = None
+            target = float(tg) if tg else 100.0
         have = self._applied_amps or self.steps.last.get("MAX_CHARGE_CURRENT")
+        if not have and b.power is not None and b.power < -30:     # not steering (test / pause): the measured amps
+            bv = r.number(self.cfg.battery_voltage_key) or 52.0
+            have = max(1.0, -b.power / (bv if 40 <= bv <= 60 else 52.0))
         tops = [float(self.cfg.charge_max_amps or 95)]
         ru = self.steps.rules if getattr(self.steps, "rules_on", False) else None
         if ru:
@@ -1270,18 +1319,25 @@ class GridBot:
         need = self.steps.hold_needed("MAX_CHARGE_CURRENT")[0] if have else self.steps.hold_s
         est = charge_forecast.estimate(now=now, soc=b.soc, target=target, batt_w=b.power, amps=have, kwh=kwh,
                                        top_amps=min(tops), hold_s=need, hist=hist, f56=bool(self.hold_reason()))
-        sm = getattr(self, "_eta_smooth", None) or charge_forecast.Smoother()
-        self._eta_smooth = sm
+        sms = getattr(self, "_eta_smooths", None)
+        if sms is None:
+            sms = self._eta_smooths = {}
+        sm = sms.setdefault(int(target), charge_forecast.Smoother())   # one per target: they don't reset each other
         est = sm.feed(est, now)
         uk = self.cfg.lang == "uk"
+        full = int(target) >= 100
         if est["basis"] == "reached":
-            est["text"] = (f"🎯 {est['target']} % досягнуто" if uk else f"🎯 {est['target']}% reached")
+            est["text"] = ((("✅ Батарея повна" if full else f"🎯 Ціль {est['target']}% досягнуто")) if uk else
+                           ("✅ Battery full" if full else f"🎯 {est['target']}% reached"))
         elif est.get("at") is None:
-            est["text"] = (f"🕒 До {est['target']} %: невідомо" + (" (F56)" if est["basis"] == "f56" else " (не заряджається)")
-                           if uk else f"🕒 To {est['target']}%: unknown" + (" (F56)" if est["basis"] == "f56" else " (not charging)"))
+            why = ((" (захист інвертора)" if est["basis"] == "f56" else " (не заряджається)") if uk else
+                   (" (inverter protection)" if est["basis"] == "f56" else " (not charging)"))
+            est["text"] = ((("⏱ Повна: невідомо" if full else f"⏱ До {est['target']}%: невідомо") + why) if uk else
+                           (("⏱ Full: unknown" if full else f"⏱ To {est['target']}%: unknown") + why))
         else:
-            est["text"] = (f"🕒 До {est['target']} % ≈ о {self.clock(est['at'])} при цьому темпі (оцінка)" if uk else
-                           f"🕒 To {est['target']}% ≈ at {self.clock(est['at'])} at this pace (an estimate)")
+            when = self.clock(est["at"])
+            est["text"] = ((f"⏱ Повна ≈ {when}" if full else f"⏱ {est['target']}% ≈ {when}") + " (оцінка)" if uk else
+                           (f"⏱ Full ≈ {when}" if full else f"⏱ {est['target']}% ≈ {when}") + " (estimate)")
         return est
 
     def clock(self, ts: float) -> str:
@@ -1307,11 +1363,13 @@ class GridBot:
         except Exception as e:
             log.debug("charge forecast: %s", e)
         if fc and fc.get("at") and fc.get("basis") != "reached":
-            full = ((f"до {fc['target']}% ≈ о {self.clock(fc['at'])} (оцінка)") if cfg.lang == "uk" else
-                    f"to {fc['target']}% ≈ at {self.clock(fc['at'])} (estimate)")
+            tgt = int(fc.get("target") or 100)
+            full = (((f"повна ≈ {self.clock(fc['at'])}") if tgt >= 100 else f"{tgt}% ≈ {self.clock(fc['at'])}")
+                    if cfg.lang == "uk" else
+                    ((f"full ≈ {self.clock(fc['at'])}") if tgt >= 100 else f"{tgt}% ≈ {self.clock(fc['at'])}"))
             charge = f"{charge} · {full}" if charge else full
         elif eta:
-            full = ("до 100% ≈ " if cfg.lang == "uk" else "to 100% ≈ ") + eta["short"]
+            full = ("повна за " if cfg.lang == "uk" else "full in ") + eta["short"]
             charge = f"{charge} · {full}" if charge else full
         pz = self.pause_live()
         if pz and st.grid == "on":                     # ⏸ the pause is visible on the card too (owner 2026-12-18)
@@ -1424,19 +1482,28 @@ class GridBot:
         else:
             head = "❔"
         if c.since:
-            head += (f" з {c.since}" if uk else f" since {c.since}")
+            head += (f" · з {c.since}" if uk else f" · since {c.since}")
         parts = [head]
         if c.soc is not None:
-            b = f"🔋 {c.soc:.0f}%"
+            b = f"🔋 <b>{c.soc:.0f}%</b>"
             learned = self.learned_runtime(r) if c.grid == "off" else None
             if learned:
-                b += (f", до ≈ {self.clock(time.time() + learned)}" if uk else f", until ≈ {self.clock(time.time() + learned)}")
+                b += (f" · вистачить до ≈ {self.clock(time.time() + learned)}" if uk else
+                      f" · lasts until ≈ {self.clock(time.time() + learned)}")
             elif c.grid == "off" and c.hours_left:
-                b += (f", вистачить {c.hours_left}" if uk else f", lasts {c.hours_left}")
-            elif c.grid == "on" and c.charge and "100%" in c.charge and c.soc < 100:
-                b += " · " + html.escape(c.charge.split(" · ")[-1])
+                b += (f" · вистачить {c.hours_left}" if uk else f" · lasts {c.hours_left}")
+            elif c.grid == "on" and c.soc < 100:
+                fc = None
+                try:
+                    fc = self.charge_forecast(r)
+                except Exception:
+                    pass
+                if fc and fc.get("at") and fc.get("basis") != "reached":
+                    tgt = int(fc.get("target") or 100)
+                    b += ((" · повна ≈ " if tgt >= 100 else f" · {tgt}% ≈ ") if uk else
+                          (" · full ≈ " if tgt >= 100 else f" · {tgt}% ≈ ")) + self.clock(fc["at"])
             parts.append(b)
-        line = " · ".join(parts)
+        line = "\n".join(parts)
         if c.emergency:
             line += "\n" + c.emergency
         elif c.next_line:
@@ -1516,7 +1583,7 @@ class GridBot:
         head = t["now"].format(v=self.fmt_v(max(volts.values())))
         f = r.grid_frequency()
         if f:
-            head += t["freq"].format(f=f"{f:.1f}")
+            head += t["freq"].format(f=self.ng(round(f, 1)))
         lines = [head]
         air = self.air_line()
         if air:
@@ -1540,7 +1607,7 @@ class GridBot:
         age = r.age(now)
         lines.append("")
         if r.collected_at:
-            lines.append(t["data_time"].format(t=self.clock(r.collected_at), d=fmt_duration(age, t)))
+            lines.append(self.data_time(r.collected_at, age))
         if not r.online:
             lines.append(t["offline"])
         elif age is not None and age > self.cfg.max_data_age:
@@ -1645,7 +1712,7 @@ class GridBot:
                 ch.update(self.charge_live(r))
                 if cfg.charge_strategy == "grid_limit" and cfg.charge_mode == "on" and self._applied_amps:
                     ch["amps"] = self._applied_amps        # steady grid limit: Max A Charge is fixed, the limit moves
-                    ch["status_text"] = (f"Сталий ліміт мережі {self._gl_state()['kw']:g} кВт · до {self._applied_amps} А"
+                    ch["status_text"] = (f"Сталий ліміт мережі {self.ng(self._gl_state()['kw'])} кВт · до {self._applied_amps} А"
                                          if cfg.lang == "uk" else
                                          f"Steady grid limit {self._gl_state()['kw']:g} kW · up to {self._applied_amps} A")
             if self._live_mode:
@@ -1976,10 +2043,10 @@ class GridBot:
         if hours:
             hm = time.strftime("%H:%M", time.localtime(until))
             why = ((f"До {hm} ({'за графіком' if source == 'schedule' else 'зазвичай стільки триває світло'}) "
-                    f"треба ще {need_kwh:.1f} кВт·год ≈ {need_amps} А") if uk else
+                    f"треба ще {self.n(need_kwh)} кВт·год ≈ {need_amps} А") if uk else
                    f"By {hm} ({'schedule' if source == 'schedule' else 'usual window'}) {need_kwh:.1f} kWh more ≈ {need_amps} A")
         else:
-            why = (f"Батарея {b.soc:.0f}%: треба ще {need_kwh:.1f} кВт·год" if uk else
+            why = (f"Батарея {b.soc:.0f}%: треба ще {self.n(need_kwh)} кВт·год" if uk else
                    f"Battery {b.soc:.0f}%: {need_kwh:.1f} kWh to go")
         if need_kwh < 0.1:
             why = None                            # full: nothing to plan, don't show «треба ще 0.0 кВт·год»
@@ -2039,7 +2106,7 @@ class GridBot:
             gw = r.number(self.cfg.grid_power_key)
             if gw is not None and gw >= self.cfg.grid_limit_kw * 1000 * 0.9:
                 bad = "over_limit"
-                why = (f"будинок бере більше, ніж ліміт мережі {self.cfg.grid_limit_kw:g} кВт, і батарея доплачує "
+                why = (f"будинок бере більше, ніж ліміт мережі {self.ng(self.cfg.grid_limit_kw)} кВт, і батарея доплачує "
                        f"{bp:.0f} Вт. Вимкніть один потужний прилад, тоді батарея почне заряджатися" if uk else
                        f"the house uses more than the {self.cfg.grid_limit_kw:g} kW grid limit and the battery covers "
                        f"{bp:.0f} W. Switch one big appliance off and the battery starts charging")
@@ -2070,7 +2137,7 @@ class GridBot:
             if getattr(self, "_charge_warned", None):
                 self._charge_warned = None
                 await self.notify_owners(context, ("✅ Батарея заряджається: " if self.cfg.lang == "uk" else
-                                                   "✅ The battery is charging: ") + f"{st['watts'] / 1000:.1f} кВт")
+                                                   "✅ The battery is charging: ") + f"{self.n(st['watts'] / 1000)} кВт")
             return
         if now - since < self.CHARGE_CHECK_MINUTES * 60 or getattr(self, "_charge_warned", None) == since:
             return
@@ -2116,7 +2183,7 @@ class GridBot:
         self._limit_applied = True                     # don't put 6.3 kW back until the nudge ends
         log.info("BMS nudge started at %s%% (%s)", soc, why)
         return (f"🔋 Батарея трохи розрядиться (до {self.NUDGE_MINUTES} хв або −{self.NUDGE_DROP}%), щоб BMS знову "
-                f"дозволив заряд; потім ліміт {self.cfg.grid_limit_kw:g} кВт повернеться" if uk else
+                f"дозволив заряд; потім ліміт {self.ng(self.cfg.grid_limit_kw)} кВт повернеться" if uk else
                 f"🔋 Letting the battery run the house briefly (up to {self.NUDGE_MINUTES} min or −{self.NUDGE_DROP}%) "
                 f"so the BMS allows charging again; then the {self.cfg.grid_limit_kw:g} kW limit comes back")
 
@@ -2470,7 +2537,7 @@ class GridBot:
             # owner's rule (2026-12-13 20:52): a dip to 150-160 V = soft start: 1 kW, wait, then +0.5 kW every 5 min
             if not (soft and soft.get("dip")) or old > self.GL_MIN_KW:
                 g["soft"] = {"target": max(old, (soft or {}).get("target", 0)), "at": at, "dip": True}
-                g["kw"], why = self.GL_MIN_KW, f"просідання {v:.0f} V (5 хв ≈ {avg5:.0f} V): м'який старт з {self.GL_MIN_KW:g} кВт"
+                g["kw"], why = self.GL_MIN_KW, f"просідання {v:.0f} V (5 хв ≈ {avg5:.0f} V): м'який старт з {self.ng(self.GL_MIN_KW)} кВт"
             else:
                 g["soft"]["at"] = at                   # still low: the wait starts again
         elif v < (cfg.charge_hard_volts or 150):
@@ -2807,7 +2874,7 @@ class GridBot:
         uk = self.cfg.lang == "uk"
         left = f"≈ {mins:.0f} хв" if (uk and mins is not None) else (f"≈ {mins:.0f} min" if mins is not None else "?")
         text = (f"🪫 <b>Будинок на батареї, батарея майже на межі</b>: {b.soc:.0f}% (межа {low:.0f}%, вимкнення {off:.0f}%), "
-                f"споживання {b.power / 1000:.2f} кВт, до вимкнення {left}. Вимкніть усе, без чого можна обійтися." if uk else
+                f"споживання {self.n(b.power / 1000, 2)} кВт, до вимкнення {left}. Вимкніть усе, без чого можна обійтися." if uk else
                 f"🪫 <b>The house is on the battery, close to its limit</b>: {b.soc:.0f}% (low {low:.0f}%, shutdown {off:.0f}%), "
                 f"load {b.power / 1000:.2f} kW, shutdown in {left}. Switch off what you can.")
         self._shutdown_alert = {"at": at, "soc": b.soc, "load_w": b.power, "minutes": round(mins) if mins else None}
@@ -3069,7 +3136,7 @@ class GridBot:
         st["test"] = {"started": now, "until": now + 2 * 3600, "source": source}   # waits up to 2 h for the conditions
         self._peak_save(st)
         why = self.peak_safe_reason()
-        return ((f"Тест почато: увімкну peak shaving {self.peak_kw():g} кВт, щойно умови виконані, і стежитиму "
+        return ((f"Тест почато: увімкну peak shaving {self.ng(self.peak_kw())} кВт, щойно умови виконані, і стежитиму "
                  f"{self.PEAK_TEST_MIN} хв." if uk else
                  f"Test started: peak shaving {self.peak_kw():g} kW goes on as soon as the conditions hold; I watch "
                  f"{self.PEAK_TEST_MIN} min.") + (f" ({why})" if why else ""))
@@ -3203,19 +3270,21 @@ class GridBot:
         uk = self.cfg.lang == "uk"
         d = self.charge_now_live()
         if not d:
-            return "⚡ Зарядити зараз: оберіть час" if uk else "⚡ Charge now: pick a time"
-        return "⚡ " + d["text"]
+            return ("⚡ <b>Зарядити зараз</b>\nНа скільки?" if uk else "⚡ <b>Charge now</b>\nFor how long?")
+        head, dot, tail = d["text"].partition(" · ")
+        return "⚡ <b>" + html.escape(head) + "</b>" + (" · " + html.escape(tail) if dot else "")
 
     def charge_now_kb(self):
         from telegram import InlineKeyboardButton, InlineKeyboardMarkup
         uk = self.cfg.lang == "uk"
-        row = [InlineKeyboardButton(f"⚡ {m} хв" if uk else f"⚡ {m} min", callback_data=f"cn:{m}")
-               for m in chargenow.CHOICES]
+        lab = lambda m: ((f"{m} хв" if m < 60 else f"{m // 60} год") if uk else (f"{m} min" if m < 60 else f"{m // 60} h"))
+        row = [InlineKeyboardButton(lab(m), callback_data=f"cn:{m}") for m in chargenow.CHOICES]
         rows = [row]
         d = self.charge_now_live()
         if d and d.get("active"):
-            rows.append([InlineKeyboardButton("✖️ Скасувати" if uk else "✖️ Cancel", callback_data="cn:cancel")])
-        rows.append([InlineKeyboardButton("🎛 Усі пресети…" if uk else "🎛 All presets…", callback_data="cp:menu")])
+            rows.append([InlineKeyboardButton("Скасувати" if uk else "Cancel", callback_data="cn:cancel"),
+                         InlineKeyboardButton("❓ Як зараз?" if uk else "❓ Now?", callback_data="cp:status")])
+        rows.append([InlineKeyboardButton("🎛 Інші пресети" if uk else "🎛 Other presets", callback_data="cp:menu")])
         return InlineKeyboardMarkup(rows)
 
     async def cmd_charge_now(self, update, context) -> None:
@@ -3227,7 +3296,7 @@ class GridBot:
             self.charge_now_request(int(arg), "telegram")
         elif arg in ("cancel", "off", "стоп"):
             self.charge_now_cancel("telegram")
-        await update.effective_message.reply_html(html.escape(self.charge_now_text()), reply_markup=self.charge_now_kb())
+        await update.effective_message.reply_html(self.charge_now_text(), reply_markup=self.charge_now_kb())
 
     async def on_charge_now(self, update, context) -> None:
         q = update.callback_query
@@ -3237,13 +3306,13 @@ class GridBot:
         arg = q.data.split(":", 1)[1]
         if arg == "menu":
             await q.answer()
-            return await q.message.reply_html(html.escape(self.charge_now_text()), reply_markup=self.charge_now_kb())
+            return await q.message.reply_html(self.charge_now_text(), reply_markup=self.charge_now_kb())
         if arg == "cancel":
             self.charge_now_cancel("telegram")
         else:
             self.charge_now_request(int(arg), "telegram")
         await q.answer()
-        await q.edit_message_text(html.escape(self.charge_now_text()), parse_mode="HTML", reply_markup=self.charge_now_kb())
+        await q.edit_message_text(self.charge_now_text(), parse_mode="HTML", reply_markup=self.charge_now_kb())
 
     async def _h_charge_now(self, context, text: str):
         try:
@@ -3300,7 +3369,8 @@ class GridBot:
             log.info("Preset target %s%% reached (SOC %s%%): Charge now ended", t["soc"], soc)
 
     def preset_apply(self, key: str, source: str = "telegram") -> str:
-        """Do one preset; returns the one-line confirmation."""
+        """Do one preset; returns the confirmation as plain text, "✓ " first when it did something (the Mini App and
+        the widget read that flag). Line 1 is "<emoji> <headline> · <detail>"; preset_html() bolds the headline."""
         uk = self.cfg.lang == "uk"
         p = charge_presets.BY_KEY.get(key)
         if p is None:
@@ -3310,119 +3380,180 @@ class GridBot:
         self.presets.remember(key)
         if p.kind == "now":
             self.charge_now_request(int(p.value), source)
-            msg = (f"⚡ Зарядити зараз: {p.uk}" if uk else f"⚡ Charge now: {p.en}")
+            end = self.clock(time.time() + int(p.value) * 60)
+            msg = (f"⚡ Заряджаю {p.uk} · до {end}" if uk else f"⚡ Charging for {p.en} · until {end}")
         elif p.kind == "outage":
             out = self.next_outage()
             if not out:
-                return ("За графіком відключень найближчим часом немає — нічого не змінено" if uk else
-                        "No outage on the schedule soon: nothing changed")
+                return ("🔌 Відключень за графіком найближчим часом немає. Нічого не змінено." if uk else
+                        "🔌 No outage on the schedule soon. Nothing changed.")
             mins = max(chargenow.MIN_MINUTES, min(chargenow.MAX_MINUTES, int((out[0] - time.time()) // 60)))
             self.charge_now_request(mins, source)
-            msg = (f"⏱ Заряджаю до відключення о {self.clock(out[0])} ({mins} хв)" if uk else
-                   f"⏱ Charging until the outage at {self.clock(out[0])} ({mins} min)")
+            msg = (f"⏱ Заряджаю до відключення · о {self.clock(out[0])}, {mins} хв" if uk else
+                   f"⏱ Charging until the outage · at {self.clock(out[0])}, {mins} min")
         elif p.kind == "target":
             d = self.charge_now_request(chargenow.MAX_MINUTES, source)
             self.presets.set_target(p.value, d.get("id"))
-            msg = (f"🔋 Заряджаю до {p.value:g} % (не довше 2 год)" if uk else f"🔋 Charging to {p.value:g}% (2 h at most)")
+            msg = (f"🎯 Заряджаю до {p.value:g}% · не довше 2 год" if uk else f"🎯 Charging to {p.value:g}% · 2 h at most")
         elif p.kind in ("cap_a", "cap_kw", "until"):
             c = self.presets.set_cap(p, self.cfg.grid_limit_kw or None)
-            msg = f"{p.label(uk)}: {charge_presets.fmt_cap(c, uk, self.clock)}"
+            val = ((f"{self.ng(c['value'])} кВт" if uk else f"{c['value']:g} kW") if c["unit"] == "kw" else
+                   (f"{int(c['value'])} А" if uk else f"{int(c['value'])} A"))
+            what = ((f"з мережі ≤ {val}" if c["unit"] == "kw" else f"заряд ≤ {val}") if uk else
+                    (f"grid ≤ {val}" if c["unit"] == "kw" else f"charge ≤ {val}"))
+            name = p.uk if uk else p.en
+            if p.kind == "cap_kw":
+                head = (f"Ліміт з мережі {val}" if uk else f"Grid limit {val}")
+            else:
+                head = f"{name.split(' ')[0]}: {what}"
+            msg = f"{p.icon} {head} · " + (f"до {self.clock(c['ends'])}" if uk else f"until {self.clock(c['ends'])}")
         elif p.kind == "min":
             self.charge_now_cancel(source)
             c = self.presets.set_cap(p)
-            msg = (f"⏹ Тримаю мінімум 5 А до {self.clock(c['ends'])} (зніміть: ♻️)" if uk else
-                   f"⏹ Holding the 5 A minimum until {self.clock(c['ends'])} (clear: ♻️)")
+            msg = (f"⏹ Мінімум 5 А · до {self.clock(c['ends'])}\nЗняти: ♻️ Зняти все" if uk else
+                   f"⏹ Minimum 5 A · until {self.clock(c['ends'])}\nClear: ♻️ Clear all")
         elif p.kind == "clear":
             self.presets.clear("all")
-            msg = ("♻️ Обмеження пресетів знято: струм повертається кроками +5 А після стабільної паузи" if uk else
-                   "♻️ Preset limits cleared: the current climbs back +5 A after each stable hold")
+            msg = ("♻️ Обмеження знято\nСтрум повернеться кроками по +5 А." if uk else
+                   "♻️ Limits cleared\nThe current climbs back in +5 A steps.")
         else:
             return "?"
         self.control_action("preset", source, [{"key": "PRESET", "old": None, "new": key}], p.en)
         self.write_live()
         return "✓ " + msg
 
-    def preset_status_text(self) -> str:
-        """«Як зараз?»: amps, target, next step, the hold rule and why it waits."""
+    @staticmethod
+    def preset_html(text: str) -> str:
+        """Plain preset text -> Telegram HTML: everything escaped, the headline of line 1 (after its emoji, up to
+        « · ») in bold. Drops the internal "✓ " success flag."""
+        if text.startswith("✓ "):
+            text = text[2:]
+        first, _, rest = text.partition("\n")
+        icon, sp, body = first.partition(" ")
+        if not sp or not body or icon.isalnum():
+            icon, body = "", first
+        head, dot, tail = body.partition(" · ")
+        line = (html.escape(icon) + " " if icon else "") + f"<b>{html.escape(head)}</b>" + (
+            " · " + html.escape(tail) if dot else "")
+        return line + ("\n" + html.escape(rest) if rest else "")
+
+    def preset_status_text(self, as_html: bool = False) -> str:
+        """«Як зараз?» (design audit 2026-12-18 §3.4): a one-line answer first, in plain Ukrainian, then the facts,
+        then a «Деталі» block for the owner. as_html: escaped, with the answer and the finish time in bold."""
         uk = self.cfg.lang == "uk"
         r = self._cache[1] if getattr(self, "_cache", None) else None
         st = self.steps.live() if getattr(self, "steps", None) else {}
-        lines = []
-        if r is not None:
-            b = battery_info(r, self.cfg)
-            v = r.number("GridVoltageL1L2") or r.number("GridVoltage")
-            rel = (r.values.get("GridRelayStatus") or [""])[0]
-            amps = (-b.power / (r.number(self.cfg.battery_voltage_key) or 52.0)) if b.power and b.power < 0 else 0
-            lines.append((f"🔋 {b.soc:g} % · заряд {amps:.0f} А ({self.fmt_w(-b.power) if b.power and b.power < 0 else '0 Вт'})"
-                          if uk else f"🔋 {b.soc:g}% · charging {amps:.0f} A") if b.soc is not None else "🔋 ?")
-            lines.append((f"🔌 Мережа {v:.0f} В · реле {'замкнене' if rel == 'Pull-in' else 'розімкнене' if rel == 'Break' else '?'}"
-                          if uk else f"🔌 Grid {v:.0f} V · relay {rel or '?'}") if v else ("🔌 Мережі немає" if uk else "🔌 No grid"))
-        have = getattr(self, "_applied_amps", None)
-        lines.append((f"⚙️ Max A Charge: {have if have is not None else '?'} А" if uk else
-                      f"⚙️ Max A Charge: {have if have is not None else '?'} A"))
-        wait = getattr(self, "_step_wait", None)
-        if wait and wait.get("want"):
-            lines.append((f"⬆️ Ціль {wait['want']} А, наступний крок +{st.get('step_a', 5)} А через ~{st.get('next_step_in_s', '?')} с"
-                          if uk else f"⬆️ Target {wait['want']} A, next +5 A step in ~{st.get('next_step_in_s', '?')} s"))
-        lines.append((f"⏳ Пауза перед кроком: {int(st.get('fast_hold_s') or 40)} с, якщо мережа ≥ {st.get('fast_min_volts', 180):g} В, "
-                      f"інакше {int(st.get('hold_s') or 0)} с (весь час ≥ {st.get('min_volts', 158):g} В, мінімум 2 свіжі заміри)"
-                      + (" · зараз швидка" if st.get("fast") else "") if uk else
-                      f"⏳ Hold before a step: {int(st.get('fast_hold_s') or 40)} s at ≥ {st.get('fast_min_volts', 180):g} V, "
-                      f"else {int(st.get('hold_s') or 0)} s (always ≥ {st.get('min_volts', 158):g} V, 2 fresh readings at least)"
-                      + (" · fast now" if st.get("fast") else "")))
-        if st.get("fast_return_to"):
-            lines.append((f"↩️ Швидке повернення до {st['fast_return_to']} А (останній стабільний рівень): 40 с від "
-                          f"{st.get('fast_return_min_volts', 170):g} В" if uk else
-                          f"↩️ Fast return to {st['fast_return_to']} A (the last stable level): 40 s from "
-                          f"{st.get('fast_return_min_volts', 170):g} V"))
-        ru = st.get("rules") or {}
-        if ru:
-            bits = [f"просідання ~{ru['volts_per_amp'] * 5:.1f} В на +5 А" if uk else
-                    f"sag ~{ru['volts_per_amp'] * 5:.1f} V per +5 A"]
-            if ru.get("relay_floor"):
-                bits.append(f"реле інвертора ~{ru['relay_floor']:.0f} В" if uk else f"inverter relay ~{ru['relay_floor']:.0f} V")
-            if ru.get("ceiling"):
-                bits.append(f"стеля ~{ru['ceiling']} А о цій годині" if uk else f"ceiling ~{ru['ceiling']} A this hour")
-            lines.append("📐 " + " · ".join(bits))
-            if ru.get("cap"):
-                left = max(1, int((ru["cap_until"] - time.time()) // 60) + 1)
-                lines.append((f"🧊 Не вище {ru['cap']} А ще {left} хв ({ru['cap_why']})" if uk else
-                              f"🧊 At most {ru['cap']} A for {left} min ({ru['cap_why']})"))
-        dw = getattr(self, "_down_why", None)
-        if dw:
-            lines.append(("↘️ " if uk else "↘️ ") + dw)
+        esc = html.escape if as_html else (lambda x: x)
+        bold = (lambda x: f"<b>{html.escape(x)}</b>") if as_html else (lambda x: x)
+        b = battery_info(r, self.cfg) if r is not None else None
+        v = (r.number("GridVoltageL1L2") or r.number("GridVoltage")) if r is not None else None
+        rel = (r.values.get("GridRelayStatus") or [""])[0] if r is not None else ""
+        charging = bool(b and b.power is not None and b.power <= -30)
+        amps = (-b.power / (r.number(self.cfg.battery_voltage_key) or 52.0)) if charging else 0
+        hold = self.hold_live() if hasattr(self, "hold_live") else None
+        pz = self.pause_live()
+        fc = None
         if r is not None:
             try:
-                lines.append(self.charge_forecast(r)["text"])
+                fc = self.charge_forecast(r)
             except Exception:
-                pass
-        hold = self.hold_live() if hasattr(self, "hold_live") else None
-        why = (hold or {}).get("label") or st.get("last_problem") or (wait or {}).get("why")
-        if why:
-            lines.append(("⏸ Чекаю: " if uk else "⏸ Waiting: ") + str(why))
-        pz = self.pause_live()
+                fc = None
+        # line 1: the answer, by priority
+        if hold:
+            head = "🛡 " + bold("Захист інвертора: низька напруга батареї" if hold.get("label") == "F56" else
+                               f"Захист інвертора: {hold.get('label')}") if uk else \
+                "🛡 " + bold("Inverter protection: battery voltage low" if hold.get("label") == "F56" else
+                             f"Inverter protection: {hold.get('label')}")
+        elif pz or self._cn_paused():
+            head = "⏸ " + bold("Авто-зарядка на паузі" if uk else "Auto charging paused")
+        elif self.state.grid == "off" or (r is not None and not v):
+            head = "🔌 " + bold("Світла немає" if uk else "Power off") + (": заряд з мережі неможливий" if uk else
+                                                                          ": no charging from the grid")
+        elif b and b.soc is not None and b.soc >= 100:
+            head = "✅ " + bold("Батарея повна" if uk else "Battery full")
+        elif charging:
+            head = "⬆️ " + bold((f"Заряджається {amps:.0f} А · {self.fmt_w(-b.power)}" if uk else
+                                f"Charging {amps:.0f} A · {self.fmt_w(-b.power)}"))
+        else:
+            head = "⏸ " + bold("Не заряджається" if uk else "Not charging")
+        lines = [head]
+        # facts
+        if b and b.soc is not None:
+            soc = f"🔋 {b.soc:g}%"
+            if fc and fc.get("at") and fc.get("basis") != "reached":
+                when = self.clock(fc["at"])
+                tgt = int(fc.get("target") or 100)
+                soc += ((f" → повна ≈ " if tgt >= 100 else f" → {tgt}% ≈ ") if uk else
+                        (" → full ≈ " if tgt >= 100 else f" → {tgt}% ≈ ")) + bold(when)
+            lines.append(soc)
+        if v:
+            where = (("інвертор у мережі" if rel == "Pull-in" else "інвертор не в мережі" if rel == "Break" else "")
+                     if uk else ("inverter on the grid" if rel == "Pull-in" else "inverter off the grid" if rel == "Break" else ""))
+            lines.append(f"📶 " + (f"Мережа {v:.0f} В" if uk else f"Grid {v:.0f} V") + (f" · {where}" if where else ""))
+        if hold:
+            lines.append("⏸ " + ("Чекаю, поки скинеться; потім знову з 5 А" if uk else
+                                 "Waiting for it to clear, then 5 A again"))
         if pz:
-            lines.append(pz["text"] + " — ▶ /auto on")
-        elif self._cn_paused():
-            lines.append("⏸ Бот на паузі" if uk else "⏸ Bot paused")
+            lines.append(esc(pz["text"]) + (" · ▶ /auto on"))
+        wait = getattr(self, "_step_wait", None)
+        if wait and wait.get("want") and not hold and not pz:
+            step = st.get("step_a", 5)
+            lines.append((f"⏸ Наступний крок +{step} А через ~{st.get('next_step_in_s', '?')} с" if uk else
+                          f"⏸ Next +{step} A step in ~{st.get('next_step_in_s', '?')} s"))
+            why = str(wait.get("why") or "")
+            if re.search(r"[А-Яа-яіїєІЇЄ]", why):        # the climb rules explain in Ukrainian; the step policy's
+                lines.append("   " + esc(why))           # own log reasons stay in the log
+        dw = getattr(self, "_down_why", None)
+        if dw:
+            lines.append("↘️ " + esc(dw))
         cn = self.charge_now_live()
         if cn and cn.get("active"):
-            lines.append("⚡ " + cn["text"])
+            lines.append("⚡ " + esc(cn["text"]))
             if self.charge_now_step() > charge_safety.STEP_A:
                 lines.append((f"⚡ Зарядити зараз: кроки +{self.charge_now_step()} А" if uk else
                               f"⚡ Charge now: +{self.charge_now_step()} A steps"))
         pl = self.presets.live(uk)
-        nl = self.night_live(r)
-        if nl.get("protection"):
-            lines.append("🛡 " + nl["protection"])
-        if nl.get("f56_tonight"):
-            lines.append((f"🔁 F56 за ніч: {nl['f56_tonight']}" if uk else f"🔁 F56 tonight: {nl['f56_tonight']}"))
-        if pl.get("low_soc_hold"):
-            lines.append("🔒 Тримання 5 А при низькій батареї: увімкнено" if uk else "🔒 5 A hold at low battery: on")
         if pl.get("cap"):
-            lines.append("🎛 " + charge_presets.fmt_cap(pl["cap"], uk, self.clock))
+            lines.append("🎛 " + esc(charge_presets.fmt_cap(pl["cap"], uk, self.clock)))
         if pl.get("target"):
-            lines.append((f"🎯 Ціль {pl['target']['soc']:g} %" if uk else f"🎯 Target {pl['target']['soc']:g}%"))
+            lines.append((f"🎯 Ціль {pl['target']['soc']:g}%" if uk else f"🎯 Target {pl['target']['soc']:g}%"))
+        nl = self.night_live(r)
+        # details (owner): the rule and what the bot learned
+        det = []
+        have = getattr(self, "_applied_amps", None)
+        det.append((f"⚙️ Ліміт заряду {have if have is not None else '?'} А" if uk else
+                    f"⚙️ Charge limit {have if have is not None else '?'} A"))
+        det.append((f"📐 Крок +{st.get('step_a', 5)} А: {int(st.get('fast_hold_s') or 40)} с при ≥ {st.get('fast_min_volts', 180):g} В,\n"
+                    f"   інакше {int(st.get('hold_s') or 0)} с; завжди ≥ {st.get('min_volts', 158):g} В,\n"
+                    f"   мінімум 2 свіжі заміри"
+                    + (" · зараз швидко" if st.get("fast") else "") if uk else
+                    f"📐 +{st.get('step_a', 5)} A step: {int(st.get('fast_hold_s') or 40)} s at ≥ {st.get('fast_min_volts', 180):g} V,\n"
+                    f"   else {int(st.get('hold_s') or 0)} s; always ≥ {st.get('min_volts', 158):g} V"
+                    + (" · fast now" if st.get("fast") else "")))
+        if st.get("fast_return_to"):
+            det.append((f"↩️ Швидко назад до {st['fast_return_to']} А від {st.get('fast_return_min_volts', 170):g} В"
+                        if uk else f"↩️ Fast return to {st['fast_return_to']} A from {st.get('fast_return_min_volts', 170):g} V"))
+        ru = st.get("rules") or {}
+        if ru:
+            det.append((f"📐 Просідання ≈ {self.n(ru['volts_per_amp'] * 5)} В на +5 А" if uk else
+                        f"📐 Sag ≈ {self.n(ru['volts_per_amp'] * 5)} V per +5 A"))
+            if ru.get("relay_floor"):
+                det.append((f"📐 Інвертор відключається ≈ {ru['relay_floor']:.0f} В" if uk else
+                            f"📐 Inverter drops off ≈ {ru['relay_floor']:.0f} V"))
+            if ru.get("ceiling"):
+                det.append((f"📐 Стеля ≈ {ru['ceiling']} А о цій годині" if uk else f"📐 Ceiling ≈ {ru['ceiling']} A this hour"))
+            if ru.get("cap"):
+                left = max(1, int((ru["cap_until"] - time.time()) // 60) + 1)
+                det.append("🛡 " + esc((f"Не вище {ru['cap']} А ще {left} хв: {ru['cap_why']}" if uk else
+                                       f"At most {ru['cap']} A for {left} min: {ru['cap_why']}")))
+        if nl.get("protection"):
+            det.append("🛡 " + esc(nl["protection"]))
+        if nl.get("f56_tonight"):
+            det.append((f"🔁 Захист інвертора за ніч: {nl['f56_tonight']} раз(и)" if uk else
+                        f"🔁 Inverter protection tonight: {nl['f56_tonight']} times"))
+        if pl.get("low_soc_hold"):
+            det.append("🔒 Тримання 5 А при низькій батареї: увімкнено" if uk else "🔒 5 A hold at low battery: on")
+        lines += ["", bold("Деталі" if uk else "Details")] + det
         return "\n".join(lines)
 
     # ---- after a hard night (2026-12-18): F56 cycles + the morning summary (night_watch.py) -------------------
@@ -3458,16 +3589,16 @@ class GridBot:
         uk = self.cfg.lang == "uk"
         on = self.presets.load().get("low_soc_hold")
         text = (f"🔁 <b>Захист інвертора F56 вмикається знову і знову</b> ({note['n']} рази за 30 хв). Батарея "
-                f"{note['soc']:g} % — нижче за поріг вимкнення інвертора {note['off']:g} %. Це захист самого інвертора "
+                f"{note['soc']:g}% — нижче за поріг вимкнення інвертора {note['off']:g}%. Це захист самого інвертора "
                 f"(низька напруга DC), не бот і не мережа: бот кожного разу чекає й починає знову з 5 А. "
-                f"Можна тримати 5 А, поки батарея не підніметься вище {note['off']:g} % — тоді циклів має бути менше."
+                f"Можна тримати 5 А, поки батарея не підніметься вище {note['off']:g}% — тоді циклів має бути менше."
                 if uk else
                 f"🔁 <b>The inverter's F56 protection keeps coming back</b> ({note['n']} times in 30 min). The battery is "
                 f"{note['soc']:g}%, under the inverter's shutdown level {note['off']:g}%. This is the inverter's own "
                 f"protection (DC voltage low), not the bot or the grid: the bot waits and restarts from 5 A each time. "
                 f"You can hold 5 A until the battery is above {note['off']:g}%, which should mean fewer cycles.")
         btn = (InlineKeyboardButton("🔓 Вимкнути тримання 5 А" if uk else "🔓 Turn the 5 A hold off", callback_data="cp:lowsoc:off")
-               if on else InlineKeyboardButton(f"🔒 Тримати 5 А до {note['off']:g} %" if uk else
+               if on else InlineKeyboardButton(f"🔒 Тримати 5 А до {note['off']:g}%" if uk else
                                                f"🔒 Hold 5 A until {note['off']:g}%", callback_data="cp:lowsoc:on"))
         await self.notify_owners(context, text, markup=InlineKeyboardMarkup([[btn]]), kind=None)
 
@@ -3492,8 +3623,8 @@ class GridBot:
         soc = battery_info(r, self.cfg).soc if r else None
         off = self._low_limits()[1]
         if h and h.get("label") == "F56" and soc is not None and soc < off:
-            out["protection"] = (f"Захист інвертора F56: батарея {soc:g} % нижче порогу вимкнення {off:g} %. Це інвертор, "
-                                 f"не бот — бот чекає й почне знову з 5 А." if uk else
+            out["protection"] = (f"Захист інвертора: батарея {soc:g}% нижче порогу вимкнення {off:g}%. Це інвертор, "
+                                 f"не бот: бот чекає й почне знову з 5 А." if uk else
                                  f"Inverter protection F56: battery {soc:g}% under the shutdown level {off:g}%. "
                                  f"That's the inverter, not the bot: the bot waits and restarts at 5 A.")
         return out
@@ -3516,6 +3647,8 @@ class GridBot:
         return ("applied", None) if msg.startswith("✓") or key == "status" else ("ignored", msg)
 
     def presets_kb(self, mode: str = "menu"):
+        """menu: pinned/recent first, the six main presets, three submenus, then clear / status / pin (design audit
+        2026-12-18 §3.6). more:<name>: one submenu. pin: every preset, to pin or unpin."""
         from telegram import InlineKeyboardButton, InlineKeyboardMarkup
         uk = self.cfg.lang == "uk"
         pl = self.presets.live(uk)
@@ -3525,23 +3658,38 @@ class GridBot:
             p = charge_presets.BY_KEY[k]
             mark = "📌 " if mode == "pin" and k in pl["pins"] else ""
             return InlineKeyboardButton(mark + p.label(uk), callback_data=cb(k))
+
+        def grid(keys, n=3):
+            return [[btn(k) for k in keys[i:i + n]] for i in range(0, len(keys), n)]
+        back = InlineKeyboardButton("← Назад" if uk else "← Back", callback_data="cp:menu")
         rows = []
-        if mode == "menu":
-            quick = list(dict.fromkeys(pl["pins"] + pl["recent"]))[:6]
-            for i in range(0, len(quick), 3):
-                rows.append([btn(k) for k in quick[i:i + 3]])
-        for g in charge_presets.GROUPS:
-            for i in range(0, len(g), 3):
-                rows.append([btn(k) for k in g[i:i + 3]])
-        tail = [InlineKeyboardButton("📌 Закріпити…" if uk else "📌 Pin…", callback_data="cp:pin")] if mode == "menu" else \
-               [InlineKeyboardButton("✓ Готово" if uk else "✓ Done", callback_data="cp:menu")]
-        rows.append(tail)
+        if mode == "pin":
+            for g in charge_presets.GROUPS:
+                rows += grid(list(g))
+            rows.append([InlineKeyboardButton("Готово" if uk else "Done", callback_data="cp:menu")])
+            return InlineKeyboardMarkup(rows)
+        if mode.startswith("more:"):
+            for name, _uk, _en, keys in charge_presets.MORE:
+                if name == mode[5:]:
+                    rows += grid(list(keys), 4 if name == "targets" and len(keys) == 4 else 3)
+            rows.append([back])
+            return InlineKeyboardMarkup(rows)
+        main = [k for row in charge_presets.MAIN for k in row]
+        quick = [k for k in dict.fromkeys(pl["pins"] + pl["recent"]) if k not in main and k in charge_presets.BY_KEY][:3]
+        if quick:
+            rows += grid(quick)
+        for row in charge_presets.MAIN:
+            rows.append([btn(k) for k in row])
+        rows.append([InlineKeyboardButton(_uk if uk else _en, callback_data=f"cp:more:{name}")
+                     for name, _uk, _en, _keys in charge_presets.MORE])
+        rows.append([btn(k) for k in charge_presets.TAIL])
+        rows.append([InlineKeyboardButton("📌 Закріпити" if uk else "📌 Pin", callback_data="cp:pin")])
         return InlineKeyboardMarkup(rows)
 
     def preset_done_kb(self):
         from telegram import InlineKeyboardButton, InlineKeyboardMarkup
         uk = self.cfg.lang == "uk"
-        rows = [[InlineKeyboardButton("✖️ Скасувати" if uk else "✖️ Cancel", callback_data="cp:undo"),
+        rows = [[InlineKeyboardButton("Скасувати" if uk else "Cancel", callback_data="cp:undo"),
                  InlineKeyboardButton("🎛 Пресети" if uk else "🎛 Presets", callback_data="cp:menu"),
                  InlineKeyboardButton("❓ Як зараз?" if uk else "❓ Now?", callback_data="cp:status")]]
         if self.pause_live():                                # ⏸ paused: one tap to resume (owner only)
@@ -3549,12 +3697,48 @@ class GridBot:
                                                  callback_data="autoresume")])
         return InlineKeyboardMarkup(rows)
 
-    def presets_title(self) -> str:
+    def presets_title(self, more: str | None = None) -> str:
+        """HTML: the title, one line of where the charge is now, and the rule in italics."""
         uk = self.cfg.lang == "uk"
-        return ("🎛 Швидкі пресети зарядки. Струм завжди росте лише по +5 А після стабільної паузи (≥ 158 В); "
-                "пресети тільки задають ціль чи нижчу межу." if uk else
-                "🎛 Quick charging presets. The current only ever climbs +5 A after a stable hold (≥ 158 V); "
-                "presets only set a goal or a lower limit.")
+        if more:
+            for name, _uk, _en, _keys in charge_presets.MORE:
+                if name == more:
+                    sub = {"targets": ("До якого заряду?", "Charge to what level?"),
+                           "kw": ("Не більше стількох кВт з мережі", "At most this many kW from the grid"),
+                           "home": ("Тихіше вночі чи під час побутових справ", "Quieter at night or while doing chores")}[name]
+                    return f"<b>{html.escape(_uk if uk else _en)}</b>\n" + html.escape(sub[0 if uk else 1])
+        lines = ["🎛 <b>" + ("Пресети зарядки" if uk else "Charging presets") + "</b>"]
+        r = self._cache[1] if getattr(self, "_cache", None) else None
+        if r is not None:
+            b = battery_info(r, self.cfg)
+            if b.soc is not None:
+                bits = [f"🔋 {b.soc:g}%"]
+                if b.power is not None and b.power <= -30:
+                    a = -b.power / (r.number(self.cfg.battery_voltage_key) or 52.0)
+                    bits.append(f"⬆️ {a:.0f} А" if uk else f"⬆️ {a:.0f} A")
+                    try:
+                        fc = self.charge_forecast(r)
+                    except Exception:
+                        fc = None
+                    if fc and fc.get("at") and fc.get("basis") != "reached":
+                        tgt = int(fc.get("target") or 100)
+                        bits.append(((f"повна ≈ " if tgt >= 100 else f"{tgt}% ≈ ") if uk else
+                                     ("full ≈ " if tgt >= 100 else f"{tgt}% ≈ ")) + self.clock(fc["at"]))
+                lines.append(" · ".join(bits))
+        big = self.charge_now_step()
+        lines.append("<i>" + ((f"Струм росте кроками по +{big} А (Зарядити зараз)" if big > charge_safety.STEP_A else
+                               f"Струм росте кроками: +5 А, у «Зарядити зараз» +{charge_safety.CHARGE_NOW_STEP_A} А")
+                              if uk else
+                              (f"The current climbs in +{big} A steps (Charge now)" if big > charge_safety.STEP_A else
+                               f"The current climbs in +5 A steps, +{charge_safety.CHARGE_NOW_STEP_A} A in Charge now"))
+                     + "</i>")
+        return "\n".join(lines)
+
+    def _preset_reply(self, key: str, source: str = "telegram") -> str:
+        """A preset done from Telegram, as HTML: «Як зараз?» in full, any other preset with its headline in bold."""
+        if key == "status":
+            return self.preset_status_text(as_html=True)
+        return self.preset_html(self.preset_apply(key, source))
 
     def _preset_owner(self, update) -> bool:
         uid = update.effective_user.id if update.effective_user else None
@@ -3565,14 +3749,14 @@ class GridBot:
             return await self.deny(update)
         arg = (context.args[0].lower() if getattr(context, "args", None) else "")
         if arg in charge_presets.BY_KEY:
-            return await update.effective_message.reply_html(html.escape(self.preset_apply(arg, "telegram")),
+            return await update.effective_message.reply_html(self._preset_reply(arg, "telegram"),
                                                              reply_markup=self.preset_done_kb())
-        await update.effective_message.reply_html(html.escape(self.presets_title()), reply_markup=self.presets_kb())
+        await update.effective_message.reply_html(self.presets_title(), reply_markup=self.presets_kb())
 
     async def cmd_preset_status(self, update, context) -> None:
         if not self._preset_owner(update) and update.effective_chat.id not in self.state.owners:
             return await self.deny(update)
-        await update.effective_message.reply_html(html.escape(self.preset_status_text()), reply_markup=self.preset_done_kb())
+        await update.effective_message.reply_html(self.preset_status_text(as_html=True), reply_markup=self.preset_done_kb())
 
     async def on_preset(self, update, context) -> None:
         q = update.callback_query
@@ -3580,38 +3764,40 @@ class GridBot:
             return await q.answer(self.t["restore_owner_only"], show_alert=True)
         arg = q.data.split(":", 1)[1]
         uk = self.cfg.lang == "uk"
+        pin_text = ("📌 <b>Закріпити пресети</b>\nТоркніться, щоб закріпити чи відкріпити (до 6)." if uk else
+                    "📌 <b>Pin presets</b>\nTap to pin or unpin (up to 6).")
         if arg == "menu":
             text, kb = self.presets_title(), self.presets_kb()
+        elif arg.startswith("more:"):
+            text, kb = self.presets_title(arg[5:]), self.presets_kb(arg)
         elif arg == "pin":
-            text, kb = ("Торкніться пресету, щоб закріпити або відкріпити" if uk else "Tap a preset to pin or unpin"), \
-                self.presets_kb("pin")
+            text, kb = pin_text, self.presets_kb("pin")
         elif arg.startswith("pin:"):
             self.presets.toggle_pin(arg[4:])
-            text, kb = ("Торкніться пресету, щоб закріпити або відкріпити" if uk else "Tap a preset to pin or unpin"), \
-                self.presets_kb("pin")
+            text, kb = pin_text, self.presets_kb("pin")
         elif arg in ("lowsoc:on", "lowsoc:off"):  # owner-only option, off by default (2026-12-18)
             on = arg.endswith("on")
             self.presets.set_low_soc_hold(on)
             self.control_action("low_soc_hold", "telegram", [{"key": "LOW_SOC_HOLD", "old": not on, "new": on}])
             self.write_live()
             off = self._low_limits()[1]
-            text = ((f"🔒 Увімкнено: поки батарея ≤ {off:g} %, бот тримає 5 А (потім знову +5 А кроками)" if on else
-                     "🔓 Вимкнено: тримання 5 А при низькій батареї") if uk else
-                    (f"🔒 On: while the battery is ≤ {off:g}%, the bot holds 5 A (then +5 A steps again)" if on else
-                     "🔓 Off: no 5 A hold at low battery"))
+            text = html.escape((f"🔒 Увімкнено: поки батарея ≤ {off:g}%, бот тримає 5 А (потім знову +5 А кроками)" if on else
+                                "🔓 Вимкнено: тримання 5 А при низькій батареї") if uk else
+                               (f"🔒 On: while the battery is ≤ {off:g}%, the bot holds 5 A (then +5 A steps again)" if on else
+                                "🔓 Off: no 5 A hold at low battery"))
             kb = self.preset_done_kb()
         elif arg == "undo":                      # ✖: end what the presets started (request, target, cap)
             self.charge_now_cancel("telegram")
             self.presets.clear("all")
             self.control_action("preset", "telegram", [{"key": "PRESET", "old": None, "new": "undo"}], "cancel")
             self.write_live()
-            text, kb = ("✖️ Скасовано: «Зарядити зараз», ціль і обмеження пресетів" if uk else
-                        "✖️ Cancelled: Charge now, the target and preset limits"), self.presets_kb()
+            text, kb = ("✖ <b>Скасовано</b>\n«Зарядити зараз», ціль і обмеження пресетів" if uk else
+                        "✖ <b>Cancelled</b>\nCharge now, the target and preset limits"), self.presets_kb()
         else:
-            text, kb = self.preset_apply(arg, "telegram"), self.preset_done_kb()
+            text, kb = self._preset_reply(arg, "telegram"), self.preset_done_kb()
         await q.answer()
         try:
-            await q.edit_message_text(html.escape(text), parse_mode="HTML", reply_markup=kb)
+            await q.edit_message_text(text, parse_mode="HTML", reply_markup=kb)
         except Exception as e:                     # "message is not modified" on a repeat tap
             log.debug("preset edit: %s", e)
 
@@ -3873,7 +4059,7 @@ class GridBot:
     def fmt_amps(self, amps: int) -> str:
         if amps <= 0:
             return self.t["ch_off"]
-        return f"{amps} А (~{amps * 52 / 1000:.1f} {self.t['kw']})" if self.cfg.lang == "uk" else f"{amps} A (~{amps * 52 / 1000:.1f} kW)"
+        return f"{amps} А (~{self.n(amps * 52 / 1000)} {self.t['kw']})" if self.cfg.lang == "uk" else f"{amps} A (~{amps * 52 / 1000:.1f} kW)"
 
     STATION_WH = {"F3800": 3840, "SOLIX F3800": 3840, "DELTA Pro": 3600, "DELTA Pro 3": 4096, "DELTA 2 Max": 2048,
                   "DELTA 2": 1024, "DELTA 3": 1024, "DELTA 3 Plus": 1024, "River 2 Pro": 768, "River 2 Max": 512}
@@ -4047,7 +4233,7 @@ class GridBot:
         uk = self.cfg.lang == "uk"
         why = (f"Воєнний режим: світло може зникнути будь-якої миті, тож крок вгору вже після {self.WAR_HOLD} хв "
                f"стабільної напруги (зараз {self.cfg.charge_hold_minutes:g} хв). Ті самі пороги, ліміт "
-               f"{self.cfg.grid_limit_kw:g} кВт лишається, вниз миттєво при просіданні." if uk else
+               f"{self.ng(self.cfg.grid_limit_kw)} кВт лишається, вниз миттєво при просіданні." if uk else
                f"Wartime: the grid can drop any moment, so step up after {self.WAR_HOLD} min of steady voltage "
                f"(now {self.cfg.charge_hold_minutes:g} min). Same steps, the {self.cfg.grid_limit_kw:g} kW cap stays, "
                f"instant step-down on sag.")
@@ -4059,7 +4245,7 @@ class GridBot:
         from telegram import InlineKeyboardButton, InlineKeyboardMarkup
         kb = InlineKeyboardMarkup([[InlineKeyboardButton("✅ Так, швидше" if uk else "✅ Yes, faster", callback_data="war:yes"),
                                     InlineKeyboardButton("Ні" if uk else "No", callback_data="war:no")]])
-        await self.notify_owners(context, "⚡️ <b>" + ("Швидший підйом зарядки?" if uk else "Faster charge ramp?")
+        await self.notify_owners(context, "📐 <b>" + ("Швидший підйом зарядки?" if uk else "Faster charge ramp?")
                                  + "</b>\n" + html.escape(why), kb, silent=True, kind=None)
 
     async def on_wartime(self, update, context) -> None:
@@ -4729,7 +4915,7 @@ class GridBot:
         if gl:
             mins = int(hold_s / 60)
             return (f"Почав спочатку: {a} А на {mins} хв, далі зарядку знову веде ліміт мережі "
-                    f"({self._gl_state()['kw']:g} кВт)" if uk else
+                    f"({self.ng(self._gl_state()['kw'])} кВт)" if uk else
                     f"Started over: {a} A for {mins} min, then the grid limit leads again ({self._gl_state()['kw']:g} kW)")
         return (f"Почав спочатку: {a} А, далі по 5 А з паузами" if uk else
                 f"Started over: {a} A, then 5 A steps with pauses")
@@ -5146,13 +5332,13 @@ class GridBot:
             e = {}
         parts = []
         if e.get("house"):
-            parts.append((f"будинок {e['house']:.1f} кВт·год" if uk else f"house {e['house']:.1f} kWh"))
+            parts.append((f"будинок {self.n(e['house'])} кВт·год" if uk else f"house {e['house']:.1f} kWh"))
         if e.get("grid"):
-            parts.append((f"з мережі {e['grid']:.1f}" if uk else f"from the grid {e['grid']:.1f}"))
+            parts.append((f"з мережі {self.n(e['grid'])}" if uk else f"from the grid {e['grid']:.1f}"))
         if e.get("charged"):
-            parts.append((f"у батарею {e['charged']:.1f}" if uk else f"into the battery {e['charged']:.1f}"))
+            parts.append((f"у батарею {self.n(e['charged'])}" if uk else f"into the battery {e['charged']:.1f}"))
         if parts:
-            out.append("⚡️ " + ("Енергія сьогодні: " if uk else "Energy today: ") + ", ".join(parts))
+            out.append("↘️ " + ("Енергія сьогодні: " if uk else "Energy today: ") + ", ".join(parts))
         if self.sched:
             _, _, tomorrow = self._now_min()
             if tomorrow in self.sched.days:
@@ -5646,7 +5832,7 @@ class GridBot:
         if not h.ready:
             return (f"Мало даних: потрібно ще кілька відключень з помітним розрядом (є {h.runs} з 3)" if uk
                     else f"Not enough data yet: need a few outages that drain the battery ({h.runs} of 3)")
-        parts = [f"Реальна ємність ≈ {h.capacity_kwh:.1f} кВт·год" if uk else f"Real capacity ≈ {h.capacity_kwh:.1f} kWh"]
+        parts = [f"Реальна ємність ≈ {self.n(h.capacity_kwh)} кВт·год" if uk else f"Real capacity ≈ {h.capacity_kwh:.1f} kWh"]
         if h.pct_of_rated is not None:
             parts[-1] += f" ({h.pct_of_rated}% від паспортної)" if uk else f" ({h.pct_of_rated}% of rated)"
         if h.trend_pct is not None:
@@ -5821,14 +6007,14 @@ class GridBot:
     # (key, uk label, en label, owners only). Each chat switches kinds off for itself in ⚙️ Сповіщення;
     # everything is on by default except air alerts, which keep their own opt-in (air_prefs.json).
     NOTIFY_KINDS = [
-        ("grid", "⚡️ Світло є / зникло", "⚡️ Grid on / off", False),
+        ("grid", "💡 Світло є / зникло", "💡 Grid on / off", False),
         ("battery", "🔋 Низький заряд батареї", "🔋 Low battery", False),
         ("voltage", "📉 Напруга низька / висока", "📉 Low / high voltage", False),
         ("schedule", "🗓 Графік і нагадування", "🗓 Schedule and reminders", False),
         ("air", "🚨 Повітряні тривоги", "🚨 Air-raid alerts", False),
         ("summary", "📊 Підсумок дня і тижня", "📊 Daily and weekly summary", False),
         ("brief", "☀️ Ранковий огляд 07:00", "☀️ Morning brief 07:00", False),
-        ("stations", "🔌 Зарядні станції", "🔌 Power stations", False),
+        ("stations", "🔋 Зарядні станції", "🔋 Power stations", False),
         ("data", "📡 Немає даних з інвертора", "📡 Inverter data missing", False),
         ("news", "✨ Що нового в боті", "✨ What's new", False),
         ("charging", "🔋⚙️ Зарядка: проблеми і зміни", "🔋⚙️ Charging: problems and changes", True),
@@ -6335,7 +6521,7 @@ class GridBot:
                 txt += ((f"; вимикають у середньому на {abs(acc.start_delay_min):.0f} хв {'пізніше' if late else 'раніше'}")
                         if uk else (f"; cuts come {abs(acc.start_delay_min):.0f} min {'late' if late else 'early'} on average"))
             if acc.extra_h >= 0.5:
-                txt += (f"; поза графіком {acc.extra_h:.1f} год" if uk else f"; {acc.extra_h:.1f} h off outside the plan")
+                txt += (f"; поза графіком {self.n(acc.extra_h)} год" if uk else f"; {acc.extra_h:.1f} h off outside the plan")
             d["text"] = txt
         return d
 
@@ -6473,9 +6659,9 @@ class GridBot:
         if cuts:
             for a, b_, conf in cuts[:4]:
                 odds = (f" · справджується ~{conf}%" if uk else f" · holds ~{conf}% of the time") if conf is not None else ""
-                lines.append(f"⚡ {('зараз' if uk else 'now') if a < now else hm(a)}–{hm(b_)} " + ("за графіком" if uk else "planned") + odds)
+                lines.append(f"🔌 {('зараз' if uk else 'now') if a < now else hm(a)}–{hm(b_)} " + ("за графіком" if uk else "planned") + odds)
         elif self.sched:
-            lines.append("⚡ Відключень за графіком немає" if uk else "⚡ No planned cuts")
+            lines.append("🔌 Відключень за графіком немає" if uk else "🔌 No planned cuts")
         # battery through the night (assumes the planned cuts happen: the careful view)
         fc = self.soc_forecast()
         pts = [x for x in (fc or {}).get("points") or [] if start - 900 <= x[0] <= end + 900]
@@ -6655,12 +6841,12 @@ class GridBot:
         if h.get("text"):
             lines.append(f"{icon} {html.escape(h['text'])}")
         if w["out_kwh"] is not None:
-            cyc = f" ≈ {w['cycles']:.1f} " + ("повних циклів" if uk else "full cycles") if w.get("cycles") is not None else ""
+            cyc = f" ≈ {self.n(w['cycles'])} " + ("повних циклів" if uk else "full cycles") if w.get("cycles") is not None else ""
             trend = ""
             if p.get("out_kwh"):
                 trend = f" ({'тиждень тому' if uk else 'a week before'} {p['out_kwh']:.0f})"
-            lines.append((f"⚡ Віддала дому {w['out_kwh']:.0f} кВт·год{cyc}{trend}" if uk else
-                          f"⚡ Gave the house {w['out_kwh']:.0f} kWh{cyc}{trend}"))
+            lines.append((f"⬇️ Віддала дому {w['out_kwh']:.0f} кВт·год{cyc}{trend}" if uk else
+                          f"⬇️ Gave the house {w['out_kwh']:.0f} kWh{cyc}{trend}"))
         if w["min_soc"] is not None:
             when = datetime.fromtimestamp(w["min_soc_at"], self.cfg.tz).strftime("%d.%m %H:%M") if w["min_soc_at"] else ""
             lines.append((f"📉 Найнижчий заряд {w['min_soc']:.0f}% ({when})" if uk else
@@ -6737,18 +6923,18 @@ class GridBot:
         lines = [f"📅 <b>{'Підсумок місяця' if uk else 'Month in review'}: {name} {d['year']}</b>"]
         if d["covered_h"] < days * 24 * 0.8:
             lines.append(("<i>Дані не за весь місяць.</i>" if uk else "<i>Data covers part of the month.</i>"))
-        lines.append((f"🔌 Без світла {d['off_h']:.0f} год за {days:.0f} дн. ({d['off_h'] / max(days, 1):.1f} год на день), "
-                      f"відключень {d['outages']}, найдовше {d['longest_h']:.1f} год" if uk else
+        lines.append((f"🔌 Без світла {d['off_h']:.0f} год за {days:.0f} дн. ({self.n(d['off_h'] / max(days, 1))} год на день), "
+                      f"відключень {d['outages']}, найдовше {self.n(d['longest_h'])} год" if uk else
                       f"🔌 Without power {d['off_h']:.0f} h in {days:.0f} days ({d['off_h'] / max(days, 1):.1f} h a day), "
                       f"{d['outages']} outages, longest {d['longest_h']:.1f} h"))
         if d["house_kwh"] is not None:
             lines.append((f"🏠 Дім спожив {d['house_kwh']:.0f} кВт·год" if uk else f"🏠 The house used {d['house_kwh']:.0f} kWh"))
         if d["grid_kwh"] is not None:
-            lines.append((f"⚡ З мережі {d['grid_kwh']:.0f} кВт·год ≈ {d['grid_uah']:,} грн за тарифом {d['tariff']:g} грн"
-                          if uk else f"⚡ From the grid {d['grid_kwh']:.0f} kWh ≈ {d['grid_uah']:,} UAH at {d['tariff']:g} UAH/kWh").replace(",", " "))
+            lines.append((f"↘️ З мережі {d['grid_kwh']:.0f} кВт·год ≈ {d['grid_uah']:,} грн за тарифом {self.ng(d['tariff'])} грн"
+                          if uk else f"↘️ From the grid {d['grid_kwh']:.0f} kWh ≈ {d['grid_uah']:,} UAH at {d['tariff']:g} UAH/kWh").replace(",", " "))
         if d["battery_off_kwh"]:
             lines.append((f"🔋 Батарея тримала дім без світла: {d['battery_off_kwh']:.0f} кВт·год. Генератор за це взяв би "
-                          f"≈ {d['battery_value_uah']:,} грн пального (≈{d['gen_uah_kwh']:g} грн/кВт·год)" if uk else
+                          f"≈ {d['battery_value_uah']:,} грн пального (≈{self.ng(d['gen_uah_kwh'])} грн/кВт·год)" if uk else
                           f"🔋 The battery ran the house in outages: {d['battery_off_kwh']:.0f} kWh. A generator would have burned "
                           f"≈ {d['battery_value_uah']:,} UAH of fuel (≈{d['gen_uah_kwh']:g} UAH/kWh)").replace(",", " "))
         return "\n".join(lines)
@@ -6846,8 +7032,8 @@ class GridBot:
         self._precharge_offered = {x for x in self._precharge_offered if x > now - 86400}  # stays small
         self._precharge_offered.add(adv.start)
         t = self.t
-        text = t["pc_offer"].format(s=self.clock(adv.start), e=self.clock(adv.end), need=f"{adv.need_kwh:.1f}",
-                                    have=f"{adv.have_kwh:.1f}", soc=f"{adv.target_soc:.0f}", h=fmt_duration(adv.hours_to_start * 3600, t))
+        text = t["pc_offer"].format(s=self.clock(adv.start), e=self.clock(adv.end), need=self.n(adv.need_kwh),
+                                    have=self.n(adv.have_kwh), soc=f"{adv.target_soc:.0f}", h=fmt_duration(adv.hours_to_start * 3600, t))
         if extra > 1:
             text += "\n" + t["wx_cold"].format(t=f"{cold:.0f}", m=f"{(extra - 1) * 100:.0f}")
         if self.cfg.charge_mode == "on":
@@ -6893,7 +7079,7 @@ class GridBot:
         t = self.t
         if not res.ready:
             if manual_update:
-                await manual_update.effective_message.reply_html(t["tune_wait"].format(d=f"{res.days:.1f}"))
+                await manual_update.effective_message.reply_html(t["tune_wait"].format(d=self.n(res.days)))
             return
         same = res.bands == self.cfg.charge_bands and res.hold_minutes == int(self.cfg.charge_hold_minutes)
         text = t["tune_text"].format(p10=f"{res.p10:.0f}", p50=f"{res.p50:.0f}", p90=f"{res.p90:.0f}",
@@ -6943,19 +7129,19 @@ class GridBot:
         trend = ""
         if w.prev_off_hours is not None:
             diff = w.off_hours - w.prev_off_hours
-            trend = t["wk_more" if diff > 0.5 else "wk_less" if diff < -0.5 else "wk_same"].format(d=f"{abs(diff):.1f}")
-        lines.append(t["wk_out"].format(n=w.outages, h=f"{w.off_hours:.1f}", tr=trend))
+            trend = t["wk_more" if diff > 0.5 else "wk_less" if diff < -0.5 else "wk_same"].format(d=self.n(abs(diff)))
+        lines.append(t["wk_out"].format(n=w.outages, h=self.n(w.off_hours), tr=trend))
         if w.house_kwh is not None:
-            lines.append(t["wk_house"].format(k=f"{w.house_kwh:.0f}", d=f"{w.house_kwh / 7:.1f}"))
+            lines.append(t["wk_house"].format(k=f"{w.house_kwh:.0f}", d=self.n(w.house_kwh / 7)))
         if w.grid_kwh is not None:
             lines.append(t["wk_grid"].format(k=f"{w.grid_kwh:.0f}"))
         if w.charged_kwh is not None:
             lines.append(t["wk_charged"].format(k=f"{w.charged_kwh:.0f}"))
         if w.peak_grid_kw is not None and self.cfg.grid_limit_kw:
             key = "wk_peak_ok" if w.over_limit_minutes < 5 else "wk_peak_over"
-            lines.append(t[key].format(p=f"{w.peak_grid_kw:.1f}", l=f"{self.cfg.grid_limit_kw:g}", m=f"{w.over_limit_minutes:.0f}"))
+            lines.append(t[key].format(p=self.n(w.peak_grid_kw), l=self.ng(self.cfg.grid_limit_kw), m=f"{w.over_limit_minutes:.0f}"))
         if w.v_avg is not None:
-            lines.append(t["wk_volt"].format(v=f"{w.v_avg:.0f}", h=f"{w.low_v_hours:.1f}"))
+            lines.append(t["wk_volt"].format(v=f"{w.v_avg:.0f}", h=self.n(w.low_v_hours)))
         if w.best_day and w.worst_day and w.best_day != w.worst_day:
             lines.append(t["wk_days"].format(b=day_label(w.best_day, self.cfg.lang), w=day_label(w.worst_day, self.cfg.lang)))
         acc = self.schedule_accuracy()
@@ -6967,7 +7153,7 @@ class GridBot:
             rated = (self._cache and battery_kwh(self._cache[1], self.cfg)) or None
             if rated:
                 pct = est / rated * 100
-                lines.append(t["wk_batt"].format(k=f"{est:.1f}", p=f"{pct:.0f}") + (" " + t["wk_batt_low"] if pct < 80 else ""))
+                lines.append(t["wk_batt"].format(k=self.n(est), p=f"{pct:.0f}") + (" " + t["wk_batt_low"] if pct < 80 else ""))
         prof = self.get_profile()
         if prof.ready and prof.hour_any:
             peak_h = max(prof.hour_any, key=prof.hour_any.get)
@@ -7226,15 +7412,16 @@ class GridBot:
             return await self.deny(update)
         t = self.t
         typed = (update.effective_message.text or "").strip()
-        if typed in {v for lang in TEXTS.values() for k, v in lang.items() if k.startswith("btn") and isinstance(v, str)}:
+        if typed in {v for lang in TEXTS.values() for k, v in lang.items() if k.startswith("btn") and isinstance(v, str)} \
+                or typed in LEGACY_VOLTAGE_BTNS or typed == "📈 Графік":
             return                                  # a keyboard button: its own handler already answered
         if uid in self.state.owners:                   # 🎛 quick words: «тихо», «чайник», «стоп зарядку», «до 80»…
             key = charge_presets.match_words(typed)
             if key == "menu":
-                return await update.effective_message.reply_html(html.escape(self.presets_title()),
+                return await update.effective_message.reply_html(self.presets_title(),
                                                                  reply_markup=self.presets_kb())
             if key:
-                return await update.effective_message.reply_html(html.escape(self.preset_apply(key, "telegram")),
+                return await update.effective_message.reply_html(self._preset_reply(key, "telegram"),
                                                                  reply_markup=self.preset_done_kb())
         quick = self.quick_answer(typed)
         if quick:
@@ -7306,7 +7493,7 @@ class GridBot:
             if f["inverter_trips"]:
                 parts.append(f"Інвертор сам від'єднувався: {len(f['inverter_trips'])} раз(и).")
             if f["grid_cap_hits"]:
-                parts.append(f"Ліміт {self.cfg.grid_limit_kw:g} кВт обмежував зарядку {f['grid_cap_hits']} раз(и).")
+                parts.append(f"Ліміт {self.ng(self.cfg.grid_limit_kw)} кВт обмежував зарядку {f['grid_cap_hits']} раз(и).")
         else:
             parts.append(f"Grid was on ≈ {f['grid_on_hours']} h, outages: {f['outages']}.")
             if a["max"]:
@@ -7632,9 +7819,9 @@ class GridBot:
             f["count"] += 1
             f["last"], f["state"] = at, changed
             mins = max(1, round((at - f["first"]) / 60))
-            head = ((f"⚡ {f['count']} перебої за {mins} хв · зараз {'світло є' if changed == 'on' else 'світла немає'}")
+            head = ((f"🔌 Світло блимає: {f['count']} рази за {mins} хв · зараз {'світло є' if changed == 'on' else 'світла немає'}")
                     if uk else
-                    f"⚡ {f['count']} interruptions in {mins} min · now {'power on' if changed == 'on' else 'power off'}")
+                    f"🔌 Power flickers: {f['count']} times in {mins} min · now {'power on' if changed == 'on' else 'power off'}")
             text = head + "\n" + msg
             for chat, (mid, is_photo) in list(f["sent"].items()):
                 try:
@@ -7861,7 +8048,7 @@ class GridBot:
         if b.soc is None or not kwh:
             return t["bf_unknown"]
         usable = kwh * max(0.0, b.soc - cfg.battery_empty) / 100
-        out = [t["bf_title"].format(soc=f"{b.soc:.0f}", kwh=f"{usable:.1f}", tot=f"{kwh:.1f}", e=cfg.battery_empty)]
+        out = [t["bf_title"].format(soc=f"{b.soc:.0f}", kwh=self.n(usable), tot=self.n(kwh), e=self.ng(cfg.battery_empty))]
         if self.state.grid == "on":               # the runtime lines below are a what-if while the grid is on
             out.append("<i>" + ("Якщо світло зникне:" if cfg.lang == "uk" else "If the power goes:") + "</i>")
         # the learned hour-by-hour estimate (with the weather) is the best one: first
@@ -7890,7 +8077,7 @@ class GridBot:
             nxt = self.schedule_next()
             if nxt:
                 out.append(nxt)
-        out.append(t["data_time"].format(t=self.clock(r.collected_at), d=fmt_duration(r.age() or 0, t)) if r.collected_at else "")
+        out.append(self.data_time(r.collected_at, r.age() or 0) if r.collected_at else "")
         return "\n".join(x for x in out if x)
 
     async def stations_tick(self, context) -> None:
@@ -7964,9 +8151,9 @@ class GridBot:
         if self.miniapp and self.miniapp.url and chat > 0:
             from telegram import WebAppInfo
             rows.insert(0, [InlineKeyboardButton(t["btn_app"], web_app=WebAppInfo(url=self.miniapp.url))])
-        rows.append([InlineKeyboardButton("⚙️ Сповіщення" if self.cfg.lang == "uk" else "⚙️ Notifications",
+        rows.append([InlineKeyboardButton("🔔 Сповіщення" if self.cfg.lang == "uk" else "🔔 Notifications",
                                           callback_data="notify")] + ([self.air_btn(chat)] if self.air else []))
-        rows.append([InlineKeyboardButton("📅 Місяць" if self.cfg.lang == "uk" else "📅 Month", callback_data="month")]
+        rows.append([InlineKeyboardButton("📊 Місяць" if self.cfg.lang == "uk" else "📊 Month", callback_data="month")]
                     + ([InlineKeyboardButton("🔋 Здоров'я батареї" if self.cfg.lang == "uk" else "🔋 Battery health",
                                              callback_data="bweek")] if uid in self.state.owners else []))
         rows.append([InlineKeyboardButton(t["btn_week"], callback_data="week")]
@@ -7981,7 +8168,7 @@ class GridBot:
         if uid in self.state.owners:                   # 🎛 quick presets: first thing for the owner (2026-12-18)
             rows.insert(0, [InlineKeyboardButton("🎛 Пресети зарядки" if self.cfg.lang == "uk" else "🎛 Charging presets",
                                                  callback_data="cp:menu"),
-                            InlineKeyboardButton("❓ Як заряджається?" if self.cfg.lang == "uk" else "❓ How is it charging?",
+                            InlineKeyboardButton("❓ Як зараз?" if self.cfg.lang == "uk" else "❓ How is it now?",
                                                  callback_data="cp:status")])
         if uid in self.state.owners:
             rows.append([InlineKeyboardButton(t["btn_invite"], callback_data="invite"),
@@ -8025,7 +8212,7 @@ class GridBot:
                 BotCommand("battery", "На скільки вистачить батареї / Battery time left"),
                 BotCommand("schedule", "Графік відключень / Outage schedule"),
                 BotCommand("panel", "Жива панель, закріплена в чаті / Live pinned panel"),
-                BotCommand("presets", "⚡ Швидкі пресети зарядки / Quick charging presets"),
+                BotCommand("presets", "🎛 Пресети зарядки / Charging presets"),
                 *([BotCommand("stations", "Зарядні станції EcoFlow / Anker")] if self.stations.enabled else []),
                 *([BotCommand("weather", "Погода і ризики для мережі / Weather")] if self.weather else []),
                 *([BotCommand("alerts", "Тривоги: on / off для цього чату")] if self.air else []),
@@ -8156,11 +8343,13 @@ class GridBot:
         app.add_handler(CallbackQueryHandler(self.cmd_stats, pattern="^stats$"))
         app.add_handler(CallbackQueryHandler(self.cmd_chart, pattern="^chart$"))
         app.add_handler(MessageHandler(filters.Text([TEXTS["uk"]["btn_stats"], TEXTS["en"]["btn_stats"]]), self.cmd_stats))
-        app.add_handler(MessageHandler(filters.Text([TEXTS["uk"]["btn_chart"], TEXTS["en"]["btn_chart"]]), self.cmd_chart))
+        app.add_handler(MessageHandler(filters.Text([TEXTS["uk"]["btn_chart"], TEXTS["en"]["btn_chart"], "📈 Графік"]),
+                                       self.cmd_chart))
         if self.cfg.daily_summary:
             hh, mm = (int(x) for x in self.cfg.daily_summary.split(":"))
             app.job_queue.run_daily(self.daily_summary, time=dtime(hh, mm, tzinfo=self.cfg.tz))
-        app.add_handler(MessageHandler(filters.Text([TEXTS["uk"]["btn"], TEXTS["en"]["btn"]]), self.cmd_voltage))
+        app.add_handler(MessageHandler(filters.Text([TEXTS["uk"]["btn"], TEXTS["en"]["btn"], *LEGACY_VOLTAGE_BTNS]),
+                                       self.cmd_voltage))
         async def on_error(update, context):
             if FAILOVER and type(context.error).__name__ == "Conflict":
                 # another bot polls the same token: the server is back. Standby steps aside at once.

@@ -16,7 +16,7 @@ if (/[?&]tv=1/.test(location.search)) {
 <link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,300..800&display=swap" rel="stylesheet">
 <style>
 :root {
-  --ink: #f7f8fa; --ink2: rgba(247,248,250,.72); --ink3: rgba(247,248,250,.46);
+  --ink: #f7f8fa; --ink2: rgba(247,248,250,.72); --ink3: rgba(247,248,250,.53);
   --glass: rgba(255,255,255,.075); --glass2: rgba(255,255,255,.11); --edge: rgba(255,255,255,.16);
   --green: #34e08a; --green2: #12b886; --red: #ff4d5e; --amber: #ffb340; --blue: #5aa9ff; --violet: #a78bfa; --cyan: #5ee7f5;
   --a1: #12407a; --a2: #1a2f6e; --a3: #0b2a3a;          /* aurora tint: grid on, calm blue */
@@ -182,12 +182,13 @@ body.lite .aurora i { animation: none; }
 .capsule.alarm > span { max-width: 440px; line-height: 1.2; text-wrap: balance; overflow-wrap: anywhere; }
 @keyframes throb { 50% { box-shadow: 0 0 0 1px rgba(255,255,255,.35) inset, 0 12px 60px 0 rgba(255,59,85,.95); } }
 .capsule .ic { width: 22px; height: 22px; }
-.offline { position: fixed; left: 50%; bottom: 10px; z-index: 5; transform: translate(-50%, 20px); opacity: 0; pointer-events: none;
-  padding: 6px 14px; border-radius: 999px; font-size: 12.5px; font-weight: 600; color: var(--ink2); letter-spacing: .01em;
+.offline { position: fixed; left: 50%; top: 12px; z-index: 40; transform: translate(-50%, -20px); opacity: 0; pointer-events: none;
+  padding: 8px 18px; border-radius: 999px; font-size: 16px; white-space: nowrap; font-weight: 600; color: var(--ink2); letter-spacing: .01em;
   background: rgba(20,22,28,.72); box-shadow: inset 0 0 0 1px rgba(255,255,255,.12); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
   transition: opacity .8s var(--ease), transform .8s var(--spring); }
 .offline::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--amber); margin-right: 8px; vertical-align: 1px; }
-body.offline-on .offline { opacity: 1; transform: translate(-50%, 0); }
+body.offline-on .offline, body.net-back .offline { opacity: 1; transform: translate(-50%, 0); }
+.offline.ok { color: #7ef0b5; } .offline.ok::before { background: #7ef0b5; }
 .nowx { display: flex; align-items: center; gap: 10px; }
 .nowx .temp { font-size: 46px; font-weight: 700; letter-spacing: -.05em; line-height: 1; }
 .nowx .meta { font-size: 13px; color: var(--ink2); line-height: 1.3; text-align: right; }
@@ -300,7 +301,7 @@ body.night .cm .frame, body.viewing .cm .frame, body.lite .cm .frame { animation
 .cm .dots i.on { background: #fff; width: 16px; border-radius: 3px; }
 
 /* ---------- ambient night mode ---------- */
-body.night { --ink: #ffd9b0; --ink2: rgba(255,217,176,.62); --ink3: rgba(255,217,176,.38); --a1: #2a1306; --a2: #170b1f; --a3: #0b0604; }
+body.night { --ink: #ffd9b0; --ink2: rgba(255,217,176,.62); --ink3: rgba(255,217,176,.46); --a1: #2a1306; --a2: #170b1f; --a3: #0b0604; }
 body.night .aurora { opacity: .55; }
 /* #app#app: wins over the alert / appliance / morning band layouts, so the night clock stays centred during an alert */
 body.night #app#app { grid-template-rows: 1fr; grid-template-columns: 1fr; grid-template-areas: "nt"; }
@@ -1000,8 +1001,8 @@ body.night #vdock .sbtn::before, body.lite .sbtn::before, body.alert .sbtn::befo
 #g .gt { transition: opacity .4s var(--ease); } #g.hinting .gt { opacity: 0; }
 #g .gt { padding-left: 56px; min-width: 0; } #g .gt .gclk { min-width: 0; text-align: right; overflow-wrap: anywhere; }   /* the 📌 holds the first 44 px of the top row on home */
 /* press: scale + light, on every tappable thing (pointer events: :active is unreliable on the Hub) */
-[data-act] { transition: transform .18s var(--ease), box-shadow .25s var(--ease), filter .25s; -webkit-tap-highlight-color: transparent; }
-[data-act].pressed { transform: scale(.965); filter: brightness(1.18); box-shadow: inset 0 1px 0 rgba(255,255,255,.3), 0 0 0 1px rgba(255,255,255,.22), 0 0 26px rgba(160,200,255,.28) !important; }
+[data-act] { transition: transform .22s var(--spring); -webkit-tap-highlight-color: transparent; }
+[data-act].pressed { transform: scale(.965); transition-duration: .07s; transition-timing-function: ease-out; box-shadow: inset 0 1px 0 rgba(255,255,255,.3), 0 0 0 1px rgba(255,255,255,.28) !important; }
 /* tile -> page: the tile's own glass grows into the page (FLIP, transform only) */
 .gfly { position: fixed; z-index: 29; border-radius: 26px; pointer-events: none; transform-origin: 0 0; will-change: transform, opacity;
   transition: transform .46s cubic-bezier(.2,.85,.25,1), opacity .3s ease .3s, border-radius .46s; }
@@ -1083,6 +1084,19 @@ body.lite #door .ring, body.lite #door .ring::after, body.lite #door .ring .ic, 
 /* CAF puts its own full-screen <touch-controls> layer on smart displays (seen on the Hub after a reconnect): it ate
    every tap. The page draws its own controls, so the layer is never shown and never takes a touch. */
 touch-controls, cast-media-player { display: none !important; pointer-events: none !important; visibility: hidden !important; }
+/* ---- batch 8: readable from ~3 m. Key numbers at 17–18 px or more, small labels at least 13.5 px ---- */
+#g .gtag { font-size: 18px; padding: 5px 12px; }
+#g .gtile .s { font-size: 16.5px; } #g .gtile.t1 .s { font-size: 15.5px; } #g .gtile.t2 .s { font-size: 14.5px; }
+#g .gtile .gk { font-size: 13.5px; }
+#g .gcap { font-size: 17px; } #g .gclk { font-size: 18px; }
+#gDock .sbtn b.gtl { font-size: 18px; font-variant-numeric: tabular-nums; }
+#night #nThr .tchip { font-size: 16px; }
+#view .vpw .row div { font-size: 13.5px; } #view .vpw .row em.bh { font-size: 15px; }
+#view .pwm { font-size: 16px; }   /* the live line and safeguard chips stay 15/14 px: a size up cuts them (QA.all) */
+#view .vpw > .yl { font-size: 14px; color: rgba(126,240,181,.62); }
+#view .vdays div em { font-size: 15px; height: 17px; } #view .vdays div small { font-size: 18px; }
+#view .trec .tb small, #view .tkit .tk small { font-size: 15px; }
+#view .vwk > div em { font-size: 16px; } #view .vsl span { font-size: 17px; } #view .msleep .tb { font-size: 16px; }
 </style>
 </head>
 <body class="nocams">
@@ -2131,7 +2145,7 @@ function drawView(kind, refresh) {
     const items = chItems(now).filter(e => e.start - now < 8 * 86400).slice(0, 7);
     const sets = songsIdx && songsIdx.sets && songsIdx.sets.length ? songsIdx.sets : null, title = {};
     if (sets) for (const b of songsIdx.books || []) for (const s of b.songs || []) title[s.id] = `№ ${s.no} ${s.title}`;
-    v.innerHTML = `<div class="vh"><b>${esc((D.church && D.church.name) || 'Церква')}</b><span>Тиждень</span></div>
+    v.innerHTML = `<div class="vh"><b>${esc((D.church && D.church.name) || 'Церква')}</b>${D.church && D.church.stale ? '<span class="stale">Church UA не відповідає · показую збережений розклад</span>' : '<span>Тиждень</span>'}</div>
       <div class="vwk${items.length > 4 ? ' dense' : ''}" id="vwk">${items.map(e => { const w = shortWhen(e.start), k = w.lastIndexOf(' '), dt = e.start - now, live = dt <= 0 && (e.end || e.start + 5400) > now;
         const soon = live ? 'триває' : dt < 3600 ? `через ${Math.max(1, Math.round(dt / 60))} хв` : dt < 6 * 3600 ? `через ${Math.floor(dt / 3600)} год ${Math.round(dt % 3600 / 60)} хв` : '';
         return `<div class="${dayDiff(e.start) === 0 ? 'today' : ''}${live ? ' live' : ''}"><span><small>${k > 0 ? w.slice(0, k) : ''}</small>${k > 0 ? w.slice(k + 1) : w}</span><b>${esc(e.title)}</b>${soon ? `<em>${soon}</em>` : '<em></em>'}</div>`; }).join('') || '<div><b>Найближчих подій немає</b></div>'}</div>
@@ -2146,7 +2160,7 @@ function drawView(kind, refresh) {
     const w = D.weather; if (!w) return closeView();
     // batch 7: how fresh the forecast is and whose models (the condition word is already the big icon), gusts and air quality
     const wAge = wxAge(w), aq = w.air && w.air.aqi != null ? w.air : null;
-    v.innerHTML = `<div class="vh"><b>Погода · ${esc(w.place || '')}</b><span class="${wAge > 90 ? 'stale' : ''}">${w.models ? esc(String(w.models).replace(/\s*\([^)]*\)/g, '')) + ' · ' : ''}${wAge == null ? (WMO[w.code] || '') : wAge < 2 ? 'щойно' : agoText(wAge)}</span></div>
+    v.innerHTML = `<div class="vh"><b>Погода · ${esc(w.place || '')}</b><span class="${wAge > 90 || w.stale ? 'stale' : ''}">${w.models ? esc(String(w.models).replace(/\s*\([^)]*\)/g, '')) + ' · ' : ''}${wAge == null ? (WMO[w.code] || '') : wAge < 2 ? 'щойно' : agoText(wAge)}</span></div>
       <div class="vwx">${icon(w.code, w.day, 110)}<div class="big">${deg(w.temp)}</div><div class="sub">відчувається ${deg(w.feels)}<br>вітер ${Math.round(w.wind || 0)} м/с${w.gusts != null && w.gusts >= (w.wind || 0) + 3 ? `, пориви ${Math.round(w.gusts)}` : ''} · вологість ${Math.round(w.humidity || 0)}%${aq ? `<br><span class="aq aq${aq.aqi <= 50 ? 0 : aq.aqi <= 100 ? 1 : 2}">повітря: ${esc(aq.label || '')} · AQI ${Math.round(aq.aqi)}</span>` : ''}</div></div>
       <div class="vhrs">${(w.hours || []).slice(0, 8).map(h => `<div>${h.t}${icon(h.code, h.day, 46)}<b>${deg(h.temp)}</b></div>`).join('')}</div>
       ${(w.days || []).length >= 2 ? `<div class="vdays">${(w.days || []).slice(0, 7).map((d, i) => `<div class="${i === 0 ? 'today' : ''}"><span>${i === 0 ? 'Сьогодні' : cap(fWdS.format(new Date(d.date + 'T12:00')))}</span>${icon(d.code, true, 40)}<b>${deg(d.max)}</b><small>${deg(d.min)}</small><em>${d.pop >= 20 ? d.pop + '%' : ''}</em><i class="rng"><s style="${wRange(w.days, d)}"></s></i></div>`).join('')}</div>` : ''}`;
@@ -2277,6 +2291,7 @@ function apply(d) {
   pageV = d.page_v || pageV;
   if (d.release) { const r = $('rel') || document.body.appendChild(Object.assign(document.createElement('div'), {id: 'rel'})); if (r.textContent !== 'v' + d.release) r.textContent = 'v' + d.release; }  // shared release number, ./release.sh
   D = d; lastOK = Date.now(); fails = 0;
+  if (document.body.classList.contains('offline-on')) netBack();
   document.body.classList.remove('offline-on', 'stale');
   try { render(); } catch (e) { console.error(e); }
   if (TV) { try { renderTV(); } catch (e) { console.error(e); } }
@@ -2286,6 +2301,11 @@ function apply(d) {
 // Pushed updates: the Mac sends new data the moment it lands (Server-Sent Events). The poll below stays as the
 // fallback and only fetches when the stream has been quiet for 45 s.
 let sseWait = 10000, errN = 0;
+// back online (batch 8): a short green «Зв’язок відновлено», and the stream and poll retried at once when the network returns
+let backTimer = 0;
+function netBack() { const o = $('offline'); setT(o, 'Зв’язок відновлено'); o.classList.add('ok'); document.body.classList.add('net-back');
+  clearTimeout(backTimer); backTimer = setTimeout(() => { document.body.classList.remove('net-back'); o.classList.remove('ok'); }, 4000); beacon('net-back'); }
+addEventListener('online', () => { sseWait = 10000; if (!es) stream(); load(); });
 function heal(why) {   // our receiver only: a stuck or broken page reloads itself, at most once per 30 min
   try { const last = +localStorage.getItem('healAt') || 0; if (Date.now() - last < 1800000) return; localStorage.setItem('healAt', Date.now()); } catch (_) {}
   beacon('heal-' + why); setTimeout(() => location.reload(), 1500);
@@ -2294,7 +2314,8 @@ if (CASTRX) {
   // An error storm (the same error every tick) reloads the page after 8 errors in 2 minutes (was ~20 min).
   const errAt = [];
   addEventListener('error', () => { const t = Date.now(); errAt.push(t); while (errAt.length && t - errAt[0] > 120000) errAt.shift(); if (errAt.length >= 8) heal('errors'); });
-  setInterval(() => { if (lastOK && Date.now() - lastOK > 600000 && navigator.onLine !== false) heal('nodata'); }, 60000);
+  setInterval(() => { if (lastOK && Date.now() - lastOK > 600000 && navigator.onLine !== false)
+    fetch(location.href, { cache: 'no-store', method: 'HEAD' }).then(r => { if (r.ok) heal('nodata'); }).catch(() => {}); }, 60000);   // batch 8: only if the page can load again
   // A start with a zero-size window (seen once: w0x0) draws nothing: reload if it is still zero after 8 s.
   setTimeout(() => { if (!innerWidth || !innerHeight) heal('w0'); }, 8000);
   // Heartbeat: once a minute, with the age of the last good data. The Mac relaunches our app when it stops (hubcast).
@@ -2596,7 +2617,7 @@ async function load() {
   try {
     const r = await fetch(`/api/hub?k=${encodeURIComponent(K)}${TV ? '&tv=1' : ''}`,
       { cache: 'no-store', signal: ctl.signal, headers: etag && D ? { 'If-None-Match': etag } : {} });
-    if (r.status === 304) { lastOK = Date.now(); fails = 0; document.body.classList.remove('offline-on'); }
+    if (r.status === 304) { lastOK = Date.now(); fails = 0; if (document.body.classList.contains('offline-on')) netBack(); document.body.classList.remove('offline-on'); }
     else {
       if (!r.ok) throw new Error(r.status);
       etag = r.headers.get('ETag') || '';
@@ -2605,8 +2626,9 @@ async function load() {
   } catch (e) {
     fails++;
     if (D) {
-      const m = Math.round((Date.now() - lastOK) / 60000);
-      $('offline').textContent = `Немає зв’язку · оновлено ${Math.max(1, m)} хв тому`;
+      const m = Math.round((Date.now() - lastOK) / 60000);   // batch 8: says what it means at 1, 5 and 30 min
+      setT($('offline'), m < 5 ? 'Немає зв’язку з Mac · перепідключаюсь' : m < 30 ? `Немає зв’язку · дані ${m} хв тому` : `Немає зв’язку ${dur(m * 60)} · числа застарілі`);
+      $('offline').classList.remove('ok');
       if (Date.now() - lastOK > 60000) document.body.classList.add('offline-on');
       if (Date.now() - lastOK > 10 * 60000) document.body.classList.add('stale');
     }
@@ -3293,7 +3315,11 @@ function gAct(name, ds, el) {
   if (name === 'g-timer') { const t = gTimers().find(x => String(x.id) === ds.id); if (t) return tAct({ op: t.state === 'ring' ? 'ack' : 'pause', id: t.id }); }
 }
 // press feedback on everything tappable
-addEventListener('pointerdown', ev => { const a = ev.target && ev.target.closest && ev.target.closest('[data-act]'); if (a) { a.classList.add('pressed'); setTimeout(() => a.classList.remove('pressed'), 260); } }, { passive: true, capture: true });
+// (batch 8) held as long as the finger is down, at least 120 ms so a quick tap is still seen; released on up/cancel
+let pressEl = null, pressAt = 0;
+const pressOff = () => { const a = pressEl; if (!a) return; pressEl = null; setTimeout(() => a.classList.remove('pressed'), Math.max(0, 120 - (Date.now() - pressAt))); };
+addEventListener('pointerdown', ev => { const a = ev.target && ev.target.closest && ev.target.closest('[data-act]'); if (a) { pressOff(); pressEl = a; pressAt = Date.now(); a.classList.add('pressed'); setTimeout(() => { if (pressEl !== a) return; a.classList.remove('pressed'); pressEl = null; }, 1500); } }, { passive: true, capture: true });
+addEventListener('pointerup', pressOff, { passive: true, capture: true }); addEventListener('pointercancel', pressOff, { passive: true, capture: true });
 if (GL) {
   const g = document.createElement('div'); g.id = 'g';
   g.innerHTML = `<div class="gt"><div class="gcap"><i></i><span id="gCap"></span></div><div class="sp"></div><div class="gage" id="gAge"></div><div class="gclk" id="gClkTop"></div></div>
