@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Tapo previews through hubcast (com.deye-hubcast, 127.0.0.1:8790): the widget never sees camera credentials.
+/// Tapo previews through hubcast (com.deye-hubcast, 127.0.0.1:8790 unless hubcast_url.txt says otherwise): the widget never sees camera credentials.
 /// GET /api/hub?k=… lists the cameras ("cams": [{i, name, at, error}]); GET /cam/<i>.jpg?k=… is the latest frame
 /// (hubcast refreshes it about once a second while someone looks). The key is hub_token.txt in the bot folder.
 /// Fetching happens only while the panel is on screen: the list and thumbnails at most every 30 s,
@@ -18,7 +18,19 @@ final class CameraFeed: ObservableObject {
     @Published private(set) var loaded = false
     private var listAt: Date?
     private var live: Task<Void, Never>?
-    private let base = URL(string: "http://127.0.0.1:8790")!
+    /// hubcast's address: the first line of hubcast_url.txt in the bot folder (http(s)://host[:port], e.g. the
+    /// Orange Pi after the cutover), else this Mac. The same file the watchdog reads.
+    private lazy var base: URL = CameraFeed.hubcastBase(dir)
+    nonisolated static func hubcastBase(_ dir: URL) -> URL {
+        let fallback = URL(string: "http://127.0.0.1:8790")!
+        guard let raw = try? String(contentsOf: dir.appendingPathComponent("hubcast_url.txt"), encoding: .utf8),
+              let line = raw.split(whereSeparator: \.isNewline).first?.trimmingCharacters(in: .whitespaces),
+              var c = URLComponents(string: line.hasSuffix("/") ? String(line.dropLast()) : line),
+              ["http", "https"].contains(c.scheme ?? ""), c.host?.isEmpty == false, c.path.isEmpty, c.query == nil
+        else { return fallback }
+        c.fragment = nil
+        return c.url ?? fallback
+    }
     private let session: URLSession = {
         let c = URLSessionConfiguration.ephemeral
         c.timeoutIntervalForRequest = 4

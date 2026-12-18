@@ -64,6 +64,27 @@ def token(name: str) -> str:
         return ""
 
 
+DEFAULT_HUBCAST = "http://127.0.0.1:8790"
+
+
+def hubcast_url() -> str:
+    """Where hubcast answers: HUBCAST_URL, else the first line of hubcast_url.txt, else this Mac (127.0.0.1:8790).
+    Only http(s)://host[:port]; anything else falls back to the default."""
+    u = (os.environ.get("HUBCAST_URL") or (token("hubcast_url.txt").splitlines() or [""])[0]).strip().rstrip("/")
+    p = urllib.parse.urlparse(u)
+    return u if p.scheme in ("http", "https") and p.hostname and not p.path and not p.query else DEFAULT_HUBCAST
+
+
+def hubcast_local() -> bool:
+    return urllib.parse.urlparse(hubcast_url()).hostname in ("127.0.0.1", "localhost", "::1")
+
+
+def tv_agent_where() -> str:
+    """'mac' (launchd com.luma-tv-agent, the default) or user@host whose systemd runs deye-home-tv (TV_AGENT or tv_agent.txt)."""
+    w = (os.environ.get("TV_AGENT") or (token("tv_agent.txt").splitlines() or [""])[0]).strip()
+    return w if w and w != "mac" and all(ch.isalnum() or ch in "@.-_" for ch in w) and "@" in w else "mac"
+
+
 def server_conf() -> dict:
     c = {"SSH_USER": "ubuntu", "KEY": "~/.ssh/oracle_bot", "REMOTE_DIR": "deye-grid-bot", "HOST": ""}
     p = BOT / "cloud/cloud.conf"
@@ -85,12 +106,12 @@ def ssh(cmd: str) -> str:
 # ------------------------------------------------------------------ checks ----
 # each returns (ok, detail); a check may raise, which counts as not ok
 def c_hubcast():
-    d = get_json(f"http://127.0.0.1:8790/api/hub?k={urllib.parse.quote(token('hub_token.txt'))}", timeout=8)
+    d = get_json(f"{hubcast_url()}/api/hub?k={urllib.parse.quote(token('hub_token.txt'))}", timeout=8)
     return bool(d), f"Hub page server answers (v{d.get('release', '?')})"
 
 
 def c_cameras():
-    d = get_json(f"http://127.0.0.1:8790/api/hub?k={urllib.parse.quote(token('hub_token.txt'))}", timeout=8)
+    d = get_json(f"{hubcast_url()}/api/hub?k={urllib.parse.quote(token('hub_token.txt'))}", timeout=8)
     errs = [f"{c.get('name')}: {c.get('error')}" for c in d.get("cams") or [] if c.get("error")]
     return not errs, ("; ".join(errs) if errs else f"{len(d.get('cams') or [])} cameras without errors")
 
@@ -121,6 +142,11 @@ def c_widget():
 
 
 def c_tv_agent():
+    w = tv_agent_where()
+    if w != "mac":
+        r = sh("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", w, "systemctl is-active deye-home-tv", timeout=30)
+        good = r.stdout.strip() == "active"
+        return good, f"TV agent on {w.split('@')[-1]} " + ("running" if good else (r.stdout.strip() or "not reachable"))
     r = sh("launchctl", "print", f"gui/{UID}/com.luma-tv-agent")
     return "state = running" in r.stdout, "TV agent " + ("running" if "state = running" in r.stdout else "not running")
 
@@ -134,10 +160,11 @@ CHECKS = [  # name, label (Ukrainian, for the owner), check, fix (None: report o
     ("server_bot", "бот на сервері", c_server_bot, None, True),
     ("server_page", "сторінка екранів на сервері", c_server_page, lambda: ssh("sudo systemctl restart deye-hubweb"), True),
     ("mirror", "зв'язок Mac із сервером", c_mirror, lambda: kickstart("com.deye-cloud-mirror"), True),
-    ("hubcast", "показ на Nest Hub (hubcast)", c_hubcast, lambda: kickstart("com.deye-hubcast"), False),
-    ("cameras", "камери", c_cameras, lambda: kickstart("com.deye-hubcast"), False),
+    # hubcast / the TV agent elsewhere (the Orange Pi): checked and reported, restarted only when they run on this Mac
+    ("hubcast", "показ на Nest Hub (hubcast)", c_hubcast, lambda: kickstart("com.deye-hubcast") if hubcast_local() else "runs elsewhere: not restarted", False),
+    ("cameras", "камери", c_cameras, lambda: kickstart("com.deye-hubcast") if hubcast_local() else "runs elsewhere: not restarted", False),
     ("widget", "віджет Deye Energy", c_widget, lambda: kickstart("com.deye-energy"), False),
-    ("tv_agent", "агент телевізора", c_tv_agent, lambda: kickstart("com.luma-tv-agent"), False),
+    ("tv_agent", "агент телевізора", c_tv_agent, lambda: kickstart("com.luma-tv-agent") if tv_agent_where() == "mac" else "runs elsewhere: not restarted", False),
     ("disk", "місце на диску Mac", c_disk, None, False),
 ]
 

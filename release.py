@@ -25,7 +25,7 @@ sys.path.insert(0, str(BOT / "cloud"))
 import mirror  # noqa: E402  (the existing Mac->server link: ssh, code_files, push)
 MAC_ONLY = set(getattr(mirror, "HOME_ONLY", ())) | {"hubcast.py", "livelan.py"}   # Mac-side services: never server bot code
 mirror.HOME_ONLY = set(getattr(mirror, "HOME_ONLY", ())) | MAC_ONLY                  # so code_files()/push never ship them either
-MAC_ONLY_TESTS = {"test_livelan.py", "test_tv_agent.py"}                                                  # need a Mac-only module: not run on the server
+MAC_ONLY_TESTS = {"test_livelan.py", "test_tv_agent.py", "test_release_pi.py", "test_orangepi_home.py", "test_watchdog.py"}                                                  # need a Mac-only module: not run on the server
 import tempfile  # noqa: E402
 
 PY = str(BOT / ".venv/bin/python") if (BOT / ".venv/bin/python").exists() else sys.executable
@@ -35,12 +35,20 @@ REL_DIR = BOT / ".release"            # what the Mac's Hub page server reads (hu
 BACKUPS = BOT / "releases"            # Mac-side copies of the installed widget and Hub page, last 8
 APP = Path.home() / "Applications/Deye Energy.app"
 UID = os.getuid()
-TESTS_FAST = ["test_bot.py", "test_features.py", "test_stations.py", "test_charge_now.py", "test_safeguards.py", "test_livelan.py", "test_tv_agent.py"]   # each run only if it exists
+TESTS_FAST = ["test_bot.py", "test_features.py", "test_stations.py", "test_charge_now.py", "test_safeguards.py", "test_livelan.py", "test_tv_agent.py", "test_release_pi.py", "test_orangepi_home.py", "test_watchdog.py"]   # each run only if it exists
 TV_PKGS = {"com.deye.tvdash": "tvapp/dom-energia.apk",
            "dev.luma.tv.local": "screens/luma-tv/luma-tv-local/dist/luma-tv.apk",
            "dev.luma.proj": "screens/luma-tv/projector-app/dist/luma-proj.apk"}
 SRC = BOT   # the tree being released: HEAD plus this release's edits, never files held back (--hold)
 NEVER_ADB = ("192.168.86.85", "192.168.86.218")   # the owner's phone and another device: never touch
+# The Orange Pi (orangepi/home/): cloud/orangepi.txt holds its ssh target (e.g. oleksandr@192.168.86.216). When it
+# exists, every Hub release also goes to the Pi's /opt/deye-home; a Mac hubcast whose plist is parked is left alone.
+PI_CONF = BOT / "cloud/orangepi.txt"
+PI_DIR = "/opt/deye-home"
+PI_FILES = ("hubcast.py", "hub.html", "anker_wanted.py", "VERSION", "screens/luma-tv/tv-agent.py",
+            "screens/luma-tv/tv-connect.sh", "cloud/mirror.py")
+PI_PATH = {"screens/luma-tv/tv-agent.py": "luma-tv/tv-agent.py", "screens/luma-tv/tv-connect.sh": "luma-tv/tv-connect.sh"}
+HUB_PLIST = Path.home() / "Library/LaunchAgents/com.deye-hubcast.plist"
 
 
 def say(msg: str) -> None:
@@ -232,6 +240,67 @@ def deploy_server(ver: str, bot_code_changed: bool) -> None:
     die(f"the server bot did not come back on {ver} within 4 min: {server_state()}  -> run ./release.sh rollback")
 
 
+def pi_host() -> str:
+    try:
+        return PI_CONF.read_text().strip()
+    except OSError:
+        return ""
+
+
+def pi(cmd: str, timeout: int = 60) -> subprocess.CompletedProcess:
+    return run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", pi_host(), cmd], check=False, timeout=timeout, quiet=True)
+
+
+def pi_enabled(unit: str) -> bool:
+    return bool(pi_host()) and pi(f"systemctl is-enabled {unit}").stdout.strip() == "enabled"
+
+
+def mac_hub_parked() -> bool:
+    """The Mac's hubcast plist was moved out of LaunchAgents (orangepi/home/README.md): the Pi casts instead."""
+    return not HUB_PLIST.exists()
+
+
+def hub_keys() -> list[str]:
+    """The status lines that must show the new version: each Hub page server that is in use."""
+    return ([] if mac_hub_parked() else ["Hub (Mac)"]) + (["Hub (Pi)"] if pi_enabled("deye-home-hubcast") else [])
+
+
+def deploy_pi(changed: set[str]) -> None:
+    """Hub files to the Pi: copied into .incoming, then each moved into place with a rename (VERSION before the
+    page, as on the Mac), radio assets by rsync (also rename per file). Restarts only the units that are enabled
+    there and whose code changed. A failure stops the release (and rolls it back) only while the Pi casts."""
+    host = pi_host()
+    if not host:
+        return
+    caster = pi_enabled("deye-home-hubcast")
+    fail = (lambda m: die("Pi: " + m)) if caster else (lambda m: say("⚠ Pi (not casting, release goes on): " + m))
+    files = [f for f in PI_FILES if (SRC / f).is_file()]
+    r = run(["rsync", "-a", "--delete", "-R", *[f"{SRC}/./{f}" for f in files], f"{host}:{PI_DIR}/.incoming/"],
+            check=False, timeout=180, quiet=True)
+    if r.returncode:
+        return fail("copy failed: " + (r.stderr or r.stdout)[-400:])
+    if (SRC / "radio").is_dir():
+        r = run(["rsync", "-a", f"{SRC}/radio", f"{host}:{PI_DIR}/"], check=False, timeout=180, quiet=True)
+        if r.returncode:
+            return fail("radio assets: " + (r.stderr or r.stdout)[-400:])
+    moves = [("VERSION", ".release/VERSION"), ("hub.html", ".release/hub.html")] + \
+            [(f, PI_PATH.get(f, f)) for f in files if f != "VERSION"] + [("VERSION", "VERSION")]
+    script = f"set -e; cd {PI_DIR}; mkdir -p .release luma-tv cloud; " + " ".join(
+        f"cp -p .incoming/{shlex.quote(a)} {shlex.quote(b)}.tmp && mv -f {shlex.quote(b)}.tmp {shlex.quote(b)};"
+        for a, b in moves if a in files)
+    r = pi(script, timeout=60)
+    if r.returncode:
+        return fail("install failed: " + (r.stderr or r.stdout)[-400:])
+    restarts = [u for f, u in (("hubcast.py", "deye-home-hubcast"), ("cloud/mirror.py", "deye-home-mirror"),
+                               ("screens/luma-tv/tv-agent.py", "deye-home-tv")) if f in changed and pi_enabled(u)]
+    if restarts:
+        r = pi("sudo -n systemctl restart " + " ".join(restarts))
+        if r.returncode:
+            return fail("restart failed: " + (r.stderr or r.stdout)[-400:])
+    ok(f"Pi: Hub files in {PI_DIR}" + (f", restarted {', '.join(restarts)}" if restarts else ", no service restarted")
+       + ("" if caster else " (Pi hubcast not enabled: staged only)"))
+
+
 def deploy_hub(changed: set[str]) -> None:
     REL_DIR.mkdir(exist_ok=True)
     # VERSION first, then the page: hubcast reloads the Hub once, on the page's new time
@@ -239,7 +308,9 @@ def deploy_hub(changed: set[str]) -> None:
     tmp = REL_DIR / "hub.html.tmp"
     shutil.copy2(SRC / "hub.html", tmp)
     os.replace(tmp, REL_DIR / "hub.html")
-    if "hubcast.py" in changed:
+    if "hubcast.py" in changed and mac_hub_parked():
+        ok("Hub: Mac hubcast is parked (the Pi casts); Mac page files updated")
+    elif "hubcast.py" in changed:
         run(["launchctl", "kickstart", "-k", f"gui/{UID}/com.deye-hubcast"])
         ok("Hub: hubcast restarted with the new code; page updated (one reload)")
     else:
@@ -250,6 +321,7 @@ def deploy_hub(changed: set[str]) -> None:
     if "screens/luma-tv/tv-agent.py" in changed:
         run(["launchctl", "kickstart", "-k", f"gui/{UID}/com.luma-tv-agent"], check=False)
         ok("TV agent restarted")
+    deploy_pi(changed)
 
 
 def deploy_widget() -> None:
@@ -329,7 +401,7 @@ def cleanup() -> None:
 # ------------------------------------------------------------------ smoke ----
 def smoke(ver: str) -> None:
     """After a release: every part must answer on the new version within 2 min, or the release rolls back."""
-    want = ("server", "server page", "Hub (Mac)", "widget")
+    want = ("server", "server page", "widget", *hub_keys())
     deadline, s = time.time() + 120, {}
     while time.time() < deadline:
         s = status(quiet=True)
@@ -515,7 +587,7 @@ def ship(args: list[str], rollback_to: str | None = None) -> None:
     cleanup()
     notes = release_tv() if tv else []
     s = status(quiet=True)
-    same = all(v == ver for k, v in s.items() if k in ("server", "server page", "Hub (Mac)", "widget"))
+    same = all(v == ver for k, v in s.items() if k in ("server", "server page", "widget", *hub_keys()))
     say(("✓ every part runs " + ver) if same else "⚠ versions differ: " + json.dumps(s, ensure_ascii=False))
     telegram(f"🔄 Домашня система оновлена: {ver}" + (f" (повернуто до {rollback_to[1:]})" if rollback_to else "") +
              f"\nБот, сервер, Hub і віджет: {'однакова версія ✓' if same else 'версії різні, перевіряю'}"
@@ -530,12 +602,20 @@ def status(quiet=False) -> dict:
         s["server bot"] = st["bot"]
     except Exception as e:
         s["server"] = f"unreachable ({type(e).__name__})"
-    try:
-        tok = (BOT / "hub_token.txt").read_text().strip()
-        with urllib.request.urlopen(f"http://127.0.0.1:8790/api/hub?k={urllib.parse.quote(tok)}", timeout=8) as r:
-            s["Hub (Mac)"] = json.loads(r.read()).get("release") or "?"
-    except Exception as e:
-        s["Hub (Mac)"] = f"not answering ({type(e).__name__})"
+    hubs = [("Hub (Mac)", "127.0.0.1")] + ([("Hub (Pi)", pi_host().rsplit("@", 1)[-1])] if pi_host() else [])
+    for name, ip in hubs:
+        if name == "Hub (Mac)" and mac_hub_parked():
+            s[name] = "parked (the Pi casts)"
+            continue
+        try:
+            tok = (BOT / "hub_token.txt").read_text().strip()
+            with urllib.request.urlopen(f"http://{ip}:8790/api/hub?k={urllib.parse.quote(tok)}", timeout=8) as r:
+                s[name] = json.loads(r.read()).get("release") or "?"
+        except Exception as e:
+            s[name] = f"not answering ({type(e).__name__})"
+    if pi_host():
+        v = pi(f"cat {PI_DIR}/.release/VERSION 2>/dev/null || cat {PI_DIR}/VERSION", timeout=15).stdout.strip()
+        s["Pi files"] = v or "unreachable"
     try:
         host = (BOT / "cloud/web_host.txt").read_text().strip()
         tok = (BOT / "server_web_token.txt").read_text().strip()
