@@ -58,6 +58,24 @@ printf '[Timer]\nRandomizedDelaySec=2h\n' | sudo tee /etc/systemd/system/apt-dai
 printf 'Unattended-Upgrade::Automatic-Reboot "false";\nAcquire::http::Dl-Limit "2000";\n' \
   | sudo tee /etc/apt/apt.conf.d/52deye-limits >/dev/null
 
+echo "== apt never restarts the bot (needrestart); planned restarts only (release.sh)"
+if [[ -d /etc/needrestart/conf.d ]]; then
+  sudo tee /etc/needrestart/conf.d/90-deye.conf >/dev/null <<'NR'
+# deye: never restart the bot or its web parts after package updates; release.sh restarts them on purpose
+$nrconf{override_rc}{qr(^deye-)} = 0;
+$nrconf{override_rc}{qr(^caddy)} = 0;
+NR
+fi
+
+echo "== DNS: Oracle's resolver first, public ones if it stops answering"
+sudo mkdir -p /etc/systemd/resolved.conf.d
+printf '[Resolve]\nFallbackDNS=1.1.1.1 9.9.9.9 8.8.8.8\n' | sudo tee /etc/systemd/resolved.conf.d/90-deye.conf >/dev/null
+sudo systemctl try-restart systemd-resolved
+
+echo "== ssh: keys only (cloud image default), no root, fewer tries"
+printf 'PermitRootLogin no\nMaxAuthTries 3\nLoginGraceTime 20\n' | sudo tee /etc/ssh/sshd_config.d/90-deye.conf >/dev/null
+sudo sshd -t && sudo systemctl reload ssh
+
 echo "== time sync"
 sudo timedatectl set-ntp true
 timedatectl show -p NTPSynchronized --value | sed 's/^/  synchronized: /'

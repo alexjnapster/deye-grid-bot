@@ -113,7 +113,12 @@ sudo tee /etc/caddy/Caddyfile >/dev/null <<CADDY
 }
 $WEB_HOST {
 	encode zstd gzip
-	header -Server
+	header {
+		-Server
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+	}
 	handle /v1/* {
 		reverse_proxy 127.0.0.1:8791 {
 			flush_interval -1
@@ -134,7 +139,12 @@ $WEB_HOST {
 # the Telegram Mini App on a fixed address (the bot uses it when MINIAPP_URL is set; no quick tunnel needed)
 app.$WEB_HOST {
 	encode zstd gzip
-	header -Server
+	header {
+		-Server
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+	}
 	reverse_proxy 127.0.0.1:8787
 	log {
 		output discard
