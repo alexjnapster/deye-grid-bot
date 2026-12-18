@@ -943,19 +943,43 @@ def test_smart_features(server, tmp_path):
     asyncio.run(go())
 
 
-def test_next_outage_and_precharge_toggle(server, tmp_path):
+@pytest.mark.parametrize("clock", ["12:00:00", "23:00:00", "23:59:30", "00:00:30"])
+def test_next_outage_and_precharge_toggle(server, tmp_path, monkeypatch, clock):
+    """Frozen clock (a fixed Kyiv date): the real clock made this fail once at 23:59, when the made-up outage
+    "30 min from now" was clamped to 23:59, already begun, so there was no next outage."""
     from datetime import datetime as _dt, timedelta as _td
     cfg = make_cfg(server, tmp_path)
     cfg.charge_mode, cfg.charge_bands, cfg.charge_max_amps = "on", "154:20,180:110", 110
     cfg.schedule_channel, cfg.schedule_file = "cek_info", tmp_path / "s.json"
+    frozen = _dt.fromisoformat(f"2026-12-17T{clock}").replace(tzinfo=cfg.tz)
+
+    class FrozenDatetime(_dt):
+        @classmethod
+        def now(cls, tz=None):
+            return frozen.astimezone(tz) if tz else frozen.replace(tzinfo=None)
+    monkeypatch.setattr(bot, "datetime", FrozenDatetime)
+    monkeypatch.setattr(bot.time, "time", lambda: frozen.timestamp())
     b = bot.GridBot(cfg)
-    now = _dt.now(cfg.tz)
-    m = now.hour * 60 + now.minute
-    tom = (now.date() + _td(days=1)).isoformat()
-    b.sched.days = {now.date().isoformat(): [(min(m + 30, 1439), 1440)], tom: [(0, 120)]}
-    a, e = b.next_outage()
-    assert e - a >= 3600 or m > 1380       # joined across midnight
-    b.start_precharge(time.time() + 60, 80)
+
+    # an outage from 30 min from now (whole minutes), 3 hours long, written per day the way the schedule keeps it
+    start = (frozen + _td(minutes=30)).replace(second=0)
+    end = start + _td(hours=3)
+    days: dict[str, list] = {}
+    t = start
+    while t < end:
+        midnight = _dt.combine(t.date() + _td(days=1), _dt.min.time(), tzinfo=cfg.tz)
+        stop = min(end, midnight)
+        a_m = t.hour * 60 + t.minute
+        days.setdefault(t.date().isoformat(), []).append((a_m, a_m + round((stop - t).total_seconds() / 60)))
+        t = stop
+    b.sched.days = days
+    assert b.next_outage() == (start.timestamp(), end.timestamp())   # joined across midnight when it crosses
+
+    # one already under way is not "next"
+    b.sched.days = {frozen.date().isoformat(): [(frozen.hour * 60 + frozen.minute, 1440)]}
+    assert b.next_outage() is None
+
+    b.start_precharge(frozen.timestamp() + 60, 80)
     assert b.ramp.hold_seconds == 0
     b.end_precharge()
     assert b.ramp.hold_seconds == cfg.charge_hold_minutes * 60
