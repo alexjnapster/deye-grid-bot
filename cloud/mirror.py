@@ -86,6 +86,27 @@ def rdir() -> str:
 
 # ---------- down: server -> Mac ----------
 
+# The Orange Pi (2026-12-18): the files that change every few seconds live in RAM (DEYE_VOLATILE_DIR, a systemd
+# RuntimeDirectory), the data folder holds a symlink to each. Measured there: the stream rewrote the 0.5 MB
+# history.db about once a minute and live.json every ~10 s, 19 MB/h (~450 MB a day) on the SD card. After a reboot
+# the server sends them again within seconds; nothing in them exists only here.
+VOLATILE = ("history.db", "live.json", "cloud-health.json")
+
+
+def _dest(name: str) -> Path:
+    vdir = os.environ.get("DEYE_VOLATILE_DIR")
+    if not vdir or name not in VOLATILE:
+        return BOT / name
+    v = Path(vdir) / name
+    link = BOT / name
+    if not (link.is_symlink() and os.readlink(link) == str(v)):
+        tmp = link.with_name(link.name + ".link-tmp")
+        tmp.unlink(missing_ok=True)
+        tmp.symlink_to(v)
+        os.replace(tmp, link)       # the old SD copy goes; readers follow the link from now on
+    return v
+
+
 def put_file(name: str, data: bytes, mtime: float | None) -> bool:
     if name.endswith(".json"):
         try:
@@ -95,7 +116,7 @@ def put_file(name: str, data: bytes, mtime: float | None) -> bool:
     elif name == "history.db":
         if not data.startswith(b"SQLite format 3\x00"):
             return False
-    dst = BOT / name
+    dst = _dest(name)
     tmp = dst.with_name(dst.name + ".cloud-tmp")
     tmp.write_bytes(data)
     os.chmod(tmp, 0o600)
@@ -104,6 +125,7 @@ def put_file(name: str, data: bytes, mtime: float | None) -> bool:
     if name == "history.db":
         for side in ("history.db-wal", "history.db-shm", "history.db-journal"):
             (BOT / side).unlink(missing_ok=True)
+            (dst.parent / side).unlink(missing_ok=True)
     os.replace(tmp, dst)
     return True
 

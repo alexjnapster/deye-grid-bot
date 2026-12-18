@@ -320,3 +320,19 @@ def test_server_drive_backup_also_uploads_the_pi_bundles(tmp_path):
     assert not (pin / "deye-pi-20261218-013000.tar.gz.age").exists()          # uploaded and checked: gone here
     assert (pin / "deye-pi-20261218-013500.tar.gz.age").exists() and "not an age file" in r.stderr
     assert len(list((drive / "DeyeBackup/server").glob("deye-server-*.age"))) == 1
+def test_stream_keeps_busy_files_in_ram_behind_a_symlink(tmp_path, monkeypatch):
+    """On the Pi the stream rewrote history.db/live.json ~450 MB a day on the SD card; they now live in /run."""
+    import json as _j
+    bot, ram = tmp_path / "bot", tmp_path / "run"
+    bot.mkdir(); ram.mkdir()
+    monkeypatch.setattr(mirror, "BOT", bot)
+    monkeypatch.setenv("DEYE_VOLATILE_DIR", str(ram))
+    (bot / "live.json").write_text("{}")             # the old copy on the SD card
+    for n in range(2):
+        assert mirror.put_file("live.json", _j.dumps({"n": n}).encode(), None)
+    assert (bot / "live.json").is_symlink() and _j.loads((bot / "live.json").read_text()) == {"n": 1}
+    assert (ram / "live.json").exists() and not list(bot.glob("*tmp"))
+    assert mirror.put_file("schedule.json", b"{}", None)
+    assert not (bot / "schedule.json").is_symlink()   # slow-changing files stay on the card
+    monkeypatch.delenv("DEYE_VOLATILE_DIR")
+    assert mirror.put_file("cloud-health.json", b"{}", None) and not (bot / "cloud-health.json").is_symlink()

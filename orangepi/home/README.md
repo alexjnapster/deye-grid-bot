@@ -161,3 +161,11 @@ standby and the Pi's memory/disk; a fix is `sudo systemctl restart` of that one 
 throttling as on the Mac) uses the standby bot's .env. The Mac's watchdog, once hubcast is on the Pi and
 cloud/orangepi.txt exists, keeps only its own parts (mirror, widget, disk, TV agent while it is on the Mac, the C22
 go2rtc) and checks the Pi's watchdog heartbeat (`/opt/deye-home/watchdog.json` younger than 10 min) instead.
+## Fewer SD-card writes (added 18 Dec 2026)
+
+The stream rewrote `history.db` (0.5 MB, about once a minute) and `live.json` (every ~10 s) in /opt/deye-home:
+19 MB/h, ~450 MB a day on the SD card. deye-home-mirror now has `RuntimeDirectory=deye-home` and
+`DEYE_VOLATILE_DIR=/run/deye-home`: those two and `cloud-health.json` are written there, and /opt/deye-home holds a
+symlink to each. After a reboot the links dangle for the few seconds until the stream resends the files (hubcast
+already copes with a missing file). If another program ever writes one of these files on the Pi (for example a local
+live feed), take its name out of `mirror.VOLATILE` first, or the two will keep replacing each other's file.
