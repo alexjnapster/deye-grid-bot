@@ -79,7 +79,7 @@ def test_own_hooks_are_not_overwritten_when_foreign(repo):
 
 def test_main_moved_names_what_landed(repo, monkeypatch):
     monkeypatch.chdir(repo)                  # release.main() runs from the bot folder
-    head0 = release.git("rev-parse", "HEAD").strip()
+    head0 = sh(repo, "git", "rev-parse", "HEAD").stdout.strip()
     assert release.main_moved(head0) == ""
     commit(repo, "merged meanwhile")
     assert "merged meanwhile" in release.main_moved(head0)

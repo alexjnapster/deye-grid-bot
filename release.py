@@ -632,8 +632,9 @@ def unguard_main() -> None:
 
 def main_moved(head0: str) -> str:
     """Empty when HEAD is still the commit the release tested, else what landed meanwhile."""
-    now = git("rev-parse", "HEAD").strip()
-    return "" if now == head0 else git("log", "--oneline", f"{head0}..{now}").strip() or now
+    g = lambda *a: run(["git", *a], cwd=BOT).stdout.strip()
+    now = g("rev-parse", "HEAD")
+    return "" if now == head0 else g("log", "--oneline", f"{head0}..{now}") or now
 
 
 def ship(args: list[str], rollback_to: str | None = None) -> None:
@@ -648,7 +649,7 @@ def ship(args: list[str], rollback_to: str | None = None) -> None:
         die("unknown option " + ", ".join(bad) + " (./release.sh --help); nothing was done")
     if not dry:
         guard_main()
-    head0 = git("rev-parse", "HEAD").strip()
+    head0 = run(["git", "rev-parse", "HEAD"], cwd=BOT).stdout.strip()
     prev_tag = tags()[0] if tags() else ""
     prev = current()
     pend = [f for f in pending() if not held(f)]
