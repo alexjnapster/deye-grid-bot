@@ -121,3 +121,12 @@ def test_f56_alone_keeps_the_applied_level_and_a_relay_drop_resends(server, tmp_
         b._end_hold(60, "alarm cleared")
         assert b._applied_amps is None
     asyncio.run(go())
+
+
+def test_under_180_v_the_extra_waits_still_apply():
+    p = StepPolicy(None, hold_s=100)
+    assert p.fm_rules_volts == 180
+    _start(p, v=178)
+    for t, v in ((20, 190), (40, 178), (60, 176), (80, 190), (100, 178), (120, 190)):
+        _obs(p, t, v=v)                                  # a 14 V swing with readings under 180 V: steadiness wait
+    assert p.decide(K, 25, T0 + 120)[0] == "hold"

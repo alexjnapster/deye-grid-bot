@@ -180,7 +180,7 @@ class Config:
     local_holds: str = "on"            # LOCAL_HOLDS=off: holds count only Deye Cloud readings (~1 a minute)
     # fast mode, owner 2026-12-18 12:01 «Do all that»; each part has its own switch (0 = off)
     fast_hold_local_s: float = 20.0    # FAST_HOLD_LOCAL_S: 20 s holds on Wi-Fi readings all >= 175 V
-    fast_rules_min_v: float = 150.0    # FAST_RULES_MIN_V: trend / steadiness / sag / ceiling waits only under this (owner 12:01 «Local rules to 150»)
+    fast_rules_min_v: float = 180.0    # FAST_RULES_MIN_V: trend / steadiness / sag / ceiling waits only under this
     fast_recover_s: float = 600.0
     fast_f56_keep: str = "on"          # FAST_F56_KEEP: no repeat order after F56 alone (relay closed all along)      # FAST_RECOVER_S: back within this from F56 / relay open: +15 A to the last good level
     sag_margin_volts: float = 2.0
@@ -312,7 +312,7 @@ class Config:
             charge_now_step_amps=int(os.getenv("CHARGE_NOW_STEP_AMPS", "15") or 15),
             local_holds=(os.getenv("LOCAL_HOLDS", "on") or "on").strip().lower(),
             fast_hold_local_s=float(os.getenv("FAST_HOLD_LOCAL_S", "20") or 0),
-            fast_rules_min_v=float(os.getenv("FAST_RULES_MIN_V", "150") or 0),
+            fast_rules_min_v=float(os.getenv("FAST_RULES_MIN_V", "180") or 0),
             fast_recover_s=float(os.getenv("FAST_RECOVER_S", "600") or 0),
             fast_f56_keep=(os.getenv("FAST_F56_KEEP", "on") or "on").strip().lower(),
             sag_margin_volts=float(os.getenv("SAG_MARGIN_VOLTS", "2") or 2),
@@ -3002,7 +3002,7 @@ class GridBot:
         self.steps.fast_return = getattr(self.cfg, "fast_return", "on") != "off"
         self.steps.step_a = self.charge_now_step()     # +15 A only while Charge now is active, else +5 A
         self.steps.fm_hold_s = float(getattr(self.cfg, "fast_hold_local_s", 20) or 0)
-        self.steps.fm_rules_volts = float(getattr(self.cfg, "fast_rules_min_v", 150) or 0)
+        self.steps.fm_rules_volts = float(getattr(self.cfg, "fast_rules_min_v", 180) or 0)
         self.steps.fm_recover_s = float(getattr(self.cfg, "fast_recover_s", 600) or 0)
         self.steps.fast_return_min_volts = max(self.steps.min_volts,
                                                float(getattr(self.cfg, "fast_return_min_volts", 170) or 170))
