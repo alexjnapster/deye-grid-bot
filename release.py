@@ -383,7 +383,19 @@ def tv_devices() -> list[str]:
     except (OSError, subprocess.TimeoutExpired):
         return []
     devs = [l.split()[0] for l in out.splitlines()[1:] if l.strip().endswith("device")]
-    return [d for d in devs if not d.startswith(NEVER_ADB)]
+    devs = [d for d in devs if not d.startswith(NEVER_ADB)]
+    # one TV can be listed twice (its IP:port and its mDNS name): keep the first serial per device
+    seen, uniq = set(), []
+    for d in devs:
+        try:
+            sn = adb("get-serialno", serial=d, timeout=10).stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            sn = ""
+        if sn and sn in seen:
+            continue
+        seen.add(sn or d)
+        uniq.append(d)
+    return uniq
 
 
 def tv_idle(serial: str) -> tuple[bool, str]:
