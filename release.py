@@ -577,6 +577,23 @@ def check_public(files: list[str]) -> None:
     ok(f"secret check: {len(files)} changed file(s) clean")
 
 
+GITHUB_REPO = "alexjnapster/deye-grid-bot"   # private backup of main + release tags (owner's choice 2026-12-18)
+
+
+def push_github(ver: str) -> str:
+    """Best effort after a good release: push main and the tags, only to a PRIVATE repo. Never blocks a release."""
+    if run(["git", "remote", "get-url", "origin"], check=False, quiet=True).returncode:
+        return "GitHub: no origin remote, skipped"
+    gh = shutil.which("gh") or next((p for p in ("/opt/homebrew/bin/gh", "/usr/local/bin/gh") if Path(p).exists()), None)
+    if not gh:
+        return "GitHub: gh not installed, skipped (brew install gh; gh auth login; gh auth setup-git)"
+    priv = run([gh, "api", f"repos/{GITHUB_REPO}", "--jq", ".private"], check=False, quiet=True, timeout=30)
+    if priv.stdout.strip() != "true":
+        return "GitHub: NOT pushed, the repo is not private (or gh is not signed in)"
+    r = run(["git", "push", "-q", "origin", "main", "--tags"], check=False, quiet=True, timeout=180)
+    return f"GitHub: main and v{ver} pushed" if r.returncode == 0 else "GitHub: push failed: " + (r.stderr.strip().splitlines() or ["?"])[-1]
+
+
 def ship(args: list[str], rollback_to: str | None = None) -> None:
     full, tv, dry, force = "--full" in args, "--tv" in args, "--dry-run" in args, "--force" in args
     hold = [args[i + 1].rstrip("/") for i, a in enumerate(args[:-1]) if a == "--hold"]   # paths left out, still being edited
@@ -681,6 +698,10 @@ def ship(args: list[str], rollback_to: str | None = None) -> None:
         telegram(f"⚠️ Оновлення {ver} не пройшло перевірку, система сама повернулася до {prev_tag[1:]}. Нічого робити не треба.")
         sys.exit(1)
     cleanup()
+    try:
+        say(push_github(ver))
+    except Exception as e:   # best effort: the release is already live
+        say(f"GitHub: skipped ({type(e).__name__})")
     notes = release_tv() if tv else []
     s = status(quiet=True)
     same = all(v == ver for k, v in s.items() if k in ("server", "server page", "widget", *hub_keys()))
