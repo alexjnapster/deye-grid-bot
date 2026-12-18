@@ -46,8 +46,12 @@ NEVER_ADB = ("192.168.86.85", "192.168.86.218")   # the owner's phone and anothe
 PI_CONF = BOT / "cloud/orangepi.txt"
 PI_DIR = "/opt/deye-home"
 PI_FILES = ("hubcast.py", "hub.html", "anker_wanted.py", "VERSION", "screens/luma-tv/tv-agent.py",
-            "screens/luma-tv/tv-connect.sh", "cloud/mirror.py")
-PI_PATH = {"screens/luma-tv/tv-agent.py": "luma-tv/tv-agent.py", "screens/luma-tv/tv-connect.sh": "luma-tv/tv-connect.sh"}
+            "screens/luma-tv/tv-connect.sh", "cloud/mirror.py", "orangepi/home/standby.py")
+PI_PATH = {"screens/luma-tv/tv-agent.py": "luma-tv/tv-agent.py", "screens/luma-tv/tv-connect.sh": "luma-tv/tv-connect.sh",
+           "orangepi/home/standby.py": "standby.py"}
+PI_UNITS = (("hubcast.py", "deye-home-hubcast"), ("cloud/mirror.py", "deye-home-mirror"),
+            ("screens/luma-tv/tv-agent.py", "deye-home-tv"), ("orangepi/home/standby.py", "deye-home-standby"),
+            ("cloud/failover.py", "deye-home-standby"))
 HUB_PLIST = Path.home() / "Library/LaunchAgents/com.deye-hubcast.plist"
 
 
@@ -275,12 +279,14 @@ def deploy_pi(changed: set[str]) -> None:
     caster = pi_enabled("deye-home-hubcast")
     fail = (lambda m: die("Pi: " + m)) if caster else (lambda m: say("⚠ Pi (not casting, release goes on): " + m))
     files = [f for f in PI_FILES if (SRC / f).is_file()]
-    r = run(["rsync", "-a", "--delete", "-R", *[f"{SRC}/./{f}" for f in files], f"{host}:{PI_DIR}/.incoming/"],
-            check=False, timeout=180, quiet=True)
+    # Relative paths, run from inside SRC: macOS's rsync (openrsync) ignores the "/./" anchor and copied the whole
+    # temp path into .incoming (2026.12.18.4: nothing reached its place). --delete keeps .incoming to this release.
+    r = run(["rsync", "-a", "--delete", "-R", *files, f"{host}:{PI_DIR}/.incoming/"],
+            check=False, timeout=180, quiet=True, cwd=SRC)
     if r.returncode:
         return fail("copy failed: " + (r.stderr or r.stdout)[-400:])
     if (SRC / "radio").is_dir():
-        r = run(["rsync", "-a", f"{SRC}/radio", f"{host}:{PI_DIR}/"], check=False, timeout=180, quiet=True)
+        r = run(["rsync", "-a", "radio", f"{host}:{PI_DIR}/"], check=False, timeout=180, quiet=True, cwd=SRC)
         if r.returncode:
             return fail("radio assets: " + (r.stderr or r.stdout)[-400:])
     moves = [("VERSION", ".release/VERSION"), ("hub.html", ".release/hub.html")] + \
@@ -291,13 +297,27 @@ def deploy_pi(changed: set[str]) -> None:
     r = pi(script, timeout=60)
     if r.returncode:
         return fail("install failed: " + (r.stderr or r.stdout)[-400:])
-    restarts = [u for f, u in (("hubcast.py", "deye-home-hubcast"), ("cloud/mirror.py", "deye-home-mirror"),
-                               ("screens/luma-tv/tv-agent.py", "deye-home-tv")) if f in changed and pi_enabled(u)]
+    standby = pi_enabled("deye-home-standby")
+    if standby:
+        # the standby bot's copy: the same files the server gets (no --delete: its .env and chats stay)
+        bot_files = sorted(p.relative_to(SRC).as_posix() for p in mirror.code_files())
+        r = run(["rsync", "-a", "-R", *bot_files, f"{host}:{PI_DIR}/bot/"], check=False, timeout=300, quiet=True, cwd=SRC)
+        if r.returncode:
+            return fail("standby bot code: " + (r.stderr or r.stdout)[-400:])
+    leading = standby and '"leading": true' in pi(f"cat {PI_DIR}/bot/.cloud-mirror/pi-standby.json").stdout
+    restarts = []
+    for f, u in PI_UNITS:
+        if f in changed and u not in restarts and pi_enabled(u):
+            if u == "deye-home-standby" and leading:
+                say("⚠ Pi standby bot is leading right now: deye-home-standby not restarted (new code at its next start)")
+                continue
+            restarts.append(u)
     if restarts:
         r = pi("sudo -n systemctl restart " + " ".join(restarts))
         if r.returncode:
             return fail("restart failed: " + (r.stderr or r.stdout)[-400:])
-    ok(f"Pi: Hub files in {PI_DIR}" + (f", restarted {', '.join(restarts)}" if restarts else ", no service restarted")
+    ok(f"Pi: Hub files in {PI_DIR}" + (", standby bot code" if standby else "")
+       + (f", restarted {', '.join(restarts)}" if restarts else ", no service restarted")
        + ("" if caster else " (Pi hubcast not enabled: staged only)"))
 
 
