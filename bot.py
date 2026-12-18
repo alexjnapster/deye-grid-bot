@@ -2865,6 +2865,49 @@ class GridBot:
         except Exception as e:
             log.warning("Could not migrate settings_override.json: %s", e)
 
+    def self_check(self) -> dict:
+        """One line after each start (2026-12-18): what the charging state came back as, so a restart's effect is
+        visible in the log (the step policy, the fast return after a restart, the 5 A hold, the home Wi-Fi feed)."""
+        st = self.steps.live() if hasattr(self.steps, "live") else {}
+        loc = self.local_values()
+        try:
+            low_hold = bool(self.presets.load().get("low_soc_hold"))
+        except Exception:
+            low_hold = None
+        return {"mode": self.cfg.charge_mode, "step_a": st.get("step_a"), "last_sent": st.get("amps"),
+                "restart_return_to": (getattr(self.steps, "_restart", None) or {}).get("held"),
+                "fast_min_v": st.get("fast_min_volts"), "low_soc_hold": low_hold,
+                "local_holds": getattr(self.cfg, "local_holds", None),
+                "wifi_age_s": round(time.time() - loc[0], 1) if loc else None}
+
+    STUCK_CLIMB_S = 600
+
+    async def stuck_climb_check(self, context, have: int, want: int, why: str) -> None:
+        """Watchdog (2026-12-18): the grid is on, the inverter is in the grid, the bot wants more and no step came for
+        10 min. Always one log line with the policy's view; the owner gets one note per stuck level only when it is
+        not a known reason (the voltage rules, standby, an alarm): no fresh readings counted, i.e. the data stalled."""
+        now = time.time()
+        st = getattr(self, "_stuck", None)
+        if not st or st.get("have") != have:
+            self._stuck = {"have": have, "since": now, "logged": False, "told": False}
+            return
+        if now - st["since"] < self.STUCK_CLIMB_S or not self._connected() or self.hold_reason():
+            return
+        live = self.steps.live() if hasattr(self.steps, "live") else {}
+        fresh = (live.get("fresh_readings") if isinstance(live, dict) else None)
+        if not st["logged"]:
+            st["logged"] = True
+            log.warning("Climb stuck at %s A for %d min (wants %s A): %s; fresh readings %s, stable %s s of %s s",
+                        have, (now - st["since"]) // 60, want, why, fresh, live.get("stable_s"), live.get("hold_needed_s"))
+        if not st["told"] and fresh is not None and fresh < charge_safety.MIN_FRESH and why.startswith("holding"):
+            st["told"] = True
+            uk = self.cfg.lang == "uk"
+            await self.notify_owners(context, (
+                f"⏸ <b>Заряд стоїть на {have} А</b> вже {int((now - st['since']) // 60)} хв\n"
+                "Свіжих даних від інвертора немає, тому кроку вгору не буде. Перевірте звʼязок інвертора." if uk else
+                f"⏸ <b>Charging stuck at {have} A</b> for {int((now - st['since']) // 60)} min\n"
+                "No fresh inverter data, so no step up. Check the inverter's connection."), kind=None)
+
     def _connected(self) -> bool:
         return self.state.grid == "on" and getattr(self, "_grid_bad", None) is None
 
@@ -4117,8 +4160,10 @@ class GridBot:
         verdict, new, why = self.steps.decide("MAX_CHARGE_CURRENT", want, at if at > 1e9 else None)
         if verdict == "hold":
             self._step_wait = {"at": time.time(), "why": why, "want": want, "have": have}
+            await self.stuck_climb_check(context, have, want, why)
             return
         self._step_wait = None
+        self._stuck = None
         await self.apply_charge(context, Decision(self.ramp.level, int(new), reason or "limit_up", v))
 
     def _seed_climb_rules(self) -> None:
@@ -8588,6 +8633,10 @@ class GridBot:
         if self.cfg.healthcheck_url:
             app.job_queue.run_repeating(self.ping_watchdog, interval=60, first=30)
         log.info("Bot started, polling Deye every %ss", self.cfg.poll_seconds)
+        try:
+            log.info("Self-check: %s", self.self_check())
+        except Exception as e:
+            log.warning("Self-check failed: %s", e)
         app.run_polling(allowed_updates=Update.ALL_TYPES, bootstrap_retries=-1, drop_pending_updates=False)
 
 
