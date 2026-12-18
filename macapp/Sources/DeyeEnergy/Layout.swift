@@ -15,11 +15,12 @@ struct HeroCard: View {
         let on = l.grid == "on", off = l.grid == "off", bad = l.gridUnusable
         let tint: Color = bad ? Palette.orange : on ? Palette.on : off ? Palette.off : .secondary
         let loading = !store.hasData
-        let old = (store.dataAge ?? 0) >= 30 * 60
+        let old = store.dataIsOld
+        let dim = old ? 0.5 : 1.0   // over 30 min old: never shown as if live (the freshness lines stay full strength)
         HStack(alignment: .center, spacing: Space.l) {
             BatteryRing(soc: l.soc, power: l.batteryPower, hoursLeft: nil, animate: store.panelVisible, size: 104, caption: false)
                 .placeholder(loading)
-                .opacity(old ? 0.5 : 1)
+                .opacity(dim)
                 .help(ringHelp(l))
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 7) {
@@ -30,22 +31,24 @@ struct HeroCard: View {
                     Text(loading ? "Завантаження…" : bad ? "Мережа є, але непридатна" : on ? "Світло є" : off ? "Світла немає" : "Стан невідомий")
                         .font(.headline).foregroundStyle(loading ? Color.secondary : tint)
                         .fixedSize(horizontal: false, vertical: true)
+                        .opacity(dim)
                     Spacer(minLength: 0)
                     if !loading { FreshnessLabel() }
                 }
                 if bad, !loading {
                     Text(l.unusableText).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        .opacity(dim)
                 }
                 if let s = l.since, !loading {
                     duration(store.now.timeIntervalSince(s))
                         .help("з \(Fmt.clock(s, tz: store.tz, now: store.now))")
+                        .opacity(dim)
                 }
-                timeLine(l, off: off)
-                if !off && !loading { VoltageBar(voltage: l.voltage, frequency: l.frequency) }
+                timeLine(l, off: off).opacity(dim)
+                if !off && !loading { VoltageBar(voltage: l.voltage, frequency: l.frequency).opacity(dim) }
                 if !loading { ServerSilentLine() }
             }
             .placeholder(loading)
-            .opacity(old ? 0.5 : 1)   // over 30 min old: never shown as if live
         }
         .animation(.smooth(duration: 0.4), value: l.grid)
         .card(padding: Space.l, tint: loading ? nil : tint)
@@ -243,8 +246,9 @@ struct ChargingSummary: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .opacity(store.dataIsOld ? 0.5 : 1)
             .card(padding: Space.m)
-            .help("Відкрити керування зарядкою")
+            .help(store.dataIsOld ? "Дані застарілі: \(Freshness.text(store.dataAge ?? 0))" : "Відкрити керування зарядкою")
         }
     }
 

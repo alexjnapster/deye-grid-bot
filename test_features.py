@@ -994,6 +994,7 @@ def test_inverter_trip_goes_to_5a_once_then_climbs_5a_with_holds(server, tmp_pat
                 bot.time.time = real
 
         b.cfg.fast_recover_s = 0                           # the +5 A climb; fast mode's +15 A return: test_fast_mode.py
+        b.cfg.auto_step_high_min_v = 0                     # (and the +15 A steps at >= 190 V: test_fast_mode.py)
         b.state.grid = "on"
         await poll(162)
         assert sent == [5]                                 # first reading after a start: 5 A, never more
@@ -2706,3 +2707,70 @@ def test_neptun_toward_means_passing_close_and_the_telegram_line():
     assert line == f"🎯 На місто: ударні дрони (шахеди) ×3 · ~80 км · ≈{v.inbound['eta_min']} хв"
     assert airalert.inbound_text(None, "uk") is None
     assert "≈" not in airalert.inbound_text({"type": "ballistic_missiles", "km": 90, "eta_min": None}, "uk")
+
+
+def test_grid_back_with_relay_open_says_so_and_tells_when_connected(server, tmp_path):
+    """Dec 18: 182 V present but the relay stayed open at SOC 13 %: «світло є» alone misled the family."""
+    async def go():
+        b = _bot(server, tmp_path)
+        b.quiet_now = lambda: False
+        b.ensure_sn = lambda: _async("INV1")
+        ctx = Ctx()
+        clock = [time.time()]
+
+        async def poll(v, relay, batt):
+            clock[0] += 120
+            rd = _reading(v, soc=13, batt=batt, relay=relay)
+            rd.collected_at = clock[0]
+            b.fetch = lambda *a, **k: _async(rd)
+            real = bot.time.time
+            bot.time.time = lambda: clock[0]
+            try:
+                await b._poll(ctx)
+                for t in ctx.tasks:
+                    await t
+                ctx.tasks.clear()
+            finally:
+                bot.time.time = real
+            return rd
+
+        b.state.grid = "off"
+        await poll(0, None, 600)
+        n = len(ctx.bot.sent)
+        rd = await poll(182, "Break", 600)
+        assert b.state.grid == "on"
+        new = [t for _, t in ctx.bot.sent[n:]]
+        assert any("не під'єднався" in t for t in new), new
+        assert b.readiness(rd)["text"].startswith("Інвертор не під'єднався до мережі")
+        n = len(ctx.bot.sent)
+        await poll(182, "Break", 600)
+        assert not any("під'єднався до мережі (" in t for _, t in ctx.bot.sent[n:])
+        rd = await poll(190, "Pull-in", -800)
+        done = [t for _, t in ctx.bot.sent[n:] if "Інвертор під'єднався до мережі" in t]
+        assert len(done) == 2 and "через" in done[0], done        # one line per chat (1, 2)
+        assert b.readiness(rd)["text"].startswith("Якщо світло зникне зараз")
+        n = len(ctx.bot.sent)
+        await poll(190, "Pull-in", -800)
+        assert not any("під'єднався" in t for _, t in ctx.bot.sent[n:])   # once
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_grid_back_with_relay_closed_has_no_relay_caveat(server, tmp_path):
+    async def go():
+        b = _bot(server, tmp_path)
+        b.quiet_now = lambda: False
+        b.ensure_sn = lambda: _async("INV1")
+        ctx = Ctx()
+        b.state.grid = "off"
+        for v, relay in ((0, None), (220, "Pull-in")):
+            rd = _reading(v, soc=50, batt=-500 if v else 600, relay=relay)
+            b.fetch = lambda *a, rd=rd, **k: _async(rd)
+            await b._poll(ctx)
+            for t in ctx.tasks:
+                await t
+            ctx.tasks.clear()
+        assert b.state.grid == "on" and ctx.bot.sent
+        assert not any("під'єднався" in t for _, t in ctx.bot.sent)
+        await b.deye.close()
+    asyncio.run(go())
