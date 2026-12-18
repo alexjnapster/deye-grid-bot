@@ -47,6 +47,7 @@ import settings
 from inbox import Inbox
 import control_log
 import charge_safety
+import grid_sense
 import charge_now as chargenow
 import charge_forecast
 import charge_presets
@@ -1165,6 +1166,51 @@ class GridBot:
             return False
         return True
 
+    @property
+    def gsense(self) -> grid_sense.GridSense:
+        g = getattr(self, "_gsense", None)
+        if g is None:
+            g = self._gsense = grid_sense.GridSense()
+        return g
+
+    def local_grid_veto(self) -> str | None:
+        """A step up waits while the home Wi-Fi feed is live and says neither on nor off (e.g. 60 V, or volts without
+        watts). A Wi-Fi feed that stopped (the Mac asleep) vetoes nothing: the cloud alone decides then."""
+        now = time.time()
+        g = self.gsense
+        if g.stale(now) or g.current(now) != "unknown":
+            return None
+        return "мережа за Wi-Fi: стан невідомий" if self.cfg.lang == "uk" else "grid on the home Wi-Fi: state unknown"
+
+    async def local_grid_sense(self, context, at: float, vals: dict) -> bool:
+        """Tri-state grid from the home Wi-Fi (grid_sense.py). A confirmed "off" (0 V and 0 W, twice) sends the
+        existing outage 5 A order at once instead of after the cloud's next minute; a confirmed "on" only polls (the
+        cloud still has to confirm before any step above 5 A). Disagreeing with the cloud for 3 min: logged, the
+        cloud wins. Returns True when it acted."""
+        now = time.time()
+        ch = self.gsense.feed(at, vals.get("GridVoltageL1L2"), vals.get("TotalGridPower"))
+        gap = self.gsense.disagreement(self.state.grid, now)
+        if gap >= grid_sense.DISAGREE_S and not getattr(self, "_gs_told", False):
+            self._gs_told = True
+            log.warning("Home Wi-Fi says the grid is %s, the cloud %s, for %d min: going by the cloud",
+                        self.gsense.current(now), self.state.grid, gap // 60)
+        elif gap == 0:
+            self._gs_told = False
+        if ch == "off" and self.state.grid == "on":
+            log.info("Home Wi-Fi: grid off confirmed (0 V, 0 W twice)")
+            if (self.cfg.charge_mode == "on" and self.ramp and not self.outage_keeps_max()
+                    and self._applied_amps is not None and int(self._applied_amps) > self.ramp.amps_for(0)):
+                self.ramp.grid_lost(0.0)                 # the same outage order the cloud's "off" would send
+                await self.apply_charge(context, Decision(0, self.ramp.amps_for(0), "outage", 0.0))
+            await self.poll(context)
+            return True
+        if ch == "on" and self.state.grid == "off":
+            log.info("Home Wi-Fi: grid on confirmed (%.0f V): polling the cloud to confirm",
+                     float(vals.get("GridVoltageL1L2") or 0))
+            await self.poll(context)
+            return True
+        return False
+
     async def local_tick(self, context) -> None:
         """Every 10 s: if the home Wi-Fi shows the grid changed, poll now instead of waiting a minute. While the
         charge is climbing, the Wi-Fi reading also counts for the hold, and a hold that is done polls at once (at
@@ -1174,6 +1220,11 @@ class GridBot:
             return
         self._local_seen = loc[0]
         now = time.time()
+        try:
+            if await self.local_grid_sense(context, loc[0], loc[1]):
+                return
+        except Exception as e:
+            log.debug("grid sense: %s", e)
         if self.cfg.charge_mode == "on" and getattr(self.cfg, "local_holds", "on") != "off":
             if self.local_hold_reading(loc[0], loc[1], now):
                 wait = getattr(self, "_step_wait", None)
@@ -4156,6 +4207,10 @@ class GridBot:
         if self.cfg.charge_mode != "on":               # test mode only reports the ramp; the policy guards real orders
             if d or (want - have >= 10 and at - self._applied_at >= 300):
                 await self.apply_charge(context, Decision(self.ramp.level, want, reason or "limit_up", v))
+            return
+        veto = self.local_grid_veto()
+        if veto:                                       # the home Wi-Fi sees something odd on the AC side: hold
+            self._step_wait = {"at": time.time(), "why": veto, "want": want, "have": have}
             return
         verdict, new, why = self.steps.decide("MAX_CHARGE_CURRENT", want, at if at > 1e9 else None)
         if verdict == "hold":
