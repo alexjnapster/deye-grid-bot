@@ -877,6 +877,7 @@ body.gl:not(.night) #g.solo { grid-template-columns: minmax(0,1fr) 0; column-gap
 .gbig.m { font-size: 96px; } .gbig.s { font-size: 80px; letter-spacing: -.045em; }
 .gmid { font-size: 44px; font-weight: 700; letter-spacing: -.028em; line-height: 1.04; }
 .gsub { font-size: 21px; font-weight: 520; color: var(--ink2); margin-top: 12px; line-height: 1.3; }
+.gnight { font-size: 17px; font-weight: 560; color: var(--ink2); margin-top: 10px; line-height: 1.3; text-wrap: pretty; }   /* batch 9: the night in one line */
 .gsub b { color: var(--ink); font-weight: 680; }
 /* charging check / house off: a calm amber note, never a red alarm (the bot's own words) */
 .gsub .chk { color: #ffc46b; font-weight: 640; } .gsub .chk::before { content: ''; display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #ffb340; box-shadow: 0 0 10px rgba(255,179,64,.8); margin: 0 9px 2px 2px; vertical-align: middle; }
@@ -1516,8 +1517,10 @@ const TI = {
   target: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="#ffb3ba" stroke-width="1.8"/><circle cx="12" cy="12" r="3" fill="#ffb3ba"/></svg>',
   q: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="#ffb3ba" stroke-width="1.8"/><path d="M9.8 9.6a2.3 2.3 0 1 1 3 2.2c-.6.3-.8.7-.8 1.4M12 16.4v.1" stroke="#ffb3ba" stroke-width="1.8" fill="none" stroke-linecap="round"/></svg>' };
 function threatList(a) {
-  const codes = (a.threat_codes || []).filter(c => TH[c]);
-  if (codes.length) return codes.map(c => ({ t: TH[c][0], i: TH[c][1] }));
+  // A code this page does not know yet is shown in words («загроза: new type»), never as snake_case or dropped.
+  const codes = (a.threat_codes || []).filter(Boolean);
+  if (codes.some(c => TH[c])) return codes.map(c => TH[c] ? { t: TH[c][0], i: TH[c][1] }
+    : { t: 'загроза: ' + String(c).replace(/[_-]+/g, ' ').trim().toLowerCase(), i: 'q' });
   // Older data: the reason as text, «💣 керовані авіабомби (КАБ), 🛩 ударні дрони (шахеди)».
   return String(a.threats || '').split(/\s*[,;]\s*/).map(x => x.replace(/^[^\p{L}\p{N}(]+/u, '').trim()).filter(Boolean).map(t => ({ t, i: 'q' }));
 }
@@ -1821,22 +1824,24 @@ const fWdS = fmt({ weekday: 'short' });
 function shortWhen(ts) { const d = dayDiff(ts); return d === 0 ? `Сьогодні ${hm(ts)}` : d === 1 ? `Завтра ${hm(ts)}` : d < 7 ? `${cap(fWd.format(new Date(ts * 1000)))} ${hm(ts)}` : fDM.format(new Date(ts * 1000)); }
 const esc = s => String(s || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 function renderCams() {
-  const cams = D.cams || [];
+  const cams = camList();
   document.body.classList.toggle('nocams', !cams.length);
   if (!cams.length) return;
   const box = $('cams');
   $('camDots').innerHTML = cams.length > 1 ? cams.map((c, i) => `<i class="${i === camIdx ? 'on' : ''}"></i>`).join('') : '';
   if (!camLive) camTick();
-  if (!camTimer) { camTimer = setInterval(() => { if (document.body.classList.contains('alert')) return; const n = (D.cams || []).length; if (!n) return; camIdx = (camIdx + 1) % n; try { showCam(); } catch (_) { camIdx = 0; } }, Math.max(8000, (D.cam_seconds || 15) * 1000 / Math.max(1, cams.length) * 2)); }
+  if (!camTimer) { camTimer = setInterval(() => { if (document.body.classList.contains('alert')) return; const n = camList().length; if (!n) return; camIdx = (camIdx + 1) % n; try { showCam(); } catch (_) { camIdx = 0; } }, Math.max(8000, (D.cam_seconds || 15) * 1000 / Math.max(1, cams.length) * 2)); }
 }
 function showCam() {
-  const cams = D.cams || []; if (!cams.length) return;
+  const cams = camList(); if (!cams.length) return;
   if (!(camIdx >= 0)) camIdx = 0;   // never NaN: the list can be empty for a moment
   const c = cams[camIdx % cams.length], box = $('cams'); if (!c) { camIdx = 0; return; }
   const ago = c.at ? Math.floor((Date.now() / 1000 - c.at) / 60) : 0;
   setT($('camName'), ago >= 2 ? `${c.name} · ${dur(ago * 60)} тому` : c.name);
   $('camDots').querySelectorAll('i').forEach((d, i) => d.classList.toggle('on', i === camIdx % cams.length));
-  if (!c.at) { $('camEmpty').textContent = c.error ? `${c.name}: ${c.error}` : `Підключаю ${c.name}…`; box.querySelectorAll('.frame').forEach(f => f.classList.remove('show')); return; }
+  if (!c.at) { $('camEmpty').textContent = c.error ? `${c.name}: ${c.error}` : `Підключаю ${c.name}…`; box.querySelectorAll('.frame').forEach(f => f.classList.remove('show'));
+    if (!(Date.now() - (camWarm[c.i] || 0) < 10000)) { camWarm[c.i] = Date.now(); fetch(`/cam/${c.i}.jpg?k=${encodeURIComponent(K)}&t=${Date.now()}`, { cache: 'no-store' }).catch(() => {}); }   // asks hubcast for a first snapshot
+    return; }
   setT($('camEmpty'), box.querySelector('.frame.show') ? '' : `${c.name} · завантажую кадр…`);
   if (camBusy) return;
   camBusy = true;
@@ -1865,14 +1870,14 @@ function showCam() {
     .catch(() => {})
     .finally(() => { clearTimeout(to); camBusy = false; });
 }
-const camURL = {}, camSize = {}; let camBusy = false, camLive = null;
-// live refresh of the shown camera: every 1.5 s while something moves, 3 s when the room is still
+const camURL = {}, camSize = {}, camWarm = {}; let camBusy = false, camLive = null;
+// home tile: snapshots (hubcast takes one about every 30 s while asked), so ask every 10 s; 1.5 s while motion is seen
 function camTick() {
-  const cams = D.cams || [], c = cams[camIdx % (cams.length || 1)];
+  const cams = camList(), c = cams[camIdx % (cams.length || 1)];
   const night = document.body.classList.contains('night') || document.body.classList.contains('viewing') && !document.body.classList.contains('v-cams');
   const h = new Date().getHours(); document.body.classList.toggle('dusk', h >= 21 || h < 7);
   if (c && !night) showCam();   // not gated on document.hidden: on the Hub it is 1 while the page is on screen
-  camLive = setTimeout(camTick, c && c.motion ? 1500 : 3000);
+  camLive = setTimeout(camTick, c && c.motion ? 1500 : 10000);
 }
 function renderNight() {
   const p = D.power, a = D.air, s = D.schedule;
@@ -1925,6 +1930,9 @@ function layBeacon() {
 }
 const beacon = on => fetch(`/api/tap?k=${encodeURIComponent(K)}&on=${encodeURIComponent(on)}`, { cache: 'no-store' }).catch(() => {});
 let downX = 0, downY = 0, downAt = 0;
+// A camera that has an error and no fresh frame is hidden (e.g. a stream served by the Mac while the Mac is off):
+// hubcast's info() clears `error` while frames are fresh, so `!c.error` = working or still connecting.
+const camList = () => (D && D.cams || []).filter(c => !c.error);
 const PAGES = ['main', 'power', 'weather', 'church', 'family', 'cams', 'music', 'timers'];
 const lastTouch = { x: 0, y: 0 };
 addEventListener('touchend', ev => { const t = ev.changedTouches && ev.changedTouches[0]; if (t) { lastTouch.x = t.clientX; lastTouch.y = t.clientY; } }, { passive: true, capture: true });
@@ -1937,7 +1945,7 @@ addEventListener('pointerup', ev => {
   if (doorShown && !(ev.target && ev.target.closest && ev.target.closest('#hnav'))) return doorDismiss();   // the doorbell card: any tap closes it (⌂ / 📌 still work)
   if (TV || !D || downSlider) return;
   if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.4 && Date.now() - downAt < 900) {   // a swipe: next / previous page
-    const have = PAGES.filter(p => (p !== 'cams' || (D.cams || []).some(c => c.at)) && (p !== 'church' || D.church) && (p !== 'family' || famHas()));
+    const have = PAGES.filter(p => (p !== 'cams' || camList().some(c => c.at)) && (p !== 'church' || D.church) && (p !== 'family' || famHas()));
     const i = Math.max(0, have.indexOf(view || 'main')), n = have[(i + (dx < 0 ? 1 : -1) + have.length) % have.length];
     beacon('swipe-' + n);
     return n === 'main' ? closeView() : openView(n, 30000, true);
@@ -1981,7 +1989,7 @@ function rotate() {
   if (NOROT || pinned || (view && view !== 'rot')) return;
   if (view) return closeView();
   if (holdMain()) return;
-  const avail = ROT.filter(v => v !== 'cams' || (D.cams || []).some(c => c.at)).filter(v => v !== 'church' || D.church).filter(v => v !== 'family' || famHas());
+  const avail = ROT.filter(v => v !== 'cams' || camList().some(c => c.at)).filter(v => v !== 'church' || D.church).filter(v => v !== 'family' || famHas());
   if (!avail.length) return;
   openView(avail[rotI++ % avail.length], ROT_MS - 600, false);
 }
@@ -2000,11 +2008,11 @@ function openView(kind, ms, tapped) {
 let viewKind = '', vCam = 0, vCamBusy = false;
 // Cameras: a stage and a strip of every camera. Each camera keeps its latest frame, decoded before it is shown,
 // so switching is instant with a crossfade, never a black flash. The shown
-// camera refreshes every 2 s, the others every 6 s.
+// camera streams (refreshes every 2 s), the others are snapshots (hubcast takes one about every 30 s; asked every 10 s).
 const camF = {}, camGot = {};
-function camFetch(i) {
+function camFetch(i, live) {   // live: the stage camera (hubcast keeps a stream open); otherwise a snapshot
   if (camF[i] && camF[i].busy) return Promise.resolve(); const f = camF[i] = camF[i] || {}; f.busy = true;
-  return fetch(`/cam/${i}.jpg?k=${encodeURIComponent(K)}&t=${Date.now()}`, { cache: 'no-store' }).then(r => r.ok ? r.blob() : Promise.reject())
+  return fetch(`/cam/${i}.jpg?k=${encodeURIComponent(K)}${live ? '&live=1' : ''}&t=${Date.now()}`, { cache: 'no-store' }).then(r => r.ok ? r.blob() : Promise.reject())
     .then(b => { const u = URL.createObjectURL(b), im = new Image(); im.src = u;   // decoded before it is shown: no half-drawn frame
       return (im.decode ? im.decode() : Promise.resolve()).catch(() => {}).then(() => {
         if (f.u) setTimeout(((o) => () => URL.revokeObjectURL(o))(f.u), 1500); f.u = u; camGot[i] = Date.now(); camPaint(i); }); })
@@ -2077,8 +2085,8 @@ function liveStop() {
 }
 function liveFail(why) { const i = LC.i; beacon('live-fail-' + String(why).slice(0, 20)); liveStop(); if (i != null) LC.fail[i] = Date.now(); liveCtl(); if (viewKind === 'cams' && view) camFetch(vCam); }
 function drawCamsView(v, refresh) {
-  const cams = (D.cams || []).filter(c => c.at); if (!cams.length) return closeView();
-  if (!refresh) { const all = D.cams || [], c0 = all[camIdx % (all.length || 1)]; if (c0 && c0.at) vCam = c0.i; }   // the camera the home tile was showing
+  const cams = camList().filter(c => c.at); if (!cams.length) return closeView();
+  if (!refresh) { const all = camList(), c0 = all[camIdx % (all.length || 1)]; if (c0 && c0.at) vCam = c0.i; }   // the camera the home tile was showing
   if (!cams.some(c => c.i === vCam)) vCam = cams[0].i;
   if (!refresh || !v.querySelector('.vcw')) {
     v.innerHTML = `<div class="vcw"><div class="vstage" id="vstage" data-act="vcam-next"><i class="ly on"></i><i class="ly"></i><video id="vlive" muted playsinline autoplay></video><div class="vlc" id="vlc"></div>
@@ -2089,15 +2097,15 @@ function drawCamsView(v, refresh) {
   const c = cams.find(x => x.i === vCam) || cams[0];
   setT($('vcn'), c.name); v.querySelectorAll('.vthumbs .th').forEach(t => t.classList.toggle('on', +t.dataset.n === vCam));
   camPaint(vCam); liveSync(); camAge();
-  const t = Date.now(); if (!liveOn()) camFetch(vCam);
-  cams.forEach(x => { if (x.i !== vCam && t - (camGot[x.i] || 0) > 6000) camFetch(x.i); });
+  const t = Date.now(); if (!liveOn()) camFetch(vCam, true);
+  cams.forEach(x => { if (x.i !== vCam && t - (camGot[x.i] || 0) > 10000) camFetch(x.i); });
 }
-function camGo(n) { const cams = (D.cams || []).filter(c => c.at); if (!cams.length) return;
+function camGo(n) { const cams = camList().filter(c => c.at); if (!cams.length) return;
   if (n === 'next') { const k = cams.findIndex(c => c.i === vCam); n = cams[(k + 1) % cams.length].i; }
   vCam = +n; beacon('cam-' + vCam); drawCamsView($('vin'), true); }
 // ⌂ and 📌: home is one tap (or a swipe down from the top edge) from anywhere; the pin keeps the current screen
 let pinned = (() => { try { return sessionStorage.getItem('pin') === '1'; } catch (e) { return false; } })(), hnavWas = '';
-const sbtns = () => DOCK.filter(([k]) => (k !== 'cams' || (D && D.cams || []).some(c => c.at)) && (k !== 'family' || famHas()) && (k !== 'church' || (D && D.church)))
+const sbtns = () => DOCK.filter(([k]) => (k !== 'cams' || camList().some(c => c.at)) && (k !== 'family' || famHas()) && (k !== 'church' || (D && D.church)))
   .map(([k, i, n]) => `<div class="sbtn" data-act="g-open" data-k="${k}">${ico(i, 22)}${n}</div>`).join('');
 function vdockSync() {   // the page's coloured row: built once per set of sections, the lit button follows the page
   const d = $('vdock'); if (!d || !GL) return;
@@ -2977,7 +2985,7 @@ function gBatt(p, amber) {
 const tile = (k, icon, v, s, act) => `<div class="gtile glass" data-act="g-open" data-k="${act}"><i class="chev"></i><div class="gk">${ico(icon, 15)}${esc(k)}</div><div class="v">${esc(v)}</div><div class="s">${esc(s)}</div></div>`;
 function gTiles(st, now) {
   const p = D.power || {}, w = D.weather || {}, out = [];
-  const nx = txt('next').replace(/^Наступне відключення\s*/, '') || '—';
+  const nx = txt('next').replace(/^Наступне відключення\s*/, '').replace(/\s*·\s*через [^·]*/, '') || '—';   // the countdown is the tile's own line (batch 9: was shown twice in the last hour)
   if (st === 'outage') {
     out.push(tile('Дім споживає', 'bolt', kw(p.load_w), D.smart && D.smart.appliance_hint && D.smart.appliance_hint.kind !== 'go' ? D.smart.appliance_hint.text : 'вимикайте зайве — додасть часу', 'power'));
     out.push(tile('Не вмикайте', 'boltoff', 'Пральку, праску', 'поки світла немає', 'power'));
@@ -2988,6 +2996,20 @@ function gTiles(st, now) {
   if (out.length < 3 && famHas()) out.push(tile('Громада', 'people', 'Святкуємо разом', 'дні народження й молитви', 'family'));
   if (out.length < 3 && st !== 'outage') { const p = D.power || {}, rd = (D.smart || {}).readiness; out.push(tile('Батарея', 'batt', `${Math.round(p.soc || 0)}%`, rd && rd.hours ? `якщо світло зникне — ${dur(rd.hours * 3600)}` : txt('left'), 'power')); }
   return out.slice(0, 3).join('');
+}
+// The night in one line for the morning card (batch 9): outages between 22:00 and 06:00, the battery's low point, and the
+// alerts of the last 24 h from the bot's alert history. Only what the data shows; nothing when it does not cover the night.
+function nightSum() {
+  const [h, m] = fTime.format(new Date()).split(':').map(Number), now = Date.now() / 1000;
+  const end = now - (h * 60 + m - 360) * 60, start = end - 8 * 3600, hs = D.history || {}, bits = [];
+  const pts = (hs.points || []).filter(x => x[0] >= start && x[0] <= end && x[2] != null);
+  if (!pts.length) return '';
+  const offs = (hs.off_spans || []).map(([a, b]) => [Math.max(a, start), Math.min(b || now, end)]).filter(([a, b]) => b > a + 300);
+  bits.push(offs.length ? `світло зникало ${offs.length} ${plural(offs.length, 'раз', 'рази', 'разів')}, ${dur(offs.reduce((t, [a, b]) => t + b - a, 0))}` : 'світло було всю ніч');
+  const lo = pts.reduce((a, b) => b[2] < a[2] ? b : a);
+  bits.push(`батарея мін. ${Math.round(lo[2])}% о ${hm(lo[0])}`);
+  const ah = D.air && D.air.hist; if (ah && ah.count_24h) bits.push(`тривог за добу ${ah.count_24h}, ${String(ah.hours_24h).replace('.', ',')} год`);
+  return 'Уночі ' + bits.join(' · ');
 }
 function gHero(st, now) {
   const p = D.power || {}, sm = D.smart || {};
@@ -3030,7 +3052,8 @@ function gHero(st, now) {
   if (st === 'morning') {
     const today = (D.schedule || {}).today || [], mb = sm.morning_brief;
     const head = mb && mb.text ? String(mb.text).split('\n')[0] : today.length ? `Сьогодні ${today.length} ${plural(today.length, 'відключення', 'відключення', 'відключень')}` : 'Сьогодні без відключень';
-    return `<div class="gk">Доброго ранку</div><div><div class="gmid">${esc(head)}</div><div class="gsub">${today.length ? spans(today).join(' · ') : 'світло за графіком увесь день'}</div></div>${gBatt(p)}`;
+    const ns = nightSum();
+    return `<div class="gk">Доброго ранку</div><div><div class="gmid">${esc(head)}</div><div class="gsub">${today.length ? spans(today).join(' · ') : 'світло за графіком увесь день'}</div>${ns ? `<div class="gnight">${esc(ns)}</div>` : ''}</div>${gBatt(p)}`;
   }
   if (st === 'evening') {
     const tm = (D.schedule || {}).tomorrow || [], pts = (sm.soc_forecast && sm.soc_forecast.points) || [];
@@ -3238,7 +3261,7 @@ function renderGlance(force) {
     requestAnimationFrame(() => { const nw = document.querySelector('#gRib .now'), nm = nw && nw.querySelector('.nm'); if (!nm) return;   // the text steps down until it fits (never cut)
       const over = () => nm.scrollHeight > nw.clientHeight - 6; if (over()) { nw.classList.add('t1'); if (over()) nw.classList.add('t2'); } });
     const tq = gTimers().filter(t => t.state !== 'ring').sort((a, b) => tLeft(a) - tLeft(b))[0];
-    $('gDock').innerHTML = (!rib && tq ? `<div class="sbtn tmd" data-act="g-open" data-k="timers">${ico('timer', 22)}<span>${esc(tq.name)}</span><b class="gtl" data-id="${tq.id}">${tfmt(tLeft(tq))}</b></div>` : '') + DOCK.filter(([k]) => (k !== 'cams' || (D.cams || []).some(c => c.at)) && (k !== 'family' || famHas()) && (k !== 'church' || D.church))
+    $('gDock').innerHTML = (!rib && tq ? `<div class="sbtn tmd" data-act="g-open" data-k="timers">${ico('timer', 22)}<span>${esc(tq.name)}</span><b class="gtl" data-id="${tq.id}">${tfmt(tLeft(tq))}</b></div>` : '') + DOCK.filter(([k]) => (k !== 'cams' || camList().some(c => c.at)) && (k !== 'family' || famHas()) && (k !== 'church' || D.church))
       .filter(([k]) => !(tq && !rib && k === 'timers')).map(([k, i, n]) => `<div class="sbtn" data-act="g-open" data-k="${k}">${ico(i, 22)}${n}</div>`).join('');
     const nd = $('nDock'); if (nd) nd.innerHTML = sbtns();
   }

@@ -1331,7 +1331,10 @@ def air_view(live: Dict[str, Any]) -> Dict[str, Any]:
             # yellow details and the history, when the bot gives them (absent → the page behaves as before)
             "warn": a.get("warn") if isinstance(a.get("warn"), dict) else None, "warn_text": a.get("warn_text") or "",
             "threat_items": [t for t in (a.get("threat_items") or []) if isinstance(t, dict)][:8],
-            "last_end": ((a.get("history") or {}).get("last_end") if isinstance(a.get("history"), dict) else None)}
+            "last_end": ((a.get("history") or {}).get("last_end") if isinstance(a.get("history"), dict) else None),
+            # the bot's alert history in numbers (batch 9: the morning card sums up the night): counts and hours only
+            "hist": {k: v for k, v in (a.get("history") or {}).items() if k in ("count_24h", "hours_24h", "count_7d", "hours_7d")
+                     and isinstance(v, (int, float))} if isinstance(a.get("history"), dict) else None}
 
 
 # --------------------------------------------------------------- fetchers ----
@@ -2005,16 +2008,59 @@ class Doorbell:
                 time.sleep(2 if fails < 30 else 10)
 
 
+class _TimedErrors(dict):
+    """errors[i] = text, remembering when; an old error stops hiding a camera, so screens ask again and it retries."""
+
+    def __init__(self):
+        super().__init__()
+        self.at: Dict[Any, float] = {}
+
+    def __setitem__(self, k, v):
+        self.at[k] = time.time()
+        super().__setitem__(k, v)
+
+    def recent(self, k, within: float = 300.0) -> Optional[str]:
+        v = self.get(k)
+        return v if v and time.time() - self.at.get(k, 0.0) < within else None
+
+
 class Cameras:
-    """Grabs one JPEG frame per camera with ffmpeg, only while someone is looking."""
+    """Camera pictures on request, per camera (2026-12-18, owner: "frames, not streams, until you click the camera").
+
+    - A snapshot camera: whoever shows it asks /cam/N.jpg; while it is asked (last 90 s) hubcast takes one snapshot
+      about every HUB_CAM_SNAP_SECONDS (30 s): connect, first keyframe, close. Measured on the Orange Pi with Tapo
+      stream2: one snapshot = 1.35 CPU-s; a keyframe-only stream = 0.12 CPU-s per second. So above ~11 s between
+      pictures a snapshot is cheaper than keeping a stream open.
+    - A live camera: the one on the Hub's camera stage asks /cam/N.jpg?live=1; that keeps an ffmpeg session open
+      (keyframes only, 1 fps) for 20 s after the last ask, with the motion score.
+    - Nothing else wakes a camera: /api/hub polls (TV agent, watchdogs, the Mac widget) no longer do.
+    Real live video (full frame rate, sound) stays go2rtc via livelan, on a tap, on the home network.
+    """
+
+    LIVE_HOLD = 20.0      # a live camera keeps streaming this long after its last ?live=1 ask
+    ASKED_HOLD = 90.0     # a snapshot camera keeps getting fresh pictures this long after its last ask
 
     def __init__(self, cfg: Cfg):
         self.cfg = cfg
         self.frames: Dict[int, Tuple[bytes, float]] = {}
-        self.errors: Dict[int, str] = {}
-        self.wanted_until = 0.0
+        self.errors: Dict[int, str] = _TimedErrors()
+        self.wanted_until = 0.0          # HUB_CAM_ONESHOT mode only
+        self.live_until: Dict[int, float] = {}
+        self.asked: Dict[int, float] = {}
+        self.snap_fail_until: Dict[int, float] = {}
+        self.snap_every = float(os.environ.get("HUB_CAM_SNAP_SECONDS", "30") or 30)
         self.ffmpeg = shutil.which("ffmpeg") or next(
             (p for p in ("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg") if Path(p).exists()), None)
+
+    def ask(self, i: int, live: bool = False) -> None:
+        """Someone shows camera i (the /cam/N.jpg handler)."""
+        now = time.time()
+        self.asked[i] = now
+        if live:
+            self.live_until[i] = now + self.LIVE_HOLD
+
+    def is_live(self, i: int) -> bool:
+        return time.time() < self.live_until.get(i, 0.0)
 
     def info(self) -> List[Dict[str, Any]]:
         out = []
@@ -2023,7 +2069,7 @@ class Cameras:
             out.append({"i": i, "name": name, "at": f[1] if f else None,
                         "motion": time.time() - self.motion.get(i, 0) < 12,
                         "error": None if f and time.time() - f[1] < 120 else
-                        (self.errors.get(i) or ("немає ffmpeg" if not self.ffmpeg else None))})
+                        (self.errors.recent(i) or ("немає ffmpeg" if not self.ffmpeg else None))})
         return out
 
     @staticmethod
@@ -2083,12 +2129,31 @@ class Cameras:
         lport = lst.getsockname()[1]
         return f"{m.group(1)}{m.group(2) or ''}127.0.0.1:{lport}{m.group(5) or ''}", lst
 
+    def snap_round(self) -> None:
+        now = time.time()
+        if not (self.cfg.cameras and self.ffmpeg):
+            return
+        last_ask = max(self.asked.values(), default=0.0)
+        if self.frames and now - last_ask > 600:
+            self.frames.clear()  # nobody looking for 10 min: drop the pictures
+            return
+        for i, (_, url) in enumerate(self.cfg.cameras):
+            if now - self.asked.get(i, 0.0) > self.ASKED_HOLD or self.is_live(i) or now < self.snap_fail_until.get(i, 0.0):
+                continue
+            f = self.frames.get(i)
+            if f and now - f[1] < self.snap_every:
+                continue
+            self.grab(i, url)
+            if self.frames.get(i) is f:   # no new picture: back off so a dead camera is not dialled every second
+                self.snap_fail_until[i] = time.time() + min(300.0, self.snap_every * 2)
+            return   # one snapshot per round: the next camera waits a second, CPU stays flat
+
     def grab(self, i: int, url: str) -> None:
         why: Dict[str, str] = {}
         url, lst = self._relay(url, why)
         cmd = [self.ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp",
-               "-timeout", "10000000", "-i", url,
-               "-frames:v", "1", "-an", "-vf", "scale=720:-2", "-q:v", "4", "-f", "image2", "pipe:1"]
+               "-timeout", "10000000", "-skip_frame", "nokey", "-i", url,
+               "-frames:v", "1", "-an", "-vf", "scale='min(720,iw)':-2", "-q:v", "4", "-f", "image2", "pipe:1"]
         p = None
         try:
             p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -2117,6 +2182,9 @@ class Cameras:
                 except OSError:
                     pass
 
+    # CPU (2026-12-18): decode keyframes only (-skip_frame nokey; Tapo stream2 has one every 2 s, so the 1 fps
+    # output repeats each for 2 s and motion is judged every 2 s) and never upscale (stream2 is 640×360). About half
+    # the ffmpeg CPU per camera, measured with the same command on the kitchen stream.
     # One steady RTSP session per camera while a screen looks (2026-12-14): ffmpeg keeps stream2 open through the
     # in-process relay, writes a JPEG each second to stdout and a 32×18 grey thumbnail to fd 3. The thumbnails give a
     # cheap motion score; the page refreshes faster while something moves. A dropped camera keeps its last frame and
@@ -2126,15 +2194,15 @@ class Cameras:
     def stream(self, i: int, url: str) -> None:
         backoff = 5.0
         while True:
-            if not (self.cfg.cameras and self.ffmpeg and time.time() < self.wanted_until):
+            if not (self.cfg.cameras and self.ffmpeg and self.is_live(i)):
                 time.sleep(2)
                 continue
             why: Dict[str, str] = {}
             rurl, lst = self._relay(url, why)
             rfd, wfd = os.pipe()
             cmd = [self.ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp",
-                   "-timeout", "10000000", "-i", rurl, "-an",
-                   "-map", "0:v", "-vf", "fps=1,scale=720:-2", "-c:v", "mjpeg", "-q:v", "5", "-f", "image2pipe", "pipe:1",
+                   "-timeout", "10000000", "-skip_frame", "nokey", "-i", rurl, "-an",
+                   "-map", "0:v", "-vf", "fps=1,scale='min(720,iw)':-2", "-c:v", "mjpeg", "-q:v", "5", "-f", "image2pipe", "pipe:1",
                    "-map", "0:v", "-vf", "fps=1,scale=32:18,format=gray", "-f", "rawvideo", f"pipe:{wfd}"]
             p = None
             started = time.time()
@@ -2161,7 +2229,7 @@ class Cameras:
                                 buf = b""
                 threading.Thread(target=thumbs, daemon=True).start()
                 buf = b""
-                while p.poll() is None and time.time() < self.wanted_until:
+                while p.poll() is None and self.is_live(i):
                     d = p.stdout.read1(65536) if hasattr(p.stdout, "read1") else p.stdout.read(65536)
                     if not d:
                         break
@@ -2205,7 +2273,7 @@ class Cameras:
                         lst.close()
                     except OSError:
                         pass
-            if time.time() < self.wanted_until:   # dropped while wanted: wait, then reconnect
+            if self.is_live(i):   # dropped while wanted: wait, then reconnect
                 if time.time() - started > 120:
                     backoff = 5.0
                 time.sleep(backoff)
@@ -2215,16 +2283,18 @@ class Cameras:
         if os.environ.get("HUB_CAM_ONESHOT") != "1":
             for i, (_, url) in enumerate(self.cfg.cameras):
                 threading.Thread(target=self.stream, args=(i, url), daemon=True, name=f"cam{i}").start()
-            while True:
-                if self.frames and time.time() > self.wanted_until + 600:
-                    self.frames.clear()  # nobody looking for 10 min: drop the pictures
-                time.sleep(15)
+            while True:   # snapshots: one at a time, only for cameras someone shows and that are not streaming
+                try:
+                    self.snap_round()
+                except Exception as e:  # never let the camera thread die
+                    log.warning("cameras: %s", e)
+                time.sleep(1)
         while True:  # one thread, one grab at a time: grabs never overlap
             try:
-                if self.cfg.cameras and self.ffmpeg and time.time() < self.wanted_until:
+                if self.cfg.cameras and self.ffmpeg and time.time() - max(self.asked.values(), default=0.0) < self.ASKED_HOLD:
                     for i, (_, url) in enumerate(self.cfg.cameras):
                         self.grab(i, url)
-                elif self.frames and time.time() > self.wanted_until + 600:
+                elif self.frames and time.time() - max(self.asked.values(), default=0.0) > 600:
                     self.frames.clear()  # nobody looking for 10 min: drop the pictures
             except Exception as e:  # never let the camera thread die
                 log.warning("cameras: %s", e)
@@ -2389,7 +2459,7 @@ class Hub:
     def payload_bytes(self, tv: bool = False) -> Tuple[bytes, bytes]:
         """JSON and its gzip, built at most once every 3 s however many clients poll."""
         now = time.time()
-        self.cams.wanted_until = now + 75
+        self.cams.wanted_until = now + 75   # read only by the server's RemoteCams and HUB_CAM_ONESHOT: home cameras wait for /cam asks
         self.mark_stations(now)
         at, raw, gz = self._payload.get(tv, (0.0, b"", b""))
         if now - at < 3 and raw:
@@ -2437,7 +2507,7 @@ class Hub:
     def payload(self) -> Dict[str, Any]:
         now, t = time.time(), now_local()
         live = self.live()
-        self.cams.wanted_until = now + 75
+        self.cams.wanted_until = now + 75   # see payload_bytes
         self.door.wanted_until = now + 15
         return {
             "now": now, "tz": "Europe/Kyiv", "night": in_quiet(self.cfg.quiet, t),
@@ -2942,6 +3012,9 @@ def make_handler(hub: Hub, key: str):
                 return self._send(200, f[0], "image/jpeg", {"Cache-Control": "no-store"}) if f else self._send(404, b"", "image/jpeg")
             m = re.fullmatch(r"/cam/(\d+)\.jpg", u.path)
             if m:
+                ask = getattr(hub.cams, "ask", None)
+                if ask:
+                    ask(int(m.group(1)), live=(q.get("live") or [""])[0] == "1")
                 f = hub.cams.frames.get(int(m.group(1)))
                 if f:
                     return self._send(200, f[0], "image/jpeg")

@@ -90,10 +90,15 @@ def test_quick_words():
     assert m("привіт") is None and m("") is None
 
 
-def test_low_soc_hold_is_off_by_default_and_caps_at_shutdown(tmp_path):
+def test_low_soc_hold_is_on_by_default_and_caps_at_shutdown(tmp_path):
+    # owner 2026-12-18 11:21: on by default; an explicit "off" is saved and stays off
     p = cp.Presets(tmp_path / "p.json", KYIV)
+    assert p.load()["low_soc_hold"] is True
+    assert p.cap_amps(0, 52, soc=12, shutdown=15) == 5
+    p.set_low_soc_hold(False)
     assert p.load()["low_soc_hold"] is False
     assert p.cap_amps(0, 52, soc=12, shutdown=15) is None              # off: no cap
+    assert cp.Presets(tmp_path / "p.json", KYIV).load()["low_soc_hold"] is False   # stays off after a restart
     p.set_low_soc_hold(True)
     assert p.cap_amps(0, 52, soc=12, shutdown=15) == 5
     assert p.cap_amps(0, 52, soc=16, shutdown=15) is None              # above the shutdown %: the normal climb
@@ -144,6 +149,7 @@ def test_low_soc_hold_button_owner_only_and_steer_holds_5_a(server, tmp_path):
 
     async def go():
         b = _live_bot(server, tmp_path)
+        b.presets.set_low_soc_hold(False)
         await b.on_preset(U("cp:lowsoc:on", 999), None)
         assert b.presets.load()["low_soc_hold"] is False
         await b.on_preset(U("cp:lowsoc:on", 1), None)

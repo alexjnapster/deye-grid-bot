@@ -75,7 +75,12 @@ enum Snapshot {
                 ("chart", .main, .chart), ("stats", .main, .stats), ("charge", .main, .charge),
                 ("settings", .settings, .chart), ("botsettings", .bot, .chart),
             ]
+            UserDefaults.standard.set(false, forKey: "panel.detailsOpen")
             for scheme in ["light", "dark"] {
+                MainPage.detailsForced = false   // the page as it opens: details folded
+                await capture(PanelView(page: .main, tab: .chart).environmentObject(store),
+                              dark: scheme == "dark", to: out.appendingPathComponent("energy-main-\(scheme).png"))
+                MainPage.detailsForced = true
                 for (name, page, tab) in shots {
                     await capture(PanelView(page: page, tab: tab).environmentObject(store),
                                   dark: scheme == "dark", to: out.appendingPathComponent("energy-\(name)-\(scheme).png"))

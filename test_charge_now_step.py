@@ -53,3 +53,22 @@ def test_cancel_goes_back_to_5_a(server, tmp_path):
         assert b.steps.step_a == 5
         await b.deye.close()
     asyncio.run(go())
+
+
+
+def test_the_automatic_low_soc_request_climbs_gently(server, tmp_path):
+    """Server log 2026-12-18 10:53: the low-SOC reserve's own request (14%) went 5 -> 20 -> 30 A; it says "gentle"."""
+    async def go():
+        b = _live_bot(server, tmp_path)
+        _fakes(b, [])
+        b.state.grid = "on"
+        b._cache = (time.time(), _good())
+        b.charge_now_request(60, "auto")
+        b.charge_now_tick(_good())
+        assert b.charge_now_live()["status"] in ("active", "confirmed") and b.charge_now_step() == 5
+        b.charge_now_cancel("telegram")
+        b.charge_now_request(60, "telegram")
+        b.charge_now_tick(_good())
+        assert b.charge_now_step() == 15
+        await b.deye.close()
+    asyncio.run(go())

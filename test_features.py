@@ -3,6 +3,8 @@ hints, schedule accuracy, morning brief, family links, unusable-grid detection a
 from __future__ import annotations
 
 import asyncio
+
+import pytest
 import json
 import sqlite3
 import time
@@ -606,7 +608,7 @@ def test_max_a_charge_is_read_back_and_resent(server, tmp_path):
         b._verify_seq += 1
         await b.verify_max(ctx, 10, b._verify_seq)
         assert not b._max_verified["ok"] and b._applied_amps is None
-        assert "не прийняв Max A Charge = 10" in ctx.bot.sent[-1][1]
+        assert "не прийняв ліміт заряду 10 А" in ctx.bot.sent[-1][1]      # copy 2026-12-18: no "Max A Charge"
         # a failed command is retried on the next reading
         async def boom(sn, param, value):
             raise RuntimeError("Deye down")
@@ -1775,10 +1777,14 @@ def test_attack_pattern_and_temperature_slope():
     assert smart.temp_slope(days[:3]) is None
 
 
-def test_evening_outlook_button_and_quick_answer(server, tmp_path):
+@pytest.mark.parametrize("hour", [1, 6, 9, 12, 15, 17, 19, 21, 23])   # 06:20: a 40-min "until morning" window
+def test_evening_outlook_button_and_quick_answer(server, tmp_path, monkeypatch, hour):
+    """Pinned to fixed clocks (it used to depend on the time of day it ran)."""
     from datetime import datetime as _dt, timedelta as _td
     b = _bot(server, tmp_path)
     tz = b.cfg.tz
+    fixed = _dt.now(tz).replace(hour=hour, minute=20, second=0, microsecond=0).timestamp()
+    monkeypatch.setattr(bot.time, "time", lambda: fixed)
     noon = _dt.now(tz).replace(hour=12, minute=0, second=0, microsecond=0).timestamp()
     s, e, night = b.evening_window(noon)
     assert not night and _dt.fromtimestamp(s, tz).hour == 17 and e - s == 14 * 3600
@@ -1788,7 +1794,8 @@ def test_evening_outlook_button_and_quick_answer(server, tmp_path):
     b._cache = (time.monotonic(), _reading(225, soc=90, batt=-1000, load=800))
     b.state.grid = "on"
     s, e, _ = b.evening_window(now)
-    cut = (max(now + 1800, s + 3600), max(now + 1800, s + 3600) + 3 * 3600)
+    start = max(now, s) + min(1800, (e - max(now, s)) / 2)      # inside the window even when it is short (06:20)
+    cut = (start, start + 3 * 3600)
     b.outage_prediction = lambda: {"cuts": [{"start": cut[0], "end": cut[1], "confidence": 19}], "unplanned": [], "history": 14}
     b.planned_off = lambda a, z: [cut]
     b.sched = _Sched({})
@@ -2343,3 +2350,54 @@ def test_air_matches_oblast_by_title_when_uid_is_the_locations_own():
     ]
     h = airalert.history_summary(hist, "9", "Дніпро", now)
     assert h["count_24h"] == 1 and h["count_7d"] == 2 and h["count_30d"] == 2
+
+
+# ---- air alerts: every threat type in words, never raw snake_case (2026-12-18) -------------------------------------
+def test_air_threat_names_cover_every_type_and_never_show_a_raw_code():
+    import re
+    import airalert
+    documented = ["drones", "ballistic_missiles", "cruise_missiles", "unspecified_missiles", "guided_aerial_bombs",
+                  "strategic_aircraft_activity", "tactic_aircraft_activity", "mig31k_departure", "air_defense",
+                  "recon_drones", "unknown"]
+    aliases = ["shahed", "uav", "missiles", "ballistic", "kab", "aviation", "artillery", "recon", "mig31k"]
+    for code in documented + aliases:
+        assert code in airalert.THREATS_UK and code in airalert.THREATS_EN, code
+    assert airalert.threat_name("unspecified_missiles", "uk") == "ракети"
+    assert airalert.threat_name("unspecified_missiles", "en") == "missiles"
+    assert airalert.threat_name("drones", "uk") == "ударні дрони (шахеди)"
+    assert airalert.threat_name("guided_aerial_bombs", "uk") == "керовані авіабомби (КАБ)"
+    # an unknown code: a generic word plus the code as words
+    assert airalert.threat_name("hypersonic_glide_vehicle", "uk") == "загроза: hypersonic glide vehicle"
+    assert airalert.threat_name("hypersonic_glide_vehicle", "en") == "threat: hypersonic glide vehicle"
+    assert airalert.threat_name("", "uk") == "невідома загроза"
+    # callers that write names.get(code, code) (bot.py) get words too
+    assert airalert.THREATS_UK.get("new_thing", "new_thing") == "загроза: new thing"
+    text = airalert.threat_text(["unspecified_missiles", "new_thing"], "uk")
+    assert "ракети" in text and "загроза: new thing" in text and not re.search(r"\w_\w", text)
+    assert "unspecified" not in airalert.threat_text(["unspecified_missiles"], "en")
+
+
+def test_air_threat_items_carry_translated_names():
+    import airalert
+    from datetime import datetime, timezone
+    now = datetime(2026, 12, 18, 3, 30, tzinfo=timezone.utc).timestamp()
+    recs = [_rec(1, "м. Дніпро", "city", "red",
+                 [{"id": 78, "threat_type": "unspecified_missiles", "level": "red", "started_at": "2026-12-18T03:18:13Z"},
+                  {"id": 79, "threat_type": "brand_new_type", "level": "yellow", "started_at": "2026-12-18T03:19:00Z"}],
+                 started="2026-12-18T03:18:13Z")]
+    st = airalert.summarize(recs, "9", "Дніпро", now)
+    items = {i["type"]: i for i in st.threat_items}
+    assert items["unspecified_missiles"]["name"] == "ракети" and items["unspecified_missiles"]["name_en"] == "missiles"
+    assert items["brand_new_type"]["name"] == "загроза: brand new type"
+    assert st.threats == ["unspecified_missiles"] and "ракети" in airalert.threat_text(st.threats, "uk")
+    assert st.as_dict()["threat_items"][0]["name"]
+
+
+def test_widget_threat_words_never_raw():
+    import importlib.util, pathlib
+    spec = importlib.util.spec_from_file_location("cloud_widget", pathlib.Path(__file__).parent / "cloud" / "widget.py")
+    w = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(w)
+    assert w.threat_word("unspecified_missiles") == "ракети"
+    assert w.threat_word("ballistic_missiles") == "балістика"
+    assert w.threat_word("brand_new_type") == "загроза: brand new type"

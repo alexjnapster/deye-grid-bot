@@ -33,6 +33,9 @@ drive-outbox/
 screenshots/
 screens-*/
 .venv/
+.venv
+# ^ also the symlink tools/worktree.sh puts in each working copy: ".venv/" alone misses a symlink, so `done`
+#   refused to remove merged copies ("contains untracked files") and they piled up
 __pycache__/
 *.pyc
 .pytest_cache/

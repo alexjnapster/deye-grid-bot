@@ -42,7 +42,30 @@ NEPTUN_TYPES = {"uav": "drones", "recon": "recon_drones", "missile": "cruise_mis
                 "unknown": "unknown"}
 SOURCE_NAMES = {"alerts.in.ua": "alerts.in.ua", "ukrainealarm": "Ukraine Alarm", "ubilling": "ubilling (резерв)"}
 
-THREATS_UK = {
+def humanize_threat(code: str, lang: str) -> str:
+    """A threat type no map knows yet, said as words, never as snake_case: «загроза: some new type»."""
+    words = " ".join(str(code or "").replace("_", " ").replace("-", " ").split()).lower()
+    if not words or words == "unknown":
+        return "невідома загроза" if lang == "uk" else "unknown threat"
+    return ("загроза: " if lang == "uk" else "threat: ") + words
+
+
+class _ThreatNames(dict):
+    """A threat map whose .get() never returns a raw code: callers write names.get(code, code)
+    (bot.py too), so an unknown code becomes humanize_threat() instead of «unspecified_missiles»."""
+    def __init__(self, lang: str, *a, **kw):
+        super().__init__(*a, **kw)
+        self.lang = lang
+
+    def get(self, key, default=None):  # noqa: D401 - the default is ignored on purpose (it is the raw code)
+        if key in self:
+            return self[key]
+        return humanize_threat(key, self.lang)
+
+
+# Every threat_type alerts.in.ua documents (devs.alerts.in.ua), what the server saw (unspecified_missiles,
+# Dec 2026), and the short codes of other sources (NEPTUN, the widget, the Mac app) so no screen shows a raw code.
+THREATS_UK = _ThreatNames("uk", {
     "drones": "ударні дрони (шахеди)",
     "ballistic_missiles": "балістичні ракети",
     "cruise_missiles": "крилаті ракети",
@@ -54,8 +77,16 @@ THREATS_UK = {
     "air_defense": "робота ППО",
     "recon_drones": "розвідувальні дрони",
     "unknown": "невідома загроза",
-}
-THREATS_EN = {
+    # aliases: other sources' and older codes
+    "shahed": "ударні дрони (шахеди)", "shaheds": "ударні дрони (шахеди)", "uav": "ударні дрони (шахеди)",
+    "missiles": "ракети", "missile": "ракети", "rockets": "ракети",
+    "ballistic": "балістичні ракети", "ballistic_missile": "балістичні ракети",
+    "cruise": "крилаті ракети", "cruise_missile": "крилаті ракети",
+    "kab": "керовані авіабомби (КАБ)", "kabs": "керовані авіабомби (КАБ)", "guided_bombs": "керовані авіабомби (КАБ)",
+    "aviation": "активність авіації", "aircraft_activity": "активність авіації", "mig31k": "зліт МіГ-31К (кинджали)",
+    "recon": "розвідувальні дрони", "artillery": "артобстріл", "artillery_shelling": "артобстріл",
+})
+THREATS_EN = _ThreatNames("en", {
     "drones": "attack drones (Shahed)",
     "ballistic_missiles": "ballistic missiles",
     "cruise_missiles": "cruise missiles",
@@ -67,7 +98,19 @@ THREATS_EN = {
     "air_defense": "air defence at work",
     "recon_drones": "recon drones",
     "unknown": "unknown threat",
-}
+    "shahed": "attack drones (Shahed)", "shaheds": "attack drones (Shahed)", "uav": "attack drones (Shahed)",
+    "missiles": "missiles", "missile": "missiles", "rockets": "missiles",
+    "ballistic": "ballistic missiles", "ballistic_missile": "ballistic missiles",
+    "cruise": "cruise missiles", "cruise_missile": "cruise missiles",
+    "kab": "guided bombs (KAB)", "kabs": "guided bombs (KAB)", "guided_bombs": "guided bombs (KAB)",
+    "aviation": "aviation activity", "aircraft_activity": "aviation activity", "mig31k": "MiG-31K takeoff (Kinzhal)",
+    "recon": "recon drones", "artillery": "artillery shelling", "artillery_shelling": "artillery shelling",
+})
+
+
+def threat_name(code: str, lang: str) -> str:
+    """One threat type in the reader's language; an unknown one humanised, never the raw code."""
+    return (THREATS_UK if lang == "uk" else THREATS_EN).get(code)
 ICONS = {"drones": "🛩", "ballistic_missiles": "🚀", "cruise_missiles": "🚀", "unspecified_missiles": "🚀",
          "guided_aerial_bombs": "💣", "mig31k_departure": "✈️", "strategic_aircraft_activity": "✈️",
          "tactic_aircraft_activity": "✈️", "air_defense": "🎯", "recon_drones": "🛸"}
@@ -245,7 +288,9 @@ def _threat_items(alerts: list[dict]) -> list[dict]:
                 continue
             seen.add(key)
             lv = str(t.get("level") or a.get("alert_level") or "red").lower()
-            out.append({"type": t.get("threat_type") or t.get("type") or "unknown",
+            tt = t.get("threat_type") or t.get("type") or "unknown"
+            # name / name_en: the label every screen shows when the source gave no text of its own
+            out.append({"type": tt, "name": threat_name(tt, "uk"), "name_en": threat_name(tt, "en"),
                         "level": "yellow" if lv == "yellow" else "red", "since": _ts(t.get("started_at")),
                         "text": str(t.get("source_message") or "")[:200]})
     out.sort(key=lambda x: (x["level"] != "red", x["since"] or 0))
@@ -486,7 +531,7 @@ class AirAlerts:
 
 def threat_text(threats: list[str], lang: str) -> str:
     names = THREATS_UK if lang == "uk" else THREATS_EN
-    return ", ".join(f"{ICONS.get(t, '⚠️')} {names.get(t, t)}" for t in threats)
+    return ", ".join(f"{ICONS.get(t, '⚠️')} {names.get(t)}" for t in threats)
 
 
 def kind_text(kinds: list[str], lang: str) -> str:

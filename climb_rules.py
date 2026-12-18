@@ -57,6 +57,8 @@ KEEP_S = 8 * 86400
 TZ = ZoneInfo("Europe/Kyiv")
 
 
+SAG_SETTLE_S = 30          # learn the sag from a reading at least this long after the raise (orders take ~10-30 s)
+
 class ClimbRules:
     def __init__(self, path: Path | None = None, tz=TZ, clock=time.time):
         self.path, self.tz, self.clock = (Path(path) if path else None), tz, clock
@@ -160,6 +162,8 @@ class ClimbRules:
         """Every fresh reading: finish learning a pending raise."""
         p = self._pending
         if p and volts and ok_grid and at > p["at"]:
+            if at - p["at"] < SAG_SETTLE_S:          # seconds-old Wi-Fi readings: the new current isn't in yet
+                return
             if at - p["at"] <= 300:
                 self.learn(at, p["d"], p["v"], volts)
             self._pending = None
