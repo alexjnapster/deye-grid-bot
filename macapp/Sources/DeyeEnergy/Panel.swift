@@ -437,7 +437,7 @@ struct MainPage: View {
 
 // MARK: - Air-raid alert
 
-/// Red (yellow level: orange) card at the top of the panel while an alert is on.
+/// Red card at the top of the panel while a declared alert is on (the yellow level is YellowBanner, never this).
 struct AlertBanner: View {
     @EnvironmentObject var store: Store
     let alert: AirAlert
@@ -454,7 +454,7 @@ struct AlertBanner: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let c = alert.level == "yellow" ? Palette.orange : Palette.red
+        let c = Palette.red   // never amber/orange: yellow is YellowBanner's #FFD60A
         VStack(alignment: .leading, spacing: Space.m) {
             HStack(alignment: .center, spacing: Space.m) {
                 ZStack {
