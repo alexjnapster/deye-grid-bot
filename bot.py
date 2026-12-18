@@ -127,7 +127,7 @@ class Config:
     alerts_token: str = ""
     air_oblast_uid: str = "9"
     air_place: str = "Дніпро"
-    air_check_seconds: int = 30
+    air_check_seconds: int = 15     # alerts.in.ua: hard limit 12/min per IP; 4/min + If-Modified-Since is cheap
     ua_alarm_key: str = ""
     ua_alarm_regions: str = ""
     air_free_source: bool = False   # ubilling: off unless turned on (owner 2026-12-18: alerts.in.ua, then NEPTUN)
@@ -255,7 +255,7 @@ class Config:
             alerts_token=os.getenv("ALERTS_IN_UA_TOKEN", "").strip(),
             air_oblast_uid=os.getenv("AIR_ALERT_OBLAST_UID", "9").strip(),
             air_place=os.getenv("AIR_ALERT_PLACE", "Дніпро").strip(),
-            air_check_seconds=int(os.getenv("AIR_ALERT_CHECK_SECONDS", "30") or 30),
+            air_check_seconds=int(os.getenv("AIR_ALERT_CHECK_SECONDS", "15") or 15),
             ua_alarm_key=os.getenv("UKRAINEALARM_API_KEY", "").strip(),
             ua_alarm_regions=os.getenv("UKRAINEALARM_REGION_IDS", "").strip(),
             air_free_source=os.getenv("AIR_ALERT_FREE_SOURCE", "off").strip().lower() in ("on", "1", "yes", "true"),
@@ -6350,7 +6350,7 @@ class GridBot:
             return
         if self.neptun:   # the reason: what is flying, from NEPTUN (never turns an alert on or off)
             v = await self.neptun.fetch(time.time())
-            new.nearby = v.nearby
+            new.nearby, new.tracks, new.inbound = v.nearby, v.tracks, v.inbound
             if new.active and not new.threats and v.types:
                 new.threats, new.threat_source = list(v.types), "neptun"
         self.air.state = new

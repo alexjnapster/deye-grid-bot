@@ -2653,3 +2653,34 @@ def test_air_neptun_is_second_and_backs_up_a_silent_main_source():
         s = await b.fetch(now + 400)
         assert s.source == "alerts.in.ua" and not b._suspect and not s.error
     asyncio.run(go())
+
+
+def test_neptun_inbound_eta_count_and_fpv():
+    import airalert
+    from datetime import datetime, timezone
+    now = datetime(2026, 12, 18, 11, 0, tzinfo=timezone.utc).timestamp()
+    iso = lambda s: datetime.fromtimestamp(now - s, timezone.utc).isoformat().replace("+00:00", "Z")
+    dn = (48.4647, 35.0462)
+    # 60 km south of Dnipro, heading north, trail: 3 km in 60 s = 180 km/h -> 60/180 h = 20 min
+    lat0 = dn[0] - 60 / 111.2
+    shahed = {"id": "a", "type": "uav", "title": "Шахед", "region": "Дніпропетровська область", "lat": lat0, "lon": dn[1],
+              "heading": 2.0, "status": "active", "updatedAt": iso(10), "count": 3, "lifecycle": "confirmed",
+              "trail": [{"lat": lat0 - 3 / 111.2, "lon": dn[1], "t": iso(70)}, {"lat": lat0, "lon": dn[1], "t": iso(10)}]}
+    away = dict(shahed, id="b", heading=180.0, trail=None, count=None)            # flying away: not inbound
+    no_trail = dict(shahed, id="c", lat=dn[0] - 120 / 111.2, trail=None, count=None)  # typical speed 170 km/h
+    fpv = {"id": "d", "type": "fpv", "title": "FPV-дрон", "region": "Дніпропетровська область", "lat": 47.64,
+           "lon": 34.63, "heading": None, "status": "active", "updatedAt": iso(30)}
+    area = {"id": "e", "type": "ballistic", "region": "Дніпропетровська область", "areaOnly": True, "lat": 48.4,
+            "lon": 35.0, "heading": 0, "status": "active", "updatedAt": iso(5)}
+    v = airalert.summarize_neptun([shahed, away, no_trail, fpv, area], "Дніпропетровська область", dn[0], dn[1], now)
+    assert v.tracks == 5 and "fpv_drones" in v.types and v.types[0] == "ballistic_missiles"
+    ib = v.inbound
+    assert ib["type"] == "drones" and ib["km"] == 60 and ib["speed_basis"] == "trail" and ib["count"] == 3
+    assert 18 <= ib["eta_min"] <= 22 and ib["confirmed"]
+    by_heading = {n["heading"]: n for n in v.nearby}
+    assert by_heading[2.0]["toward"] and by_heading[2.0]["eta_min"] == ib["eta_min"] and not by_heading[180.0]["toward"]
+    v2 = airalert.summarize_neptun([no_trail], "Дніпропетровська область", dn[0], dn[1], now)
+    assert v2.inbound["speed_basis"] == "typical" and v2.inbound["eta_min"] == round(120 / 170 * 60)
+    assert airalert.threat_name("fpv_drones", "uk") == "FPV-дрони"
+    st = airalert.AirState(tracks=v.tracks, inbound=v.inbound)
+    assert st.as_dict()["inbound"]["eta_min"] == ib["eta_min"] and st.as_dict()["tracks"] == 5

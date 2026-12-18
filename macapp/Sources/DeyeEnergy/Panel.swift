@@ -562,7 +562,7 @@ struct TrackRow: View {
                 .lineLimit(2).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: Space.s)
             if let km = track.km {
-                Text("~\(Int(km.rounded())) км")
+                Text("~\(Int(km.rounded())) км" + (track.toward ? (track.etaMin.map { " · ≈\($0) хв" } ?? " · на нас") : ""))
                     .font(.caption.weight(.semibold)).monospacedDigit().foregroundStyle(.white)
             }
             if let h = track.heading {

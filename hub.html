@@ -1535,7 +1535,8 @@ function nearLine(a) {
   else if (n.heading) dir = String(n.heading);
   // Under 3 km reads «над містом» (the owner's wording); an unknown distance is left out.
   const km = n.km != null && n.km >= 0 ? (n.km < 3 ? 'над містом' : Math.round(n.km) + ' км') : '';
-  return what + (km ? ' · ' + km : '') + (dir && km !== 'над містом' ? ' · <span class="arw">→</span> ' + esc(dir) : '');
+  const eta = n.toward && km !== 'над містом' ? (n.eta_min != null ? ' · ≈' + Math.max(1, Math.round(n.eta_min)) + ' хв до міста' : ' · на місто') : '';
+  return what + (km ? ' · ' + km : '') + (dir && km !== 'над містом' ? ' · <span class="arw">→</span> ' + esc(dir) : '') + eta;
 }
 function neptun(a) { return a.threat_source === 'neptun' && (a.threats || (a.threat_codes || []).length); }
 // Crossfade a value in place when it changes (text or SVG text); count numbers instead of jumping.

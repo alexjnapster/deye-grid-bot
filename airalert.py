@@ -63,7 +63,7 @@ NEPTUN_ALERTS_API = "https://neptun.in.ua/api/v1/alerts"   # official alerts by 
 NEPTUN_LINK = "https://neptun.in.ua/"
 NEPTUN_CREDIT = {"uk": "Дані: NEPTUN (неофіційно)",
                  "en": "Data: NEPTUN (unofficial)"}
-NEPTUN_TYPES = {"uav": "drones", "recon": "recon_drones", "missile": "cruise_missiles",
+NEPTUN_TYPES = {"uav": "drones", "recon": "recon_drones", "fpv": "fpv_drones", "missile": "cruise_missiles",
                 "ballistic": "ballistic_missiles", "kab": "guided_aerial_bombs", "mig31k": "mig31k_departure",
                 "unknown": "unknown"}
 SOURCE_NAMES = {"alerts.in.ua": "alerts.in.ua", "ukrainealarm": "Ukraine Alarm", "ubilling": "ubilling (резерв)"}
@@ -102,6 +102,7 @@ THREATS_UK = _ThreatNames("uk", {
     "mig31k_departure": "зліт МіГ-31К (кинджали)",
     "air_defense": "робота ППО",
     "recon_drones": "розвідувальні дрони",
+    "fpv_drones": "FPV-дрони",
     "unknown": "невідома загроза",
     # aliases: other sources' and older codes
     "shahed": "ударні дрони (шахеди)", "shaheds": "ударні дрони (шахеди)", "uav": "ударні дрони (шахеди)",
@@ -123,6 +124,7 @@ THREATS_EN = _ThreatNames("en", {
     "mig31k_departure": "MiG-31K takeoff (Kinzhal)",
     "air_defense": "air defence at work",
     "recon_drones": "recon drones",
+    "fpv_drones": "FPV drones",
     "unknown": "unknown threat",
     "shahed": "attack drones (Shahed)", "shaheds": "attack drones (Shahed)", "uav": "attack drones (Shahed)",
     "missiles": "missiles", "missile": "missiles", "rockets": "missiles",
@@ -137,7 +139,7 @@ THREATS_EN = _ThreatNames("en", {
 def threat_name(code: str, lang: str) -> str:
     """One threat type in the reader's language; an unknown one humanised, never the raw code."""
     return (THREATS_UK if lang == "uk" else THREATS_EN).get(code)
-ICONS = {"drones": "🛩", "ballistic_missiles": "🚀", "cruise_missiles": "🚀", "unspecified_missiles": "🚀",
+ICONS = {"fpv_drones": "🛸", "drones": "🛩", "ballistic_missiles": "🚀", "cruise_missiles": "🚀", "unspecified_missiles": "🚀",
          "guided_aerial_bombs": "💣", "mig31k_departure": "✈️", "strategic_aircraft_activity": "✈️",
          "tactic_aircraft_activity": "✈️", "air_defense": "🎯", "recon_drones": "🛸"}
 ALERT_TYPES_UK = {"air_raid": "Повітряна тривога", "artillery_shelling": "Загроза артобстрілу",
@@ -169,6 +171,8 @@ class AirState:
     # when a red alert really ended: the moment the source first said so, before the END_GRACE_S hold.
     # Set only on the check that reports the end; the all-clear's time and duration use it.
     ended: float | None = None
+    tracks: int = 0                      # NEPTUN: active tracks in our oblast / near us
+    inbound: dict | None = None          # NEPTUN: nearest track heading at us {type, name, km, eta_min, ...}
     updated: float | None = None         # newest updated_at of our records
     history: dict | None = None          # month history summary, see history_summary()
 
@@ -177,19 +181,49 @@ class AirState:
                 "threats": self.threats, "level": self.level, "checked": self.checked, "error": self.error,
                 "source": self.source, "threat_source": self.threat_source, "nearby": self.nearby, "warn": self.warn,
                 "areas": self.areas, "threat_items": self.threat_items, "notes": self.notes, "updated": self.updated,
-                "history": self.history}
+                "history": self.history, "tracks": self.tracks, "inbound": self.inbound}
 
 
 @dataclass
 class NeptunView:
     """What NEPTUN says about our oblast right now."""
     types: list[str] = field(default_factory=list)      # our threat keys, most serious first
-    nearby: list[dict] = field(default_factory=list)    # closest tracks: {type, text, km, heading}
+    nearby: list[dict] = field(default_factory=list)    # closest tracks: {type, text, km, heading, toward, eta_min, count}
     checked: float | None = None
+    tracks: int = 0                      # active tracks in our oblast or within the radius
+    inbound: dict | None = None          # the nearest track heading at us: {type, name, km, eta_min, speed_basis, count}
+
+
+def bearing_deg(lat1, lon1, lat2, lon2) -> float:
+    """Initial bearing from point 1 to point 2, degrees from north."""
+    p1, p2, dl = math.radians(lat1), math.radians(lat2), math.radians(lon2 - lon1)
+    y = math.sin(dl) * math.cos(p2)
+    x = math.cos(p1) * math.sin(p2) - math.sin(p1) * math.cos(p2) * math.cos(dl)
+    return (math.degrees(math.atan2(y, x)) + 360) % 360
+
+
+def track_speed(t: dict) -> tuple[float | None, str]:
+    """km/h and how it was known: NEPTUN's velocity, else its trail (last points at least a minute apart)."""
+    v = t.get("velocity")
+    if isinstance(v, dict) and isinstance(v.get("speedKmh"), (int, float)) and v["speedKmh"] > 0:
+        return float(v["speedKmh"]), "velocity"
+    tr = [p for p in (t.get("trail") or []) if isinstance(p, dict) and isinstance(p.get("lat"), (int, float))
+          and isinstance(p.get("lon"), (int, float)) and _ts(p.get("t"))]
+    if len(tr) >= 2:
+        b = tr[-1]
+        for a in reversed(tr[:-1]):
+            dt = _ts(b["t"]) - _ts(a["t"])
+            if dt >= 60:
+                kmh = km_between(a["lat"], a["lon"], b["lat"], b["lon"]) / (dt / 3600)
+                return (kmh, "trail") if 5 <= kmh <= 3000 else (None, "")
+    return None, ""
 
 
 SERIOUS = ["ballistic_missiles", "mig31k_departure", "cruise_missiles", "guided_aerial_bombs", "drones",
-           "recon_drones", "unknown"]
+           "recon_drones", "fpv_drones", "unknown"]
+# Typical speeds (km/h) for an ETA when a track has neither velocity nor a usable trail: shown as «≈».
+TYPICAL_KMH = {"drones": 170, "recon_drones": 120, "cruise_missiles": 750, "fpv_drones": 80}
+TOWARD_DEG = 30                         # a heading within this of the bearing to us counts as «на нас»
 
 
 def km_between(lat1, lon1, lat2, lon2) -> float:
@@ -199,13 +233,15 @@ def km_between(lat1, lon1, lat2, lon2) -> float:
 
 
 def summarize_neptun(threats: list[dict], oblast: str, lat: float, lon: float, now: float,
-                     radius_km: float = 80, max_age_s: float = 1800) -> NeptunView:
+                     radius_km: float = 80, max_age_s: float = 1800, inbound_km: float = 300) -> NeptunView:
     """Active tracks in our oblast (or within radius_km of us, e.g. just over the oblast border).
     advisory records (an observation, not a reason to take cover) and stale/resolved ones are skipped;
-    areaOnly records count for the oblast but have no real position, so they get no distance."""
+    areaOnly records count for the oblast but have no real position, so they get no distance, heading or ETA.
+    inbound: the nearest positioned track within inbound_km whose heading points at us (±TOWARD_DEG), with an ETA
+    from NEPTUN's velocity, its trail, or the type's typical speed (ballistic and KAB: no ETA, too fast/too short)."""
     v = NeptunView(checked=now)
     stem = oblast.lower()[:10]
-    found, near = set(), []
+    found, near, inbound = set(), [], []
     for t in threats or []:
         if not isinstance(t, dict) or t.get("advisory") or t.get("status", "active") != "active":
             continue
@@ -213,18 +249,35 @@ def summarize_neptun(threats: list[dict], oblast: str, lat: float, lon: float, n
         if upd and now - upd > max_age_s:
             continue
         kind = NEPTUN_TYPES.get(str(t.get("type") or "unknown"), "unknown")
-        in_oblast = stem and stem in str(t.get("region") or "").lower()
+        in_obl = stem and stem in str(t.get("region") or "").lower()
         km = None
         if not t.get("areaOnly") and isinstance(t.get("lat"), (int, float)) and isinstance(t.get("lon"), (int, float)):
             km = km_between(lat, lon, t["lat"], t["lon"])
-        if not in_oblast and (km is None or km > radius_km):
+        toward, eta, basis = False, None, ""
+        hd = t.get("heading")
+        if km is not None and isinstance(hd, (int, float)) and km > 1:
+            to_us = bearing_deg(t["lat"], t["lon"], lat, lon)
+            toward = abs((hd - to_us + 180) % 360 - 180) <= TOWARD_DEG
+            if toward and km <= inbound_km:
+                spd, basis = track_speed(t)
+                if spd is None and kind in TYPICAL_KMH:
+                    spd, basis = TYPICAL_KMH[kind], "typical"
+                eta = round(km / spd * 60) if spd else None
+        cnt = t.get("count") if isinstance(t.get("count"), int) and t.get("count") > 0 else None
+        if toward and km is not None and km <= inbound_km:
+            inbound.append({"type": kind, "name": threat_name(kind, "uk"), "km": round(km), "eta_min": eta,
+                            "speed_basis": basis, "count": cnt, "confirmed": t.get("lifecycle") == "confirmed"})
+        if not in_obl and (km is None or km > radius_km):
             continue
         found.add(kind)
+        v.tracks += 1
         if km is not None:
             text = str(t.get("explanationShort") or t.get("title") or "")[:120]
-            near.append({"type": kind, "text": text, "km": round(km), "heading": t.get("heading")})
+            near.append({"type": kind, "text": text, "km": round(km), "heading": hd, "toward": toward,
+                         "eta_min": eta, "count": cnt})
     v.types = [k for k in SERIOUS if k in found]
     v.nearby = sorted(near, key=lambda x: x["km"])[:3]
+    v.inbound = min(inbound, key=lambda x: x["km"]) if inbound else None
     return v
 
 
