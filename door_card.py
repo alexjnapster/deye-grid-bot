@@ -266,7 +266,7 @@ class DoorCards:
         self.alerts: dict = st.get("alerts", {})        # "lan"/"sdm" -> the outage start we already warned about
         self._mt = (0, 0)
         self._state_mt = 0
-        self._lock = asyncio.Lock()
+        self._busy = False             # one tick at a time (no asyncio.Lock: made before the loop exists)
 
     @property
     def tz(self):
@@ -341,13 +341,15 @@ class DoorCards:
 
     # the job (every 0.5 s)
     async def tick(self, context) -> None:
-        if self._lock.locked():
+        if self._busy:
             return
-        async with self._lock:
-            try:   # its own job task, bounded: a slow Telegram call can never hold anything else up
-                await asyncio.wait_for(self._tick(context), timeout=25)
-            except Exception as e:
-                log.warning("door tick: %s", e)
+        self._busy = True
+        try:   # its own job task, bounded: a slow Telegram call can never hold anything else up
+            await asyncio.wait_for(self._tick(context), timeout=25)
+        except Exception as e:
+            log.warning("door tick: %s", e)
+        finally:
+            self._busy = False
 
     async def _tick(self, context) -> None:
         now = time.time()

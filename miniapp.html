@@ -773,5 +773,47 @@ load();
 setInterval(load, 30000);
 if (!FAMILY) { loadLive().then(loadCams); setInterval(loadCams, 4000); setInterval(loadLive, 60000); }
 </script>
+
+<style>
+  /* the doorbell page: opened from a ring card («📹 Відкрити наживо»), ?door=<id>; gone 2 min after the ring */
+  #doorPg { position: fixed; inset: 0; z-index: 90; background: var(--bg); display: none; flex-direction: column; padding: 16px; gap: 12px;
+    animation: dpIn .35s cubic-bezier(.2,.8,.2,1) both; }
+  #doorPg.on { display: flex; } @keyframes dpIn { from { opacity: 0; transform: translateY(12px); } }
+  #doorPg .dh { display: flex; align-items: center; gap: 10px; font-size: 20px; font-weight: 700; }
+  #doorPg .dh small { margin-left: auto; font-size: 14px; color: var(--muted); font-weight: 500; font-variant-numeric: tabular-nums; }
+  #doorPg .bell { width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; background: color-mix(in srgb, #ffc46e 22%, transparent);
+    animation: dpRing 1.4s ease-in-out 3; } @keyframes dpRing { 0%,60%,100% { transform: none; } 70% { transform: rotate(14deg); } 80% { transform: rotate(-12deg); } 90% { transform: rotate(6deg); } }
+  #doorPg .media { position: relative; border-radius: 18px; overflow: hidden; background: var(--card); aspect-ratio: 16/9; }
+  #doorPg .media img, #doorPg .media video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .4s; }
+  #doorPg .media .ok { opacity: 1; }
+  #doorPg .wait { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 15px; }
+  #doorPg .note { font-size: 13px; color: var(--muted); line-height: 1.4; }
+  #doorPg button { border: 0; border-radius: 14px; padding: 14px; font-size: 16px; font-weight: 600; background: var(--card2); color: var(--ink); }
+</style>
+<div id="doorPg"><div class="dh"><div class="bell">🔔</div><span id="dpName">Двері</span><small id="dpAgo"></small></div>
+  <div class="media"><div class="wait" id="dpWait">Отримую знімок…</div><img id="dpImg" alt=""><video id="dpVid" muted playsinline loop></video></div>
+  <div class="note" id="dpNote">Знімок і короткий кліп дзвінка. Живе відео з дверей — у застосунку Google Home: акумуляторний дзвінок не транслює постійно.</div>
+  <button id="dpClose">Закрити</button></div>
+<script>
+(() => {
+  const want = new URLSearchParams(location.search).get('door');
+  if (!want || FAMILY) return;
+  const pg = document.getElementById('doorPg'), H = { 'X-Init-Data': tg ? tg.initData : '' };
+  let got = { jpg: false, mp4: false }, at = 0, timer = 0;
+  const close = () => { pg.classList.remove('on'); clearInterval(timer); };
+  document.getElementById('dpClose').onclick = close;
+  const blob = async ext => { const r = await fetch('/api/door.' + ext, { headers: H, cache: 'no-store' }); return r.ok ? URL.createObjectURL(await r.blob()) : null; };
+  async function tick() {
+    let d; try { d = (await (await fetch('/api/door', { headers: H, cache: 'no-store' })).json()).ring; } catch (e) { return; }
+    if (!d) { document.getElementById('dpWait').textContent = at ? 'Минуло 2 хвилини: сторінка закрилась' : 'Дзвінок уже неактуальний'; document.getElementById('dpAgo').textContent = '';
+      document.getElementById('dpImg').classList.remove('ok'); document.getElementById('dpVid').classList.remove('ok'); clearInterval(timer); return; }
+    at = d.at; document.getElementById('dpName').textContent = d.name;
+    if (d.has_jpg && !got.jpg) { const u = await blob('jpg'); if (u) { got.jpg = true; const im = document.getElementById('dpImg'); im.onload = () => { im.classList.add('ok'); document.getElementById('dpWait').style.display = 'none'; }; im.src = u; } }
+    if (d.has_mp4 && !got.mp4) { const u = await blob('mp4'); if (u) { got.mp4 = true; const v = document.getElementById('dpVid'); v.oncanplay = () => { v.classList.add('ok'); v.play().catch(() => {}); document.getElementById('dpWait').style.display = 'none'; }; v.src = u; } }
+  }
+  setInterval(() => { if (at) { const s = Math.max(0, Math.round(Date.now() / 1000 - at)); document.getElementById('dpAgo').textContent = s < 5 ? 'щойно' : s < 60 ? s + ' с тому' : '1 хв тому'; } }, 1000);
+  pg.classList.add('on'); tick(); timer = setInterval(tick, 2000);
+})();
+</script>
 </body>
 </html>

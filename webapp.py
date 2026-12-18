@@ -333,6 +333,63 @@ class MiniApp:
         return web.Response(body=body, content_type="image/jpeg",
                             headers={"Cache-Control": "private, no-store", "X-Frame-At": str(int(st.st_mtime))})
 
+    # ---- the doorbell page («📹 Відкрити наживо» on a ring card, door_card.py) ---------------------------------
+    DOOR_TTL = 120     # the page and its media answer only this long after a ring (privacy: no lasting archive here)
+
+    def _door_card(self) -> dict | None:
+        try:
+            d = json.loads((CAMS / "door.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(d, dict) or d.get("kind", "ring") != "ring" or time.time() - float(d.get("at") or 0) > self.DOOR_TTL:
+            return None
+        return d
+
+    async def door(self, request):
+        """GET /api/door: the current ring (id, at, name, has_jpg, has_mp4, left) or {"ring": null} after 2 min.
+        Battery Nest has no always-on stream: the page shows the ring's frame and its preview clip (live video
+        stays in the Google Home app), so nothing here ever wakes the doorbell."""
+        from aiohttp import web
+        user = self._cam_user(request)
+        if not user:
+            return web.json_response({"error": "forbidden"}, status=403)
+        if self._limited(int(user.get("id", 0)), per_10s=20):
+            return web.json_response({"error": "slow down"}, status=429, headers={"Retry-After": "5"})
+        d = self._door_card()
+        if not d:
+            return web.json_response({"ring": None}, headers={"Cache-Control": "no-store"})
+        def fresh(n):
+            try:
+                return (CAMS / n).stat().st_mtime >= float(d["at"]) - 2
+            except OSError:
+                return False
+        out = {"id": d.get("id"), "at": d.get("at"), "name": str(d.get("name") or "Двері")[:40],
+               "has_jpg": bool(d.get("snap")) and fresh("door.jpg"), "has_mp4": fresh("door.mp4"),
+               "left": int(self.DOOR_TTL - (time.time() - float(d["at"])))}
+        return web.json_response({"ring": out}, dumps=lambda o: json.dumps(o, ensure_ascii=False),
+                                 headers={"Cache-Control": "no-store"})
+
+    async def door_media(self, request):
+        from aiohttp import web
+        user = self._cam_user(request)
+        if not user:
+            return web.Response(status=403, text="forbidden")
+        if self._limited(int(user.get("id", 0)), per_10s=20):
+            return web.Response(status=429, text="slow down", headers={"Retry-After": "5"})
+        d = self._door_card()
+        ext = request.match_info["ext"]
+        if not d:
+            return web.Response(status=410, text="expired")
+        p = CAMS / f"door.{ext}"
+        try:
+            if p.stat().st_mtime < float(d["at"]) - 2:
+                return web.Response(status=404, text="not yet")
+            body = p.read_bytes()
+        except OSError:
+            return web.Response(status=404, text="not yet")
+        return web.Response(body=body, content_type="image/jpeg" if ext == "jpg" else "video/mp4",
+                            headers={"Cache-Control": "private, no-store"})
+
     async def live(self, request):
         """GET /api/live: Live on home Wi-Fi for camera users (same rule as the snapshots: _cam_user).
         {"enabled", "home": true/false/null, "url": LAN base, "ticket", "exp", "ttl"}; no ticket off home Wi-Fi."""
@@ -456,6 +513,8 @@ class MiniApp:
         web_app.router.add_get("/api/cams", self.cams)
         web_app.router.add_get(r"/api/cam/{i:\d+}", self.cam)
         web_app.router.add_get("/api/live", self.live)
+        web_app.router.add_get("/api/door", self.door)
+        web_app.router.add_get(r"/api/door.{ext:(jpg|mp4)}", self.door_media)
         self._runner = web.AppRunner(web_app, access_log=None, keepalive_timeout=30)
         await self._runner.setup()
         await web.TCPSite(self._runner, "127.0.0.1", self.port).start()
