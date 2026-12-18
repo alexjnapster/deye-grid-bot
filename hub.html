@@ -1246,6 +1246,14 @@ let K = new URLSearchParams(location.search).get('k') || (CASTRX ? (localStorage
 window.addEventListener('error', e => { try { if (!/[?&]test=1/.test(location.search)) fetch(`/api/tap?k=${encodeURIComponent(K)}&on=${encodeURIComponent('E' + (e.lineno || 0) + '-' + String(e.message || '').replace(/\W+/g, '_').slice(0, 30))}`); } catch (_) {} });
 window.addEventListener('unhandledrejection', e => { try { if (!/[?&]test=1/.test(location.search)) fetch(`/api/tap?k=${encodeURIComponent(K)}&on=${encodeURIComponent('R-' + String(e.reason && e.reason.message || e.reason).replace(/\W+/g, '_').slice(0, 34))}`); } catch (_) {} });
 const $ = id => document.getElementById(id);
+// Writes that change nothing still cost the Hub a style pass: these skip them (optimisation pass 1).
+const setT = (el, t) => { if (el && el.textContent !== t) el.textContent = t; };
+const setC = (el, c) => { if (el && el.className !== c) el.className = c; };
+// One clock for everything that runs each second: a single timer woken just after each second turns, instead of five
+// 1 s intervals drifting apart (fewer wake-ups on the Hub, and the clock flips on the second). Each job runs as its
+// own microtask, so one that throws still reaches the error counter (heal) and never stops the others.
+const SEC = [], everySecond = fn => SEC.push(fn);
+(function secTick() { SEC.forEach(f => queueMicrotask(f)); setTimeout(secTick, 1005 - Date.now() % 1000); })();
 const TZ = 'Europe/Kyiv';
 let D = null, camIdx = 0, camTimer = null;
 
@@ -1363,7 +1371,7 @@ function tick() {
 // ---------------- render ----------------
 function renderSince() {
   const p = D.power, now = Date.now() / 1000;
-  if (p.since && p.grid) $('stSub').textContent = `${dur(now - p.since)} · з ${hm(p.since)}`;
+  if (p.since && p.grid) setT($('stSub'), `${dur(now - p.since)} · з ${hm(p.since)}`);
 }
 // The strip glides in and out; the cards settle into their new places instead of jumping (transform/opacity only).
 let bandOutT = null, alertSince = null, clearMsg = '', clearUntil = 0;
@@ -1683,9 +1691,9 @@ function renderSchedule() {
   $('next').classList.remove('two');
   { const n = $('next'), sm = n.querySelector('small'); if (sm) sm.style.display = 'none'; if (n.offsetHeight > 32) n.classList.add('two'); if (sm) sm.style.display = ''; }
   const ac = D.smart && D.smart.schedule_accuracy;
-  $('acc').textContent = '';  // the accuracy % confused more than it helped
-  $('offToday').textContent = bar($('bar0'), s.today, true) || 'немає даних';
-  $('offTomorrow').textContent = bar($('bar1'), s.tomorrow, false) || 'ще не відомо';
+  setT($('acc'), '');  // the accuracy % confused more than it helped
+  setT($('offToday'), bar($('bar0'), s.today, true) || 'немає даних');
+  setT($('offTomorrow'), bar($('bar1'), s.tomorrow, false) || 'ще не відомо');
   $('dayTomorrow').style.display = s.tomorrow ? '' : 'none';
   { const [hh, mm] = fTime.format(new Date()).split(':').map(Number), m = hh * 60 + mm;
     const html = (s.today || []).map(([a, b]) => `<span class="${b <= m ? 'past' : a <= m ? 'now' : ''}">${hhmm(a)}–${hhmm(b)}</span>`).join('');
@@ -1701,7 +1709,7 @@ function renderSchedule() {
   const notable = pts.some(p => p[1] > 60 && p[1] < 195) || !!(D.power && (D.power.volt_alert || D.power.grid === 'off'));
   $('sc') && $('sc').classList.toggle('roomy', !notable);
   $('voltBox').style.display = notable ? '' : 'none';
-  if (!pts.length) { svg.innerHTML = ''; $('sparkT').textContent = ''; $('sparkR').textContent = ''; return; }
+  if (!pts.length) { svg.innerHTML = ''; setT($('sparkT'), ''); setT($('sparkR'), ''); return; }
   const t0 = Math.max(now - 86400, Math.min(pts[0][0], now - 6 * 3600)), span = now - t0;
   const x = t => ((t - t0) / span * 400).toFixed(1), y = v => (38 - Math.max(0, Math.min(1, (v - 140) / 110)) * 34).toFixed(1);
   const bands = (h.off_spans || []).map(([a, b]) => `<rect x="${x(Math.max(a, t0))}" y="0" width="${Math.max(1, x(b || now) - x(Math.max(a, t0)))}" height="40" rx="4" fill="rgba(255,179,64,.10)"/>`).join('');
@@ -1738,7 +1746,7 @@ function renderChurch() {
   const c = D.church, now = Date.now() / 1000;
   chLast = chPhase(now);
   if (!c) { $('chBody').innerHTML = '<div class="faint" style="margin-top:14px;font-size:14px">Розклад недоступний</div>'; return; }
-  $('chName').textContent = c.name || 'Церква';
+  setT($('chName'), c.name || 'Церква');
   const items = chItems(now);
   if (!items.length) { $('chBody').innerHTML = '<div class="faint" style="margin-top:14px;font-size:14px">Найближчих подій немає</div>'; return; }
   const e = items[0], live = e.start <= now, soon = !live && e.start - now <= SOON;
@@ -1791,10 +1799,10 @@ function showCam() {
   if (!(camIdx >= 0)) camIdx = 0;   // never NaN: the list can be empty for a moment
   const c = cams[camIdx % cams.length], box = $('cams'); if (!c) { camIdx = 0; return; }
   const ago = c.at ? Math.floor((Date.now() / 1000 - c.at) / 60) : 0;
-  $('camName').textContent = ago >= 2 ? `${c.name} · ${dur(ago * 60)} тому` : c.name;
+  setT($('camName'), ago >= 2 ? `${c.name} · ${dur(ago * 60)} тому` : c.name);
   $('camDots').querySelectorAll('i').forEach((d, i) => d.classList.toggle('on', i === camIdx % cams.length));
   if (!c.at) { $('camEmpty').textContent = c.error ? `${c.name}: ${c.error}` : `Підключаю ${c.name}…`; box.querySelectorAll('.frame').forEach(f => f.classList.remove('show')); return; }
-  $('camEmpty').textContent = box.querySelector('.frame.show') ? '' : `${c.name} · завантажую кадр…`;
+  setT($('camEmpty'), box.querySelector('.frame.show') ? '' : `${c.name} · завантажую кадр…`);
   if (camBusy) return;
   camBusy = true;
   const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 10000);
@@ -1804,17 +1812,18 @@ function showCam() {
       if (b.size === camSize[c.i] && box.querySelector(`.frame.show[data-cam="${c.i}"]`)) return;   // same picture: nothing to do
       camSize[c.i] = b.size;
       const url = URL.createObjectURL(b), img = new Image();
-      img.onload = () => {
+      // decoded before it goes on screen: the fade never waits on a JPEG decode in the frame (optimisation pass 1)
+      img.onload = () => (img.decode ? img.decode() : Promise.resolve()).catch(() => {}).then(() => {
         const olds = [...box.querySelectorAll('.frame')], f = document.createElement('div');
         f.className = 'frame'; f.dataset.cam = c.i; f.style.backgroundImage = `url(${url})`;
         box.insertBefore(f, olds.length ? olds[olds.length - 1].nextSibling : box.firstChild);
         void f.offsetWidth; setTimeout(() => {
-          f.classList.add('show'); $('camEmpty').textContent = '';
+          f.classList.add('show'); setT($('camEmpty'), '');
           setTimeout(() => { olds.forEach(o => { if (o.dataset.cam != c.i || o !== f) { o.classList.remove('show'); } });
             setTimeout(() => olds.forEach(o => { if (o.dataset.url) URL.revokeObjectURL(o.dataset.url); o.remove(); }), 1300); }, 1250);
         }, 30);
         f.dataset.url = url;
-      };
+      });
       img.onerror = () => URL.revokeObjectURL(url);
       img.src = url;
     })
@@ -1842,7 +1851,7 @@ function renderNight() {
   const nt = (l.length ? chipHtml(l) : '') + (near ? `<span class="tchip unk">${near}</span>` : '') +
     '';
   if ($('nThr').innerHTML !== nt) $('nThr').innerHTML = nt;
-  $('nRow2').textContent = '';
+  setT($('nRow2'), '');
 }
 
 // Smart focus: only one card is highlighted, the one that matters in the next hour (an alert band always wins).
@@ -2039,7 +2048,7 @@ function drawCamsView(v, refresh) {
     cams.forEach(c => camPaint(c.i));
   }
   const c = cams.find(x => x.i === vCam) || cams[0];
-  $('vcn').textContent = c.name; v.querySelectorAll('.vthumbs .th').forEach(t => t.classList.toggle('on', +t.dataset.n === vCam));
+  setT($('vcn'), c.name); v.querySelectorAll('.vthumbs .th').forEach(t => t.classList.toggle('on', +t.dataset.n === vCam));
   camPaint(vCam); liveSync(); camAge();
   const t = Date.now(); if (!liveOn()) camFetch(vCam);
   cams.forEach(x => { if (x.i !== vCam && t - (camGot[x.i] || 0) > 6000) camFetch(x.i); });
@@ -2411,18 +2420,18 @@ function drawMusic(gridOnly) {
   art.classList.toggle('on', playing);
   if (art.dataset.id !== sid) { if (art.dataset.id) { art.classList.remove('swap'); void art.offsetWidth; art.classList.add('swap'); } art.dataset.id = sid; art.innerHTML = `<img src="/radio/${sid}.png" alt="" crossorigin="anonymous">`;
     const im = art.querySelector('img'); im.onload = () => { logoFit(im); glowFrom(im); }; art.classList.remove('wide'); im.onerror = () => { art.innerHTML = `<span class="mono">${mono(st.name)}</span>`; $('view').style.removeProperty('--mglow'); }; }
-  $('mname').textContent = st.name || 'Радіо';
+  setT($('mname'), st.name || 'Радіо');
   const ph = (M && M.phase) || {}, mins = now.since ? Math.floor((Date.now() / 1000 - now.since) / 60) : 0;
   const subTxt = ph.phase === 'error' && !playing ? (ph.err || 'Станція не запустилась') : ph.phase === 'starting' ? 'Вмикаю…'
     : playing && now.song ? now.song + ' · ' + tName(now.target) + (mins ? ` · ${mins} хв` : '') : '';
   { const v2 = document.querySelector('.mhero'); v2 && v2.classList.toggle('err', ph.phase === 'error' && !playing); v2 && v2.classList.toggle('starting', ph.phase === 'starting'); }
   { let rt = $('mretry'); if (ph.phase === 'error' && !playing) { if (!rt) { rt = document.createElement('div'); rt.id = 'mretry'; rt.className = 'tb'; rt.dataset.act = 'm-retry'; rt.innerHTML = ico('play', 18) + 'Спробувати ще'; $('msub').after(rt); } } else if (rt) rt.remove(); }
-  if (subTxt) $('msub').textContent = subTxt; else $('msub').textContent = M && M.err ? M.err : (mAsk || (M && M.busy === 'play')) && mLocal && mLocal.station && !playing ? 'Вмикаю…' : playing ? (now.title && now.title !== st.name ? now.title : st.group || '') + ' · ' + tName(now.target) : now.state === 'PAUSED' ? 'На паузі' : 'Торкніться станції, щоб увімкнути';
+  if (subTxt) setT($('msub'), subTxt); else setT($('msub'), M && M.err ? M.err : (mAsk || (M && M.busy === 'play')) && mLocal && mLocal.station && !playing ? 'Вмикаю…' : playing ? (now.title && now.title !== st.name ? now.title : st.group || '') + ' · ' + tName(now.target) : now.state === 'PAUSED' ? 'На паузі' : 'Торкніться станції, щоб увімкнути');
   $('meq').className = 'eq' + (playing ? ' on' : ''); { const ic = playing ? 'pause' : 'play'; const pb = $('mplay'); if (pb.dataset.ic !== ic) { pb.dataset.ic = ic; pb.innerHTML = ico(ic, 28); } }
   const su = M && M.sleep_until ? Math.max(0, Math.round((M.sleep_until - Date.now() / 1000) / 60)) : 0;
   $('msleep').innerHTML = su ? `<div class="tb on" data-act="m-sleep" data-min="0">${ico('moon', 16)} вимкнеться через ${su} хв ${ico('x', 16)}</div>`
     : [15, 30, 60].map(m => `<div class="tb" data-act="m-sleep" data-min="${m}">${ico('moon', 16)} ${m} хв</div>`).join('');
-  $('mtgt').textContent = playing ? '♪ ' + tName(now.target) : '';
+  setT($('mtgt'), playing ? '♪ ' + tName(now.target) : '');
   const tg = ((M && M.targets) || []).find(t => t.name === target);
   const vIco = t => !t || t.muted || !t.vol ? 'vol0' : t.vol < .3 ? 'vol1' : 'vol2';
   if (!mDrag) $('mspk').innerHTML = `${ico(vIco(tg), 24)}<b>${esc(tName(target))}</b>${tg ? `<div class="vsl${tg.muted ? ' mut' : ''}" data-name="${esc(tg.name)}"><i style="width:${Math.round((tg.vol || 0) / .8 * 100)}%"></i><span>${Math.round((tg.vol || 0) * 100)}%</span></div>` : '<span></span>'}<div class="tb" data-act="m-sheet">Динаміки</div>`;
@@ -2484,8 +2493,8 @@ function drawTimers() {
   const ts = (D && D.timers) || [], chip = $('tchip');
   if (!TV) {
     const ring = ts.find(t => t.state === 'ring'), run = ts.filter(t => t.state !== 'ring').sort((a, b) => tLeft(a) - tLeft(b));
-    chip.className = ring ? 'on ring' : run.length ? 'on' : '';
-    chip.textContent = ring ? `⏰ ${ring.name} — готово · торкніться` : run.length ? `⏱ ${run[0].name} · ${tfmt(tLeft(run[0]))}${run.length > 1 ? ` · ще ${run.length - 1}` : ''}` : '';
+    setC(chip, ring ? 'on ring' : run.length ? 'on' : '');
+    setT(chip, ring ? `⏰ ${ring.name} — готово · торкніться` : run.length ? `⏱ ${run[0].name} · ${tfmt(tLeft(run[0]))}${run.length > 1 ? ` · ще ${run.length - 1}` : ''}` : '');
   }
   if (viewKind !== 'timers' || !view) return;
   const v = $('vin');
@@ -2526,7 +2535,7 @@ function alarmSound(late) {   // a soft three-note bell that grows: quiet at fir
   const k = Math.min(1, Math.max(0, (late || 0) / 60));
   snd('alarm', chimeUrl.alarm, D.night ? .18 + .17 * k : .28 + .42 * k);
 }
-setInterval(timerTick, 1000);
+everySecond(timerTick);
 // One live stream per screen: the id lets hubcast drop an older stream of the same screen (a reload, a swap, a
 // half-open socket after Wi-Fi blips), the page closes its own on pagehide/swap, and a silent stream (no event in
 // 75 s while the Mac sends one every 30 s) is replaced.
@@ -2536,8 +2545,13 @@ function streamClose() { clearTimeout(esTimer); if (es) { try { es.close(); } ca
 function stream() {
   if (!window.EventSource) return;
   streamClose(); esAt = Date.now();
-  const s = es = new EventSource(`/api/hub/stream?k=${encodeURIComponent(K)}${TV ? '&tv=1' : ''}&c=${SCREEN}${TV ? 't' : ''}`);
+  const s = es = new EventSource(`/api/hub/stream?k=${encodeURIComponent(K)}${TV ? '&tv=1' : ''}&c=${SCREEN}${TV ? 't' : ''}&d=1`);
   s.addEventListener('hub', ev => { if (s !== es) return; sseAt = Date.now(); sseWait = 10000; try { apply(JSON.parse(ev.data)); } catch (e) { console.error(e); } });
+  // only what changed since the last event (optimisation pass 2): merged into the data on screen; never before a full one
+  s.addEventListener('hubd', ev => { if (s !== es) return; if (!D) { stream(); return; } sseAt = Date.now(); sseWait = 10000;
+    try { const j = JSON.parse(ev.data), n = Object.assign({}, D, j.set);
+      for (const k in j.sub || {}) n[k] = Object.assign({}, D[k], j.sub[k]);
+      (j.del || []).forEach(k => { delete n[k]; }); apply(n); } catch (e) { console.error(e); } });
   s.onerror = () => { if (s !== es) return; if (s.readyState === 2) { es = null; esTimer = setTimeout(stream, sseWait); sseWait = Math.min(sseWait * 2, 120000); } };  // closed for good: a new one, 10 s → 2 min
 }
 setInterval(() => { if (es && es.readyState !== 2 && Date.now() - Math.max(sseAt, esAt) > 75000) { beacon('sse-stall'); stream(); } }, 15000);
@@ -2765,9 +2779,9 @@ function renderTV() {
   drawChart(det.chart || [], (D.history || {}).off_spans || []);
   // schedule, bigger
   $('dQueue').textContent = s.queue ? `· черга ${s.queue}` : '';
-  $('dNext').textContent = s.next || '';
-  $('dOff0').textContent = bar($('dBar0'), s.today, true) || 'немає даних';
-  $('dOff1').textContent = bar($('dBar1'), s.tomorrow, false) || 'ще не відомо';
+  setT($('dNext'), s.next || '');
+  setT($('dOff0'), bar($('dBar0'), s.today, true) || 'немає даних');
+  setT($('dOff1'), bar($('dBar1'), s.tomorrow, false) || 'ще не відомо');
   // week
   const w = det.week || {};
   $('dWOff').innerHTML = w.off_hours != null ? `${n1(w.off_hours)}<small>год без світла</small>` : '–';
@@ -2798,7 +2812,7 @@ function renderTV() {
 }
 function renderChurchTab() {
   const c = D.church; if (!c) return;
-  $('cName').textContent = c.name || 'Церква';
+  setT($('cName'), c.name || 'Церква');
   const now = Date.now() / 1000, items = chItems(now).slice(0, 4);
   $('cList').innerHTML = items.length ? items.map((e, i) => {
     const live = e.start <= now, soon = !live && e.start - now <= SOON, span = `${hm(e.start)} – ${hm(chEnd(e))}`;
@@ -3095,7 +3109,7 @@ function cnPaint() { const o = document.querySelector('#vin .vctl'); if (o) { co
 function onLive(j) { LIVE = j; liveAt = Date.now(); if (viewKind === 'power' && view) { cnPaint();
   const sb = document.querySelector('#vin .vpw .row > div:first-child b'); if (sb && j.soc != null) sb.textContent = Math.round(j.soc) + '%'; } }
 function liveWant(on) { try { if (rxCtx && rxSender) rxCtx.sendCustomMessage('urn:x-cast:dev.deye.hub', rxSender, { live: { on } }); } catch (_) {} }
-setInterval(() => {   // the energy page asks the Mac for live numbers every 10 s while it is open; repaints the status each second
+everySecond(() => {   // the energy page asks the Mac for live numbers every 10 s while it is open; repaints the status each second
   const open = view && viewKind === 'power';
   const cast = !!(rxCtx && rxSender);
   if (open && cast && Date.now() - liveAsk > 10000) { liveAsk = Date.now(); liveWant(true); }
@@ -3103,7 +3117,7 @@ setInterval(() => {   // the energy page asks the Mac for live numbers every 10 
     fetch(`/api/live?k=${encodeURIComponent(K)}`, { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(j => { if (j && j.source === 'local') onLive(j); }).catch(() => {}).finally(() => { liveBusy = false; }); }
   if (!open && liveAsk) { liveAsk = 0; liveWant(false); }
   if (open) cnPaint();
-}, 1000);
+});
 const houseOff = () => { const h = D && D.smart && D.smart.house_off; return h && h.since && D.power && D.power.grid !== 'on' ? h : null; };
 // alerts.in.ua yellow level (only when the bot says so): a calm amber «Загроза», no sound
 const yellow = () => !!(D && D.air && !D.air.active && D.air.level === 'yellow');   // only when the bot says so
@@ -3163,7 +3177,7 @@ function renderGlance(force) {
   if (sig !== gSig || force) {
     gSig = sig; g.dataset.s = st; g.classList.toggle('solo', st === 'alert'); g.classList.toggle('rib', !!rib);
     g.classList.toggle('ring', st === 'timer' && gTimers().some(t => t.state === 'ring'));
-    $('gCap').textContent = gCap(st); $('gCap').parentNode.classList.toggle('clr', !!clearMsg && Date.now() < clearUntil); $('gCap').parentNode.classList.toggle('yel', st !== 'alert' && yellow()); ySync(); $('gHero').innerHTML = hero; $('gStack').innerHTML = tiles; gFit(); $('gRib').innerHTML = rib;
+    setT($('gCap'), gCap(st)); $('gCap').parentNode.classList.toggle('clr', !!clearMsg && Date.now() < clearUntil); $('gCap').parentNode.classList.toggle('yel', st !== 'alert' && yellow()); ySync(); $('gHero').innerHTML = hero; $('gStack').innerHTML = tiles; gFit(); $('gRib').innerHTML = rib;
     setTimeout(gFitCheck, 1500, sig);
     requestAnimationFrame(() => { const nw = document.querySelector('#gRib .now'), nm = nw && nw.querySelector('.nm'); if (!nm) return;   // the text steps down until it fits (never cut)
       const over = () => nm.scrollHeight > nw.clientHeight - 6; if (over()) { nw.classList.add('t1'); if (over()) nw.classList.add('t2'); } });
@@ -3188,16 +3202,17 @@ function gFitCheck(sig) {   // on the Hub itself: anything of home cut by the sc
   const k = gState + bad.join(); if (!bad.length || (gFitSent[k] || 0) > Date.now() - 600000) return;
   gFitSent[k] = Date.now(); beacon(`fit${/CrKey/.test(navigator.userAgent) ? 'K' : ''}-${gState}-w${W}x${H}-${[...new Set(bad)].slice(0, 6).join('.')}`.slice(0, 120));
 }
+let fGTop = null;
 function gTick() {   // once a second: only the changing numbers, never a re-render
   if (!GL || !D || !document.body.classList.contains('gl')) return;
   const now = Date.now() / 1000;
   if (gPick(now) !== gState) return renderGlance();
-  const c = $('gClk'); if (c) c.textContent = fTime.format(new Date());
-  const a = $('gAir'); if (a && D.air && D.air.since) a.textContent = dur(now - D.air.since);
-  const ch = $('gCh'); if (ch) { const e = chItems(now)[0]; if (e && now < e.start) ch.textContent = mmss(e.start - now); }
-  $('gClkTop').textContent = new Intl.DateTimeFormat('uk-UA', { timeZone: TZ, weekday: 'short', day: 'numeric', month: 'long' }).format(new Date()).replace(/^./, s => s.toUpperCase()) + ' · ' + fTime.format(new Date());
+  setT($('gClk'), fTime.format(new Date()));
+  if (D.air && D.air.since) setT($('gAir'), dur(now - D.air.since));
+  const ch = $('gCh'); if (ch) { const e = chItems(now)[0]; if (e && now < e.start) setT(ch, mmss(e.start - now)); }
+  setT($('gClkTop'), (fGTop || (fGTop = new Intl.DateTimeFormat('uk-UA', { timeZone: TZ, weekday: 'short', day: 'numeric', month: 'long' }))).format(new Date()).replace(/^./, s => s.toUpperCase()) + ' · ' + fTime.format(new Date()));
   const ts = gTimers();
-  document.querySelectorAll('#g .gtl').forEach(el => { const t = ts.find(x => String(x.id) === el.dataset.id); if (t) el.textContent = t.state === 'ring' ? '0:00' : tfmt(tLeft(t)); });
+  document.querySelectorAll('#g .gtl').forEach(el => { const t = ts.find(x => String(x.id) === el.dataset.id); if (t) setT(el, t.state === 'ring' ? '0:00' : tfmt(tLeft(t))); });
   gLastMinute(ts);
   if (gTouchUntil && Date.now() > gTouchUntil) gUntouch();
 }
@@ -3253,7 +3268,7 @@ if (GL) {
   document.body.appendChild(nav);
   const t = document.createElement('div'); t.id = 'htoast'; document.body.appendChild(t);
   setTimeout(hnavSync, 0);
-  setInterval(gTick, 1000);
+  everySecond(gTick);
 }
 
 
@@ -3277,13 +3292,13 @@ function renderDoor() {
   const el = doorEl();
   if (doorShown !== d.at) { doorShown = d.at; doorSnap = null; el.classList.add('on'); doorDong(); beacon('door-show'); hnavSync();
     const im = $('doorImg'); im.classList.remove('has'); im.style.backgroundImage = ''; }
-  $('doorWhere').textContent = d.name || 'Двері';
+  setT($('doorWhere'), d.name || 'Двері');
   const ago = Math.max(0, Math.round(now - d.at)); $('doorAgo').textContent = ago < 5 ? 'щойно' : ago < 60 ? `${ago} с тому` : '1 хв тому';
   if (d.snap && d.snap !== doorSnap) { doorSnap = d.snap; const u = `/door.jpg?k=${encodeURIComponent(K)}&t=${d.snap}`, img = new Image();
     img.onload = () => { const im = $('doorImg'); if (im) { im.style.backgroundImage = `url(${u})`; im.classList.add('has'); } }; img.src = u; }
 }
 function doorDismiss() { const d = D && D.door; doorSeen = d && d.at || Date.now() / 1000; try { sessionStorage.setItem('doorSeen', String(doorSeen)); } catch (_) {} beacon('door-close'); renderDoor(); }
-setInterval(() => { try { if (doorShown) renderDoor(); } catch (_) {} }, 1000);
+everySecond(() => { try { if (doorShown) renderDoor(); } catch (_) {} });
 document.body.classList.toggle('pre', !/[?&]glass=blur/.test(location.search));
 function boot() { load(); stream(); tick(); if (!TV) setTimeout(rotate, ROT_MS); }
 if (CASTRX) {
@@ -3334,15 +3349,17 @@ if (CASTRX) {
       ctx.start(o);
       // belt and braces: if CAF adds its touch layer later, take it out of the way at once
       const killTc = () => document.querySelectorAll('touch-controls, cast-media-player').forEach(e => { e.style.setProperty('display', 'none', 'important'); e.style.setProperty('pointer-events', 'none', 'important'); });
-      try { new MutationObserver(killTc).observe(document.documentElement, { childList: true, subtree: true }); killTc(); } catch (_) {}
+      // only nodes CAF adds can be its layer (custom elements have a dash): no page-wide query on every DOM change
+      try { new MutationObserver(rs => { if (rs.some(r => [...r.addedNodes].some(n => n.nodeType === 1 && (n.localName.includes('-') || n.querySelector('touch-controls, cast-media-player'))))) killTc(); }).observe(document.documentElement, { childList: true, subtree: true }); killTc(); } catch (_) {}
     } catch (e) { go(); }
   };
   sdk.onerror = go;
   document.head.appendChild(sdk);
+  if (K) go();   // a kept key: data at once while the SDK loads (was up to 6 s later); a different key from the sender reloads
   setTimeout(go, 6000);   // a kept key: start even if no sender speaks
 } else boot();
 setTimeout(() => document.body.classList.add('ready'), 4000);  // never stay black if the data is slow
-setInterval(tick, 1000);
+everySecond(tick);
 setTimeout(() => location.reload(), 6 * 3600 * 1000);
 </script>
 </body>

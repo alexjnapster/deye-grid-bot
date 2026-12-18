@@ -2509,6 +2509,37 @@ def peaks_view(pk: Dict[str, Any], now: Optional[float] = None) -> Optional[Dict
             "max24kw": kw(top) if top else None}
 
 
+def stream_event(raw: bytes, last: Optional[Dict[str, Any]], n: int) -> bytes:
+    """One SSE event for the Hub stream. With the previous payload (a page that merges deltas), only the top-level keys
+    that changed go out as «hubd» {"set": {...}, "sub": {key: {field: ...}}, "del": [...]}; an object present before
+    and now sends only its changed fields (one level down). A fraction of the full 20 KB on a usual push. A
+    full «hub» goes out first, every 20th event (a safety net), and when most of it changed anyway."""
+    if last is not None and n % 20:
+        try:
+            cur = json.loads(raw)
+        except ValueError:
+            cur = None
+        if isinstance(cur, dict):
+            ch: Dict[str, Any] = {}
+            sub: Dict[str, Dict[str, Any]] = {}   # objects in both: only their changed fields (peaks.now ticks, 'a' stays)
+            for k, v in cur.items():
+                old = last.get(k, _MISSING)
+                if old == v:
+                    continue
+                if isinstance(v, dict) and isinstance(old, dict) and not [x for x in old if x not in v]:
+                    sub[k] = {x: y for x, y in v.items() if old.get(x, _MISSING) != y}
+                else:
+                    ch[k] = v
+            gone = [k for k in last if k not in cur]
+            body = json.dumps({"set": ch, "sub": sub, "del": gone}, ensure_ascii=False, separators=(",", ":")).encode()
+            if len(body) < len(raw) * 0.6:
+                return b"event: hubd\ndata: " + body + b"\n\n"
+    return b"event: hub\ndata: " + raw + b"\n\n"
+
+
+_MISSING = object()
+
+
 def write_request(folder: Path, name: str, body: Dict[str, Any]) -> None:
     """A request file for the bot's inbox, written like the widget writes it: a temp file, then one rename."""
     tmp = folder / f".{name}.{os.getpid()}.tmp"
@@ -2720,7 +2751,9 @@ def make_handler(hub: Hub, key: str):
         def _stream(self, tv: bool) -> None:
             """Server-Sent Events: the full payload as soon as new data lands, and at least every 30 s (clock-driven
             parts: weather, church, cameras). A comment every 15 s keeps the connection alive. At most 6 at once."""
-            cid = ((parse_qs(urlparse(self.path).query).get("c") or [""])[0])[:24]
+            qs = parse_qs(urlparse(self.path).query)
+            cid = ((qs.get("c") or [""])[0])[:24]
+            deltas = (qs.get("d") or [""])[0] == "1"   # the page merges «hubd» events: only the keys that changed
             with hub.changed:
                 gen = hub.stream_gen.get(cid, 0) + 1 if cid else 0
                 if cid:
@@ -2738,7 +2771,7 @@ def make_handler(hub: Hub, key: str):
                 self.end_headers()
                 self.connection.settimeout(60)
                 self.wfile.write(b"retry: 3000\n\n")
-                seen, sent_at = -1, 0.0
+                seen, sent_at, last, n_sent = -1, 0.0, None, 0
                 while True:
                     with hub.changed:
                         if hub.version == seen and time.time() - sent_at < 30:
@@ -2748,7 +2781,13 @@ def make_handler(hub: Hub, key: str):
                     if hub.version != seen or time.time() - sent_at >= 30:
                         seen = hub.version
                         raw, _ = hub.payload_bytes(tv=tv)
-                        self.wfile.write(b"event: hub\ndata: " + raw + b"\n\n")
+                        self.wfile.write(stream_event(raw, last if deltas else None, n_sent))
+                        if deltas:
+                            try:
+                                last = json.loads(raw)
+                            except ValueError:
+                                last = None
+                        n_sent += 1
                         sent_at = time.time()
                     else:
                         self.wfile.write(b": ka\n\n")
