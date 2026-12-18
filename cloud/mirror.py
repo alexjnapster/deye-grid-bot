@@ -308,7 +308,7 @@ def code_files(tests: bool = False) -> list[Path]:
     files += [BOT / n for n in HUB_WEB if (BOT / n).exists()]
     files += [f for f in (BOT / "radio").rglob("*") if f.is_file() and f.suffix in (".json", ".png")]   # the page's stations
     if tests:
-        files += list(BOT.glob("test_*.py")) + list((BOT / "tests_data").glob("*"))
+        files += list(BOT.glob("test_*.py")) + list((BOT / "tests_data").glob("*")) + list((BOT / "testdata").glob("*.json"))   # testdata/: the climb replay
     return sorted(set(files))
 
 
@@ -316,7 +316,7 @@ def arcname(p: Path, tests: bool) -> str:
     rel = p.relative_to(BOT).as_posix()
     if rel in HUB_WEB or rel.startswith("radio/"):
         return "cloud/hub/" + rel             # the server's screen page (deye-hubweb), never the bot's code
-    if tests and (p.name.startswith("test_") and p.parent == BOT or rel.startswith("tests_data/")):
+    if tests and (p.name.startswith("test_") and p.parent == BOT or rel.startswith(("tests_data/", "testdata/"))):
         return "cloud/selftest/" + rel        # tests live apart so they never trigger a bot restart
     return rel
 
