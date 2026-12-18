@@ -244,6 +244,10 @@ class MiniApp:
             d.pop("orders", None)                    # inverter orders and control history: owner only
             (d.get("measured") or {}).pop("controls", None)
         if d["owner"]:
+            try:
+                d["restore_question"] = _plain(b.restore_question())     # the real confirm text (owner 2026-12-18)
+            except Exception:
+                pass
             d["people"] = [{"id": k, "name": _plain(v)} for k, v in b.state.approved.items()]
             d["groups"] = len([c for c in b.state.chats if c < 0])
         d["name"] = user.get("first_name", "")
@@ -410,13 +414,7 @@ class MiniApp:
         if what == "auto_on":
             if not b._live_mode:
                 return web.json_response({"ok": False, "message": _plain(b.t["auto_not_live"])})
-            was = b.cfg.charge_mode
-            b._pause_file.unlink(missing_ok=True)
-            b.cfg.charge_mode = "on"
-            b._limit_applied = False
-            b.control_action("auto_on", "miniapp", [{"key": "AUTO", "old": was == "on", "new": True}])   # B2: logged
-            b.write_live()
-            return web.json_response({"ok": True, "message": _plain(b.t["auto_on"])})
+            return web.json_response({"ok": True, "message": _plain(b.resume_auto("miniapp"))})   # 5 A, then +5 A
         if what == "auto_off":
             ctx = type("Ctx", (), {"bot": self._app.bot, "application": self._app})()
             msg = await b.pause_control(ctx, "miniapp")

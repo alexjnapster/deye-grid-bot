@@ -185,9 +185,17 @@ struct PausedLine: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.callout.weight(.medium)).fixedSize(horizontal: false, vertical: true)
                 if let detail { Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
-                if let e = last, manualMode {
+                if let pz = store.live.ext.pause {
+                    Text(pz.text).font(.caption).fixedSize(horizontal: false, vertical: true)    // since when and why
+                } else if let e = last, manualMode {
                     Text("з \(Fmt.clock(e.at, tz: store.tz, now: store.now))").font(.caption2).foregroundStyle(.tertiary).monospacedDigit()
                 }
+                Button { store.resumeAuto() } label: {
+                    Label("Відновити авто-зарядку", systemImage: "play.fill")
+                }
+                .buttonStyle(TintedButtonStyle(color: Palette.blue))
+                .disabled(store.busy != nil || store.requestPending(Req.settings))
+                .help("Бот почне з 5 А і підніматиме по +5 А після стабільної паузи")
             }
             Spacer(minLength: 0)
         }

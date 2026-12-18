@@ -131,6 +131,8 @@ struct LiveExt: Sendable {
     var safety: SafetyState?      // safeguards 2026-12-17 (Safety.swift)
     var presets: PresetsState?    // 🎛 quick presets 2026-12-18 (Presets.swift)
     var night: NightState?        // F56 cycles tonight + "inverter protection, not the bot"
+    var pause: PauseState?        // ⏸ auto paused since / why (owner 2026-12-18, Presets.swift)
+    var restoreQuestion: String?  // "Це призупинить авто-зарядку і поверне 70 А / мережу 50 А. Продовжити?"
     var eta: String?              // charge.eta.text: "до 80 % ≈ о 05:40 при цьому темпі (оцінка)" (owner's pick 9)
 
     init() {}
@@ -139,6 +141,8 @@ struct LiveExt: Sendable {
         safety = SafetyState(d["safety"])
         presets = PresetsState(d["presets"])
         night = NightState(d["night"])
+        pause = PauseState(d["pause"])
+        restoreQuestion = d["restore_question"] as? String
         eta = ((d["charge"] as? [String: Any])?["eta"] as? [String: Any])?["text"] as? String
         chargeNow = ChargeNowState(d["charge_now"])
         gridPreset = GridPresetState(d["grid_preset"])
