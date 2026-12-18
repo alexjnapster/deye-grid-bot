@@ -5,6 +5,11 @@ Checks: the bot service is running, live.json is fresh (the bot rewrites it ever
 Telegram "Conflict" in the log (that means a SECOND copy of the bot is polling the same token,
 e.g. the Mac copy came back), disk and memory. Writes cloud-health.json (the Mac mirror shows it).
 
+Orange Pi watch (2026-12-18): the Pi keeps one down stream open through its own key, whose forced command
+(stream-gate.py) sets SSH_ORIGINAL_COMMAND; the Mac's stream has none. No such stream for PI_SILENT_MIN (10 min)
+means the Pi is off, hung or offline: the owner gets ONE Telegram message, and one more when it is back.
+Watched only once the Pi has been seen. Server sshd drops dead clients in ~2 min (ClientAliveInterval), so a
+Pi that lost power stops counting as connected quickly.
 Self-healing: if the service is up but live.json is older than STALE_MIN, the bot is restarted,
 at most once per 30 minutes. A second bot copy is never "fixed" here: the owner gets one Telegram
 message (at most every 6 hours), because only a human should decide which copy keeps running.
@@ -20,6 +25,8 @@ from pathlib import Path
 BOT = Path(__file__).resolve().parent.parent
 SERVICE = "deye-grid-bot"
 STALE_MIN = float(os.getenv("HEALTH_STALE_MINUTES", "8"))
+PI_SILENT_MIN = float(os.getenv("HEALTH_PI_SILENT_MINUTES", "10"))
+PROC = Path("/proc")
 MEM_FILE = BOT / "cloud" / ".health-state.json"
 
 
@@ -152,6 +159,43 @@ def tell_owner(e: dict, text: str) -> bool:
     return ok
 
 
+def pi_stream_open(proc: Path | None = None) -> bool:
+    """Is the Orange Pi's down stream connected? (a snapshot.py --stream started by the Pi key's forced command)"""
+    for d in (proc or PROC).glob("[0-9]*"):
+        try:
+            cmd = (d / "cmdline").read_bytes()
+            if b"snapshot.py\0--stream" not in cmd:
+                continue
+            if b"\0SSH_ORIGINAL_COMMAND=" in b"\0" + (d / "environ").read_bytes():
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def pi_check(rep: dict, mem: dict, now: float, heal: bool, seen: bool | None = None) -> None:
+    seen = pi_stream_open() if seen is None else seen
+    if seen:
+        mem["pi_seen"] = now
+    last = mem.get("pi_seen")
+    rep["pi_silent_s"] = None if last is None else round(now - last)
+    if last is None:
+        return                                   # no Orange Pi on this setup (yet): nothing to watch
+    down = now - last > PI_SILENT_MIN * 60
+    if down:
+        rep["problems"].append(f"Orange Pi silent for {round((now - last) / 60)} min")
+        if heal and not mem.get("pi_down_told"):
+            if tell_owner(env(), f"⚠️ Orange Pi не на зв'язку вже {round((now - last) / 60)} хв. Бот і зарядка працюють "
+                                 "на сервері як завжди; без Pi немає AirPlay на колонки Google, локального читання "
+                                 "інвертора, запасного Telegram і нічного бекапу Pi. Перевір живлення і мережу Pi."):
+                mem["pi_down_told"] = now
+                rep["actions"].append("told the owner the Orange Pi is silent")
+    elif mem.get("pi_down_told") and heal:
+        if tell_owner(env(), "✅ Orange Pi знову на зв'язку."):
+            mem.pop("pi_down_told", None)
+            rep["actions"].append("told the owner the Orange Pi is back")
+
+
 def check(heal: bool = True) -> dict:
     now = time.time()
     try:
@@ -223,6 +267,7 @@ def check(heal: bool = True) -> dict:
     if rep["mem_avail_mb"] is not None and rep["mem_avail_mb"] < 100:
         rep["problems"].append(f"low memory: {rep['mem_avail_mb']} MB available")
     web_check(rep, mem, now)
+    pi_check(rep, mem, now, heal)
     rep["ok"] = not rep["problems"]
     for path, data in ((MEM_FILE, mem), (BOT / "cloud-health.json", rep)):
         try:
