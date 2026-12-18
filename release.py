@@ -446,6 +446,24 @@ def pending() -> list[str]:
     return [l[3:].split(" -> ")[-1].strip('"') for l in out.splitlines() if l.strip()]
 
 
+def stale_copies(files: list[str]) -> list[str]:
+    """Pending files whose content equals an OLDER committed version: a stale copy written over newer work
+    (2026-12-17: an old bot.py copied over the live one dropped Charge now). Git merges never produce this."""
+    out = []
+    for f in files:
+        if not (BOT / f).is_file():
+            continue
+        now = run(["git", "hash-object", f], check=False, quiet=True).stdout.strip()
+        head = run(["git", "rev-parse", f"HEAD:{f}"], check=False, quiet=True).stdout.strip()
+        if not now or not head or now == head:
+            continue
+        for c in git("log", "-n", "40", "--format=%h", "HEAD~1", "--", f, check=False).split():
+            if run(["git", "rev-parse", f"{c}:{f}"], check=False, quiet=True).stdout.strip() == now:
+                out.append(f"{f} (same as at {c}, newer commits would be lost)")
+                break
+    return out
+
+
 SECRET_RX = re.compile(rb"\b\d{8,10}:AA[A-Za-z0-9_-]{33}\b"                  # Telegram bot token
                        rb"|-----BEGIN (?:RSA |OPENSSH |EC |DSA )?PRIVATE KEY-----"  # private keys
                        rb"|\bsk-[A-Za-z0-9]{32,}\b"                               # DeepSeek / OpenAI style keys
@@ -497,6 +515,12 @@ def ship(args: list[str], rollback_to: str | None = None) -> None:
     prev_tag = tags()[0] if tags() else ""
     prev = current()
     pend = [f for f in pending() if not held(f)]
+    branch = git("branch", "--show-current", check=False).strip()
+    if branch != "main" and not rollback_to and not force:
+        die(f"releases are made from main, this folder is on {branch!r} (merge worktree branches into main: tools/worktree.sh done NAME)")
+    stale = stale_copies(pend)
+    if stale and not force:
+        die("an older copy was written over newer work: " + "; ".join(stale) + "  (redo the change on the current file)")
     if hold:
         say("Held back (stay as they are, not in this release): " + ", ".join(hold))
     if pend and not rollback_to:
