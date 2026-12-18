@@ -2401,3 +2401,158 @@ def test_widget_threat_words_never_raw():
     assert w.threat_word("unspecified_missiles") == "ракети"
     assert w.threat_word("ballistic_missiles") == "балістика"
     assert w.threat_word("brand_new_type") == "загроза: brand new type"
+
+
+# ---- air alerts hardening: flicker grace, restart memory, backup cross-check, format guard (2026-12-18) -----------
+class _AirR:
+    def __init__(self, code, body=None, headers=None):
+        self.status_code, self._b, self.headers = code, body, headers or {}
+
+    def json(self):
+        return self._b
+
+
+def _air_client(plan, calls=None):
+    async def fake_get(url, **kw):
+        if calls is not None:
+            calls.append(url)
+        key = "hist" if "/regions/" in url else "ub" if "ubilling" in url else "active"
+        q = plan[key]
+        return q.pop(0) if len(q) > 1 else q[0]
+    return fake_get
+
+
+def _dnipro_red(started="2026-12-18T03:18:13Z"):
+    return {"id": 1, "location_title": "м. Дніпро", "location_type": "city", "location_uid": "5332",
+            "location_oblast": "Дніпропетровська область", "location_oblast_uid": 332, "alert_type": "air_raid",
+            "alert_level": "red", "started_at": started, "finished_at": None, "threats": []}
+
+
+def _nikopol_red():
+    return dict(_dnipro_red(), id=2, location_title="м. Нікополь", location_uid="5351", location_oblast_uid=351)
+
+
+def test_air_flicker_within_grace_is_one_alert_and_a_real_end_still_ends():
+    import airalert
+    on = _AirR(200, {"alerts": [_dnipro_red()]})
+    off = _AirR(200, {"alerts": [_nikopol_red()]})          # the oblast still has records: no cross-check
+    again = _AirR(200, {"alerts": [_dnipro_red(started="2026-12-18T04:20:30Z")]})
+    plan = {"active": [on, off, off, again, off, off, off], "hist": [_AirR(200, {"alerts": []})]}
+
+    async def go():
+        a = airalert.AirAlerts("tok", free_source=False)
+        a._get = _air_client(plan)
+        t = 1797563893.0 + 3600
+        s = await a.fetch(t); a.state = s
+        assert s.active and s.since == airalert._ts("2026-12-18T03:18:13Z")
+        s = await a.fetch(t + 30); a.state = s
+        assert s.active, "ended 30 s ago: still held"
+        s = await a.fetch(t + 90); a.state = s
+        assert s.active
+        s = await a.fetch(t + 120); a.state = s          # back within the grace: the same alert, same start
+        assert s.active and s.since == airalert._ts("2026-12-18T03:18:13Z")
+        s = await a.fetch(t + 150); a.state = s          # ends again: grace starts over
+        assert s.active
+        s = await a.fetch(t + 150 + airalert.END_GRACE_S - 1); a.state = s
+        assert s.active
+        s = await a.fetch(t + 150 + airalert.END_GRACE_S); a.state = s
+        assert not s.active, "a real end is reported after the grace"
+    asyncio.run(go())
+
+
+def test_air_alert_survives_a_restart(tmp_path):
+    import airalert
+    path = tmp_path / "air_state.json"
+    plan = {"active": [_AirR(200, {"alerts": [_dnipro_red()]})], "hist": [_AirR(200, {"alerts": []})]}
+
+    async def go():
+        a = airalert.AirAlerts("tok", free_source=False, state_path=path)
+        a._get = _air_client(plan)
+        a.state = await a.fetch(time.time())
+        assert a.state.active and path.exists()
+        before = path.stat().st_mtime_ns
+        a.state = await a.fetch(time.time() + 30)        # no change: not written again
+        assert path.stat().st_mtime_ns == before
+        b = airalert.AirAlerts("tok", free_source=False, state_path=path)   # the restart
+        assert b.state.active and b.state.since == a.state.since and b.state.place == "м. Дніпро"
+        stale = json.loads(path.read_text()); stale["checked"] = time.time() - airalert.STATE_MAX_AGE_S - 60
+        path.write_text(json.dumps(stale))
+        assert not airalert.AirAlerts("tok", free_source=False, state_path=path).state.active
+        path.write_text("{not json")
+        assert not airalert.AirAlerts("tok", free_source=False, state_path=path).state.active
+    asyncio.run(go())
+
+
+def test_air_backup_cross_check_catches_a_silent_source_and_clears():
+    import airalert
+    now = time.time()
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    kyiv = ZoneInfo("Europe/Kyiv")
+    changed = datetime.fromtimestamp(now - 600, kyiv).strftime("%Y-%m-%d %H:%M:%S")
+    fresh = datetime.fromtimestamp(now - 60, kyiv).strftime("%Y-%m-%d %H:%M:%S")
+    ub_on = _AirR(200, {"states": {"Дніпропетровська область": {"alertnow": True, "changed": changed}}})
+    ub_new = _AirR(200, {"states": {"Дніпропетровська область": {"alertnow": True, "changed": fresh}}})
+    ub_off = _AirR(200, {"states": {"Дніпропетровська область": {"alertnow": False, "changed": changed}}})
+    # what alerts.in.ua sent on 2026-12-18 to the old code, seen through a broken match: other oblasts only
+    other = {"id": 9, "location_title": "м. Харків", "location_type": "city", "location_uid": "1",
+             "location_oblast": "Харківська область", "location_oblast_uid": 1, "alert_type": "air_raid",
+             "alert_level": "red", "started_at": "2026-12-18T03:00:00Z", "finished_at": None}
+    calls = []
+
+    async def go():
+        a = airalert.AirAlerts("tok", free_source=True, tz=kyiv, end_grace_s=0)
+        a._get = _air_client({"active": [_AirR(200, {"alerts": [other]})], "hist": [_AirR(200, {"alerts": []})],
+                              "ub": [ub_on]}, calls)
+        s = await a.fetch(now)
+        assert s.active and s.source == "ubilling" and s.error == airalert.MISMATCH_UK
+        assert a.errors["alerts.in.ua"] == airalert.MISMATCH_UK and a._suspect
+        n_ub = sum("ubilling" in u for u in calls)
+        await a.fetch(now + 20)                            # ubilling itself is asked as the source, the check is cached
+        assert sum("ubilling" in u for u in calls) - n_ub <= 1
+        # the backup calms down: they agree, alerts.in.ua is used again
+        a._get = _air_client({"active": [_AirR(200, {"alerts": [other]})], "hist": [_AirR(200, {"alerts": []})],
+                              "ub": [ub_off]})
+        s = await a.fetch(now + 200)
+        assert s.source == "alerts.in.ua" and not s.active and not s.error and not a._suspect
+
+        # the backup's alert is under 3 min old: not yet suspect
+        b = airalert.AirAlerts("tok", free_source=True, tz=kyiv, end_grace_s=0)
+        b._get = _air_client({"active": [_AirR(200, {"alerts": [other]})], "hist": [_AirR(200, {"alerts": []})],
+                              "ub": [ub_new]})
+        s = await b.fetch(now)
+        assert s.source == "alerts.in.ua" and not s.active
+
+        # reverse: alerts.in.ua has Дніпро on, the backup is calm -> alerts.in.ua wins, never overridden
+        c = airalert.AirAlerts("tok", free_source=True, tz=kyiv, end_grace_s=0)
+        c_calls = []
+        c._get = _air_client({"active": [_AirR(200, {"alerts": [_dnipro_red()]})],
+                              "hist": [_AirR(200, {"alerts": []})], "ub": [ub_off]}, c_calls)
+        s = await c.fetch(now)
+        assert s.active and s.source == "alerts.in.ua" and not any("ubilling" in u for u in c_calls)
+    asyncio.run(go())
+
+
+def test_air_format_drift_falls_back_with_a_clear_error():
+    import airalert
+    from zoneinfo import ZoneInfo
+    kyiv = ZoneInfo("Europe/Kyiv")
+    drifted = [{"id": 1, "title": "м. Дніпро", "region": "Дніпропетровська", "started": "2026-12-18T03:18:13Z"}]
+    ub = _AirR(200, {"states": {"Дніпропетровська область": {"alertnow": True, "changed": "2026-12-18 05:18:00"}}})
+
+    async def go():
+        a = airalert.AirAlerts("tok", free_source=True, tz=kyiv, end_grace_s=0)
+        a._get = _air_client({"active": [_AirR(200, {"alerts": drifted}, {"Last-Modified": "X"})],
+                              "hist": [_AirR(200, {"alerts": []})], "ub": [ub]})
+        s = await a.fetch(time.time())
+        assert s.source == "ubilling" and s.active and "location_oblast" in (s.error or "")
+        assert a._cached == [], "a drifted list is never cached for 304 replies"
+    asyncio.run(go())
+    for bad in ([1, 2], [{"location_oblast": "Дніпропетровська область"}]):
+        try:
+            airalert.check_format(bad)
+            raise AssertionError("should raise")
+        except airalert.AirSuspect:
+            pass
+    airalert.check_format([])                              # quiet country: fine
+    airalert.check_format([_dnipro_red()])
