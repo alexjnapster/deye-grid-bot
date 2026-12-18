@@ -1894,8 +1894,7 @@ class GridBot:
             if self.air:
                 st_air = self.air.state
                 d["air_alert"] = dict(st_air.as_dict(),
-                                      threat_credit=(airalert.NEPTUN_CREDIT["uk" if cfg.lang == "uk" else "en"]
-                                                     if st_air.threat_source == "neptun" else None),
+                                      threat_credit=None,   # owner 2026-12-18: the NEPTUN credit lives in Settings → About only
                                       threat_text=airalert.threat_text(self.air.state.threats, cfg.lang),
                                       kind_text=airalert.kind_text(self.air.state.kinds, cfg.lang),
                                       warn_text=airalert.warn_text(st_air.warn, cfg.lang),
@@ -6498,9 +6497,7 @@ class GridBot:
             ib = airalert.inbound_text(new.inbound, lang)   # the nearest track heading at the city, with its ETA
             if ib:
                 text += "\n" + html.escape(ib)
-            if new.threat_source == "neptun" or ib:   # NEPTUN's terms: a visible link next to its data, as short as allowed
-                text += (f'\n<i><a href="{airalert.NEPTUN_LINK}">'
-                         + airalert.NEPTUN_CREDIT[lang if lang in ("uk", "en") else "en"] + "</a></i>")
+            # No NEPTUN credit in alerts: the owner put it in Settings → About only (2026-12-18), knowing its terms
             if new.notes:
                 text += "\n<i>" + html.escape(new.notes) + "</i>"
             await self.broadcast(context, text, important=not silent, silent=silent, only=self.air_subscribers())
