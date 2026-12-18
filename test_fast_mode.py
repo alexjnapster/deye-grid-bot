@@ -54,7 +54,7 @@ def test_under_175_v_the_100_s_hold_stays():
 def test_still_only_5_a_per_step_normally():
     p = StepPolicy(None, hold_s=100)
     _start(p)
-    _feed(p, 5, 25)
+    _feed(p, 5, 25, v=185)   # under 190 V: +5 A
     assert p.decide(K, 60, T0 + 25)[1] == 25
 
 
@@ -84,7 +84,7 @@ def test_recover_switch_off_climbs_in_5_a():
     _feed(p, 5, 400)
     _obs(p, 401, v=165.0, relay=False)
     p.sent(K, 5, T0 + 402)
-    _feed(p, 460, 480)
+    _feed(p, 460, 480, v=185)
     assert p.decide(K, 60, T0 + 480)[1] == 10
 
 
@@ -94,7 +94,7 @@ def test_a_real_outage_climbs_in_5_a():
     _feed(p, 5, 400)
     _obs(p, 401, v=0.0, relay=False, grid=False)
     p.sent(K, 5, T0 + 402)
-    _feed(p, 460, 480)
+    _feed(p, 460, 480, v=185)
     assert p.decide(K, 60, T0 + 480)[1] == 10
 
 
@@ -130,3 +130,30 @@ def test_under_180_v_the_extra_waits_still_apply():
     for t, v in ((20, 190), (40, 178), (60, 176), (80, 190), (100, 178), (120, 190)):
         _obs(p, t, v=v)                                  # a 14 V swing with readings under 180 V: steadiness wait
     assert p.decide(K, 25, T0 + 120)[0] == "hold"
+
+
+def test_strong_grid_190_v_climbs_15_a_and_under_190_stays_5_a():
+    p = StepPolicy(None, hold_s=100)
+    p.high_min_v = 190
+    _start(p, 20)
+    _feed(p, 5, 25, v=195)
+    assert p.decide(K, 95, T0 + 25)[1] == 35
+    q = StepPolicy(None, hold_s=100)
+    q.high_min_v = 190
+    _start(q, 20, v=185)
+    _feed(q, 5, 25, v=185)
+    assert q.decide(K, 95, T0 + 25)[1] == 25
+    r = StepPolicy(None, hold_s=100)
+    r.high_min_v = 0
+    _start(r, 20)
+    _feed(r, 5, 25, v=195)
+    assert r.decide(K, 95, T0 + 25)[1] == 25
+
+
+def test_15_a_never_past_the_wanted_level():
+    p = StepPolicy(None, hold_s=100)
+    p.high_min_v = 190
+    _start(p, 85)
+    _feed(p, 5, 25, v=200)
+    act, nxt, _ = p.decide(K, 95, T0 + 25)
+    assert nxt == 95

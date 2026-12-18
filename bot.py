@@ -182,6 +182,7 @@ class Config:
     fast_hold_local_s: float = 20.0    # FAST_HOLD_LOCAL_S: 20 s holds on Wi-Fi readings all >= 175 V
     fast_rules_min_v: float = 180.0    # FAST_RULES_MIN_V: trend / steadiness / sag / ceiling waits only under this
     fast_recover_s: float = 600.0
+    auto_step_high_min_v: float = 190.0   # AUTO_STEP_HIGH_MIN_V: +15 A steps when every hold reading is >= this (0 = off)
     fast_f56_keep: str = "on"          # FAST_F56_KEEP: no repeat order after F56 alone (relay closed all along)      # FAST_RECOVER_S: back within this from F56 / relay open: +15 A to the last good level
     sag_margin_volts: float = 2.0
     relay_floor_margin_volts: float = 5.0
@@ -315,6 +316,7 @@ class Config:
             fast_rules_min_v=float(os.getenv("FAST_RULES_MIN_V", "180") or 0),
             fast_recover_s=float(os.getenv("FAST_RECOVER_S", "600") or 0),
             fast_f56_keep=(os.getenv("FAST_F56_KEEP", "on") or "on").strip().lower(),
+            auto_step_high_min_v=float(os.getenv("AUTO_STEP_HIGH_MIN_V", "190") or 0),
             sag_margin_volts=float(os.getenv("SAG_MARGIN_VOLTS", "2") or 2),
             relay_floor_margin_volts=float(os.getenv("RELAY_FLOOR_MARGIN_VOLTS", "5") or 5),
             hold_max_swing_volts=float(os.getenv("HOLD_MAX_SWING_VOLTS", "12") or 12),
@@ -3004,6 +3006,7 @@ class GridBot:
         self.steps.fm_hold_s = float(getattr(self.cfg, "fast_hold_local_s", 20) or 0)
         self.steps.fm_rules_volts = float(getattr(self.cfg, "fast_rules_min_v", 180) or 0)
         self.steps.fm_recover_s = float(getattr(self.cfg, "fast_recover_s", 600) or 0)
+        self.steps.high_min_v = float(getattr(self.cfg, "auto_step_high_min_v", 190) or 0)
         self.steps.fast_return_min_volts = max(self.steps.min_volts,
                                                float(getattr(self.cfg, "fast_return_min_volts", 170) or 170))
         c, ru = self.cfg, self.steps.rules
