@@ -1,0 +1,32 @@
+[Unit]
+Description=Nest doorbell brain: Google SDM Pub/Sub pull -> MQTT home/door/*, door.json + frame up to the server (the bot sends the one Telegram card)
+After=network-online.target mosquitto.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=oleksandr
+WorkingDirectory=/opt/deye-home/door
+# its own pull subscription (each subscription gets every message): owner creates nest-sdm-pi once (SETUP.md)
+Environment=DOOR_SUB=projects/mapsforapp-385012/subscriptions/nest-sdm-pi
+Environment=DOOR_SA=/opt/deye-home/door-sa.json
+Environment=DOOR_RUN=/run/deye-home
+Environment=DOOR_HOST=nest-doorbell-battery.lan
+Environment=DOOR_MAC=38:86:f7:8e:2a:bb
+Environment=DEYE_CLOUD_KEY=/home/oleksandr/.ssh/deye_orangepi
+EnvironmentFile=-/opt/deye-home/door.env
+RuntimeDirectory=deye-home
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 -I /opt/deye-home/door/pi_door.py
+StandardOutput=append:/opt/deye-home/logs/door.log
+StandardError=append:/opt/deye-home/logs/door.log
+Restart=always
+RestartSec=10
+# python idles at ~12 MB; ffmpeg's one frame peaks ~47 MB for ~2 s: reclaim above 48M, hard cap 72M
+MemoryHigh=48M
+MemoryMax=72M
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

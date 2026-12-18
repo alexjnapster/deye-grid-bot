@@ -271,9 +271,12 @@ def frame_from_clip(url: str, run: Path = RUN, opener=urllib.request.urlopen) ->
                     raise
                 time.sleep(1.5 * (i + 1))
         mp4p.write_bytes(clip)
-        for ss in (["-ss", "0.8"], []):
-            cmd = [FFMPEG, "-nostdin", "-loglevel", "error", *ss, "-i", str(mp4p), "-frames:v", "1",
-                   "-vf", "scale='min(960,iw)':-2", "-q:v", "5", "-y", str(jpgp)]
+        # one thread (measured on the Pi, 1.2 MP clip: 2.4 s CPU, ~47 MB peak); the fallback decodes the first
+        # keyframe only (1.4 s, ~23 MB) if the first try fails or is killed under the unit's memory cap
+        for pre in (["-threads", "1", "-ss", "0.8"], ["-threads", "1", "-skip_frame", "nokey"]):
+            cmd = [FFMPEG, "-nostdin", "-loglevel", "error", *pre, "-i", str(mp4p), "-frames:v", "1",
+                   "-threads", "1", "-filter_threads", "1",
+                   "-vf", "scale=min(960\\,iw):-2", "-q:v", "5", "-y", str(jpgp)]
             if subprocess.run(cmd, timeout=30).returncode == 0 and jpgp.exists() and jpgp.stat().st_size:
                 break
         jpg = jpgp.read_bytes() if jpgp.exists() else None
