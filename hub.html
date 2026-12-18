@@ -2545,8 +2545,13 @@ function streamClose() { clearTimeout(esTimer); if (es) { try { es.close(); } ca
 function stream() {
   if (!window.EventSource) return;
   streamClose(); esAt = Date.now();
-  const s = es = new EventSource(`/api/hub/stream?k=${encodeURIComponent(K)}${TV ? '&tv=1' : ''}&c=${SCREEN}${TV ? 't' : ''}`);
+  const s = es = new EventSource(`/api/hub/stream?k=${encodeURIComponent(K)}${TV ? '&tv=1' : ''}&c=${SCREEN}${TV ? 't' : ''}&d=1`);
   s.addEventListener('hub', ev => { if (s !== es) return; sseAt = Date.now(); sseWait = 10000; try { apply(JSON.parse(ev.data)); } catch (e) { console.error(e); } });
+  // only what changed since the last event (optimisation pass 2): merged into the data on screen; never before a full one
+  s.addEventListener('hubd', ev => { if (s !== es) return; if (!D) { stream(); return; } sseAt = Date.now(); sseWait = 10000;
+    try { const j = JSON.parse(ev.data), n = Object.assign({}, D, j.set);
+      for (const k in j.sub || {}) n[k] = Object.assign({}, D[k], j.sub[k]);
+      (j.del || []).forEach(k => { delete n[k]; }); apply(n); } catch (e) { console.error(e); } });
   s.onerror = () => { if (s !== es) return; if (s.readyState === 2) { es = null; esTimer = setTimeout(stream, sseWait); sseWait = Math.min(sseWait * 2, 120000); } };  // closed for good: a new one, 10 s → 2 min
 }
 setInterval(() => { if (es && es.readyState !== 2 && Date.now() - Math.max(sseAt, esAt) > 75000) { beacon('sse-stall'); stream(); } }, 15000);
