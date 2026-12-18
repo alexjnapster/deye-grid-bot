@@ -84,17 +84,73 @@ PRESETS: tuple[Preset, ...] = (
            note_uk="скасовує «Зарядити зараз» і тримає 5 А (менше бот не ставить)",
            note_en="cancels Charge now and holds 5 A (the bot never sets less)"),
     Preset("clear", "♻️", "Зняти все", "Clear all", "clear"),
+    # 🎚 Max A Charge by hand (owner 2026-12-18 10:50: "quick preset ... for manually changing max a charge", widget +
+    # Telegram). A CAP, not a jump: lower = at once, higher = the usual +5 A climb with holds, up to it. 12 h at most.
+    *(Preset(f"a{n}", "🎚", f"{n} А", f"{n} A", "cap_a", n,
+             note_uk=f"не більше {n} А, вгору кроками +5 А", note_en=f"at most {n} A, up in +5 A steps")
+      for n in range(5, 100, 5)),
+    Preset("amax", "🎚", "Авто", "Auto", "cap_clear",
+           note_uk="знімає ручний ліміт: бот сам підніматиме до 95 А", note_en="removes the manual limit: up to 95 A"),
     Preset("status", "❓", "Як зараз?", "How is it now?", "status"),
 )
 BY_KEY = {p.key: p for p in PRESETS}
+AMP_MAX = 95                                    # the bot's own top (CHARGE_MAX_AMPS); «Авто» = no manual cap
+AMP_CHOICES = (5, 10, 15, 20, 30, 40, 60, 80)   # the buttons; any multiple of 5 up to 95 is a valid key (widget)
+AMP_KEYS = tuple(f"a{n}" for n in range(5, AMP_MAX + 1, 5))
+
+
+def manual_key(key: str | None) -> bool:
+    """A 🎚 manual Max A cap (a5 … a95)."""
+    return bool(key) and key in AMP_KEYS
+
+
+UP_KEYS = tuple(f"u{n}" for n in range(5, AMP_MAX + 1, 5))   # 🚀 start N: climb to N, then normal auto
+
+
+def is_amp_key(key: str | None) -> bool:
+    """a{N} (manual, fixed N), u{N} (start N, auto climb) or amax (back to auto)."""
+    return bool(key) and (key in AMP_KEYS or key in UP_KEYS or key == "amax")
+
+
+def mode(key: str) -> str:
+    """"manual" for a{N}; "auto" for u{N} and amax."""
+    return "manual" if key in AMP_KEYS else "auto"
+
+
+def amps(key: str) -> int:
+    """N of a{N} / u{N}; AMP_MAX for amax."""
+    if key == "amax":
+        return AMP_MAX
+    if is_amp_key(key):
+        return int(key[1:])
+    raise ValueError(f"not an amp key: {key!r}")
+
+
+def request_key(body: dict) -> str:
+    """preset.request body -> a preset key. {"key": "a40"} as every preset, or the widget's
+    {"preset": "cap_a", "amps": 40} / {"preset": "cap_clear"} (release thread 2026-12-18)."""
+    if not isinstance(body, dict):
+        return ""
+    kind = str(body.get("preset") or "")
+    if kind == "cap_clear":
+        return "amax"
+    if kind == "cap_a":
+        try:
+            n = int(float(body.get("amps")))
+        except (TypeError, ValueError):
+            return ""
+        return f"a{n}" if f"a{n}" in AMP_KEYS else ""
+    return str(body.get("key", ""))
 # The 2-level menu (design audit 2026-12-18 §3.6): six main buttons, the rest one tap away. GROUPS stays the full list.
 MAIN = (("n30", "n60", "n120"), ("s80", "s100", "min"))
 MORE = (("targets", "🎯 Цілі", "🎯 Targets", ("s30", "s50", "s80", "s100", "out")),
         ("kw", "🔌 Ліміт кВт", "🔌 kW limit", ("kw15", "kw2", "kw3", "kw45", "kw63")),
-        ("home", "🌙 Ніч і побут", "🌙 Night & home", ("night", "quiet", "kettle", "iron", "wash")))
+        ("home", "🌙 Ніч і побут", "🌙 Night & home", ("night", "quiet", "kettle", "iron", "wash")),
+        ("amps", "🎚 Макс. струм", "🎚 Max current", tuple(f"a{n}" for n in AMP_CHOICES) + ("amax",)))
 TAIL = ("clear", "status")
 GROUPS = (("n30", "n60", "n120", "out"), ("s30", "s50", "s80", "s100"), ("night", "quiet"),
-          ("kettle", "iron", "wash"), ("kw15", "kw2", "kw3", "kw45", "kw63"), ("min", "clear", "status"))
+          ("kettle", "iron", "wash"), ("kw15", "kw2", "kw3", "kw45", "kw63"), ("min", "clear", "status"),
+          AMP_KEYS + ("amax",))
 
 
 def until_morning(now: float, tz, hour: int = 7) -> float:
@@ -236,8 +292,41 @@ class Presets:
             return None
         return c
 
-    AMPS_CHOICES = (5, 10, 15, 20, 30, 40, 60, 80, 95)
+    AMPS_CHOICES = tuple(AMP_CHOICES)               # the buttons; "max" (95) is its own field
     AMPS_SOURCES = ("widget", "miniapp", "telegram", "hub", "owner")
+
+    def toggle_state(self) -> str:
+        """"auto" | "manual" for the 🎚 submenu (a manual cap or a fixed-N climb is manual)."""
+        return self.live().get("amps", {}).get("mode", "auto")
+
+    def apply_amp_key(self, key: str, source: str = "owner") -> dict | None:
+        """a{N}: manual N for 12 h (the 🎚 cap plus a manual climb target, so the bot climbs to N and holds it);
+        u{N}: climb to N, then normal auto; amax: back to auto (cap and climb cleared). The bot's steps and every
+        protection still apply. Returns the climb target set, or None."""
+        if not is_amp_key(key):
+            raise ValueError(f"not an amp key: {key!r}")
+        if key == "amax":
+            self.clear("cap")
+            return None
+        n = amps(key)
+        if key in AMP_KEYS:
+            self.set_cap(BY_KEY[key])
+            return self.set_climb(n, "manual", source=source)
+        self.clear("cap")
+        return self.set_climb(n, "auto", source=source)
+
+    def apply_request(self, body: dict, source: str) -> tuple[str, str | None]:
+        """preset.request bodies for the charge current: {"preset": "a40"|"u60"|"amax"} (any amp key), or the
+        widget's {"preset": "start_a"|"fixed_a"|"cap_a", "amps": N} / {"preset": "cap_clear"}."""
+        if not isinstance(body, dict):
+            return "failed", "bad body"
+        k = str(body.get("preset") or "")
+        if is_amp_key(k):
+            if source not in self.AMPS_SOURCES:
+                return "failed", f"source {source!r} may not set the charge current"
+            self.apply_amp_key(k, source)
+            return "applied", None
+        return self.amps_request(body, source)
 
     def amps_request(self, body: dict, source: str) -> tuple[str, str | None]:
         """preset.request {"preset": "start_a"|"fixed_a"|"cap_clear", "amps": N} from an owner surface.
@@ -247,15 +336,17 @@ class Presets:
             return "failed", f"source {source!r} may not set the charge current"
         kind = body.get("preset")
         if kind == "cap_clear":
-            self.clear("cap")
+            self.apply_amp_key("amax", source)
             return "applied", None
-        if kind not in ("start_a", "fixed_a"):
+        if kind not in ("start_a", "fixed_a", "cap_a"):
             return "failed", f"unknown preset {kind!r}"
         try:
             n = int(body.get("amps"))
-            self.set_climb(n, "manual" if kind == "fixed_a" else "auto", source=source)
+            if n % 5 or not MIN_A <= n <= AMP_MAX:
+                raise ValueError("a multiple of 5, 5..95")
         except (TypeError, ValueError) as e:
             return "failed", f"amps: {e}"
+        self.apply_amp_key(f"u{n}" if kind == "start_a" else f"a{n}", source)
         return "applied", None
 
     def amps_live(self) -> dict:
@@ -265,7 +356,7 @@ class Presets:
                 "target": int(c["climb_target_a"]) if c and not manual else None,
                 "manual": int(c["climb_target_a"]) if manual else None,
                 "ends": c.get("climb_expires") if c else None,
-                "choices": list(self.AMPS_CHOICES), "max": 95}
+                "choices": list(self.AMPS_CHOICES), "max": AMP_MAX}
 
     # ---- controller side ---------------------------------------------------------------------------------------
     def active_cap(self) -> dict | None:
@@ -303,8 +394,13 @@ class Presets:
                "low_soc_hold": d["low_soc_hold"], "climb": self.climb_target(), "amps": self.amps_live()}
         if c:
             p = BY_KEY.get(c["key"])
-            out["cap"] = dict(c, label=p.label(uk) if p else c["key"],
+            out["cap"] = dict(c, label=p.label(uk) if p else c["key"], manual=manual_key(c.get("key")),
                               left_s=max(0, int(float(c["ends"]) - self.clock())))
+        # 🎚 the widget's Max A row reads this (one list for the widget and Telegram)
+        amps = self.amps_live()                       # the climb target (start N / fixed N), then a 🎚 manual cap
+        if c and manual_key(c.get("key")):
+            amps.update(mode="manual", manual=int(c["value"]), target=None, ends=float(c["ends"]))
+        out["amps"] = amps
         return out
 
 
@@ -313,6 +409,8 @@ def fmt_cap(c: dict | None, uk: bool, clock) -> str:
         return ""
     val = (f"{c['value']:g} кВт".replace(".", ",") if uk else f"{c['value']:g} kW") if c["unit"] == "kw" else f"{int(c['value'])} А" \
         if uk else f"{int(c['value'])} A"
+    if manual_key(c.get("key")):
+        return (f"Вручну · {val} до {clock(c['ends'])}" if uk else f"Manual · {val} until {clock(c['ends'])}")
     return (f"обмеження {val} до {clock(c['ends'])}" if uk else f"cap {val} until {clock(c['ends'])}")
 
 
@@ -342,6 +440,11 @@ def match_words(text: str) -> str | None:
     m = re.search(r"\b(30)\s*(хв|min)\b|\b(1|2)\s*(год|h|hour)", t)
     if m:
         return "n30" if m.group(1) else ("n60" if m.group(3) == "1" else "n120")
+    m = re.search(r"^(?:макс\.?|max|ліміт|limit)\s*(\d{1,2})\s*(?:а|a)?$", t)    # «макс 40», «ліміт 40 а»
+    if m and f"a{int(m.group(1))}" in AMP_KEYS:
+        return f"a{int(m.group(1))}"
+    if t in ("макс авто", "max auto", "ліміт авто"):
+        return "amax"
     for word, key in WORDS:
         if word in t:
             return key

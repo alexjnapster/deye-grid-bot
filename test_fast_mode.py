@@ -230,7 +230,7 @@ def test_amps_requests_and_live_dict(tmp_path):
     now = [1000.0]
     p = charge_presets.Presets(tmp_path / "p.json", clock=lambda: now[0])
     assert p.amps_live() == {"mode": "auto", "target": None, "manual": None, "ends": None,
-                             "choices": [5, 10, 15, 20, 30, 40, 60, 80, 95], "max": 95}
+                             "choices": [5, 10, 15, 20, 30, 40, 60, 80], "max": 95}
     assert p.amps_request({"preset": "start_a", "amps": 60}, "widget") == ("applied", None)
     lv = p.amps_live()
     assert lv["mode"] == "auto" and lv["target"] == 60 and lv["manual"] is None and lv["ends"] == 1000 + 2 * 3600
@@ -253,3 +253,42 @@ def test_preset_request_file_sets_the_climb(server, tmp_path):
         st = await b._h_preset(None, '{"preset": "cap_clear", "source": "miniapp"}')
         assert st == ("applied", None) and b.presets.climb_target() is None
     asyncio.run(go())
+
+
+def test_amp_key_api(tmp_path):
+    assert charge_presets.is_amp_key("a40") and charge_presets.is_amp_key("u60") and charge_presets.is_amp_key("amax")
+    assert not charge_presets.is_amp_key("a41") and not charge_presets.is_amp_key("s80")
+    assert charge_presets.mode("a40") == "manual" and charge_presets.mode("u60") == "auto"
+    assert charge_presets.amps("a40") == 40 and charge_presets.amps("u60") == 60 and charge_presets.amps("amax") == 95
+    p = charge_presets.Presets(tmp_path / "p.json")
+    assert p.toggle_state() == "auto"
+    assert p.apply_request({"preset": "a40"}, "telegram") == ("applied", None)
+    assert p.toggle_state() == "manual" and p.climb_target()["climb_target_a"] == 40 and p.active_cap()["value"] == 40
+    assert p.apply_request({"preset": "u60"}, "telegram") == ("applied", None)
+    assert p.toggle_state() == "auto" and p.active_cap() is None and p.climb_target()["climb_mode"] == "auto"
+    assert p.apply_request({"preset": "amax"}, "miniapp") == ("applied", None)
+    assert p.climb_target() is None and p.toggle_state() == "auto"
+    assert p.apply_request({"preset": "cap_a", "amps": 30}, "widget") == ("applied", None)
+    assert p.toggle_state() == "manual"
+    assert p.apply_request({"preset": "a40"}, "stranger")[0] == "failed"
+
+
+def test_start_n_from_telegram(server, tmp_path):
+    async def go():
+        b = _live_bot(server, tmp_path)
+        msg = b.preset_apply("u60", "telegram")
+        assert msg.startswith("✓") and b.presets.climb_target()["climb_target_a"] == 60
+        assert b.preset_apply("amax", "telegram").startswith("✓") and b.presets.climb_target() is None
+    asyncio.run(go())
+
+
+def test_climb_target_survives_a_restart_and_sag_backs_off(tmp_path):
+    p = charge_presets.Presets(tmp_path / "p.json")
+    p.set_climb(60, "auto")
+    assert charge_presets.Presets(tmp_path / "p.json").climb_target()["climb_target_a"] == 60   # in the file
+    q = StepPolicy(None, hold_s=100)
+    q.high_min_v = 190
+    _start(q, 35)
+    _feed(q, 5, 25, v=195)
+    _obs(q, 26, v=150)                                     # a sag in the hold: no step up
+    assert q.decide(K, 60, T0 + 27)[0] == "hold"
