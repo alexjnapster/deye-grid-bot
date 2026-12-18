@@ -70,6 +70,7 @@ def test_one_reading_under_158_v_blocks_the_next_step(tmp_path):
 @pytest.mark.parametrize("bad", [dict(relay=False), dict(grid=False), dict(hz=52.5), dict(alarm=True), dict(bms=0)])
 def test_every_kind_of_instability_blocks_the_step(bad):
     p = StepPolicy(None, hold_s=60)
+    p.rules_on = False                       # the hold itself; the climb rules: test_climb_rules.py
     _obs(p, 0.5)
     p.sent("MAX_CHARGE_CURRENT", 20, 1)
     _obs(p, 30, **bad)
@@ -286,6 +287,7 @@ def test_reading_under_158_steps_down_10a_never_under_5(server, tmp_path):
         b.state.grid = "on"
         _steady(b, 30)
         b._applied_amps, b.ramp.level = 30, 5
+        b.steps.rules_on = False     # the 2026-12-17 rule (CLIMB_RULES=off); the graded one: test_climb_rules.py
         r = _reading(156, soc=60)
         r.values["ChargeCurrentLimit"] = ("138", "A")
         for v, want in ((156, 20), (155, 10), (157, 5), (156, 5)):

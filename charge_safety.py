@@ -19,6 +19,8 @@ import json
 import time
 from pathlib import Path
 
+import climb_rules
+
 AMP_KEYS = ("MAX_CHARGE_CURRENT", "GRID_CHARGE_AMPS", "GRID_CHARGE_AMPERE")
 STEP_A = 5
 START_A = 5
@@ -63,8 +65,12 @@ class StepPolicy:
         self.fast_min_volts = FAST_MIN_VOLTS
         self.fast_return = True                 # FAST_RETURN=on
         self.fast_return_min_volts = FAST_RETURN_MIN_VOLTS
+        self.rules_on = True                    # CLIMB_RULES=on
         self.readings: list[tuple[float, float]] = []   # (reading time, volts) of stable readings, last 30 min
         self.last_stable: dict[str, dict] = {}  # key -> {"amps", "at"}: the last level that held >= 5 min
+        # owner's picks 2026-12-18 (1-3, 5-8, 16-19): sag prediction, trend, ceiling, cool-down, relay floor, ...
+        self.rules = climb_rules.ClimbRules(Path(path).with_name("charge_climb.json") if path else None)
+        self._relay_prev: tuple[bool, float | None] | None = None
         self._load()
 
     def now(self, at: float | None = None) -> float:
@@ -99,7 +105,8 @@ class StepPolicy:
 
     # ---- readings ---------------------------------------------------------------------------------------------
     def observe(self, *, grid_on: bool, relay_closed: bool, volts: float | None, hz: float | None,
-                alarm: bool = False, bms_amps: float | None = None, at: float | None = None) -> str | None:
+                alarm: bool = False, bms_amps: float | None = None, at: float | None = None,
+                battery_low: bool = False) -> str | None:
         """Feed every reading. Returns why it is unstable, or None."""
         at = at or self.clock()
         if not self.seen and not self.unstable_at:
@@ -107,6 +114,16 @@ class StepPolicy:
         self.t = max(self.t, at)
         self.seen = True
         self.connected = bool(grid_on and relay_closed)
+        # 16: learn the volts where the inverter opens its relay with the grid still there (not in an inverter alarm)
+        prev = self._relay_prev
+        # (and not with the battery at its low level: on Dec 17-18 every relay opening was at SOC 13-18 %, the
+        # battery's own protection, not the grid)
+        if prev and prev[0] and grid_on and not relay_closed and not alarm and not battery_low and volts and volts > 100:
+            self.rules.relay_open(at, prev[1])
+        if grid_on:
+            self._relay_prev = (bool(relay_closed), volts if relay_closed else (prev[1] if prev else None))
+        if grid_on and relay_closed and volts:
+            self.rules.reading(at, volts, True)      # 1: the first reading after a raise teaches the sag
         why = None
         if not grid_on:
             why = "no grid"
@@ -145,6 +162,9 @@ class StepPolicy:
                     if not ls or ls["amps"] != cur or at - ls["at"] > 60:
                         self.last_stable[k] = {"amps": cur, "at": at}
                         self._save()
+            for k, cur in self.last.items():                       # 7: every level that held 5 min
+                if cur and self.stable_for(k, at) >= STABLE_LEVEL_S:
+                    self.rules.held(at, cur)
         return why
 
     def hold_needed(self, key: str, at: float | None = None) -> tuple[float, int, bool]:
@@ -155,11 +175,26 @@ class StepPolicy:
         up = self.up_at.get(k, 0.0)
         # readings after the last step (the one it was decided on doesn't count again); only stable ones are kept, so
         # the first reading after a problem, or the very first reading after a start, does count
-        win = [v for t, v in self.readings if t > up and t >= self.unstable_at and t <= at]
+        win = [v for _, v in self.window(k, at)]
         # below the remembered stable level (fast return) a 170 V grid is enough; above it the normal 180 V
         floor = self.fast_return_min_volts if self.fast_return_to(k, at) is not None else self.fast_min_volts
         fast = bool(win) and all(v >= floor for v in win)
-        return (min(self.fast_hold_s, self.hold_s) if fast else self.hold_s), len(win), fast
+        cur = self.last.get(k)
+        if fast and cur is not None and self.rules.slow_near_ceiling(cur + STEP_A, at):
+            fast = False                            # 3: within 10 A of this hour's ceiling: the slow hold
+        need = min(self.fast_hold_s, self.hold_s) if fast else self.hold_s
+        if self.rules.last_down_at > up:            # 19: after a step down, 3 min steady first
+            need = max(need, self.rules.post_down_s)
+        return need, len(win), fast
+
+    def window(self, key: str, at: float | None = None) -> list[tuple[float, float]]:
+        """The hold's fresh stable readings: after the last step up (the reading it was decided on doesn't count
+        again), after the last problem and the last step down."""
+        at = self.now(at)
+        k = self.norm(key)
+        up = self.up_at.get(k, 0.0)
+        return [(t, v) for t, v in self.readings
+                if t > up and t >= self.unstable_at and t > self.rules.last_down_at and t <= at]
 
     def fast_return_to(self, key: str, at: float | None = None) -> int | None:
         """The last stable level the climb is going back to after a short drop, if any."""
@@ -175,7 +210,7 @@ class StepPolicy:
     # ---- decisions --------------------------------------------------------------------------------------------
     def stable_for(self, key: str, at: float | None = None) -> float:
         at = self.now(at)
-        since = max(self.up_at.get(self.norm(key), 0.0), self.unstable_at)
+        since = max(self.up_at.get(self.norm(key), 0.0), self.unstable_at, self.rules.last_down_at)
         return at - since
 
     def decide(self, key: str, value, at: float | None = None) -> tuple[str, object, str]:
@@ -213,6 +248,14 @@ class StepPolicy:
         if fresh < MIN_FRESH:                       # Deye data can lag: never step on a single (or repeated) reading
             return "hold", None, f"holding {last} A: waiting for {MIN_FRESH} fresh readings ({fresh} so far)"
         nxt = min(want, last + STEP_A)
+        if self.rules_on:
+            win = self.window(k, at)
+            recent = [x for x in win if x[0] >= at - need - 30] or win[-MIN_FRESH:]
+            if len(recent) < MIN_FRESH:
+                recent = win[-MIN_FRESH:]
+            why = self.rules.block(last, nxt, recent, at)      # the hold itself: its last `need` seconds
+            if why:
+                return "hold", None, why
         if nxt != want:
             return "clamp", nxt, f"+{STEP_A} A per step ({last} -> {nxt} A, asked {want} A)"
         return "send", want, ""
@@ -224,6 +267,8 @@ class StepPolicy:
         k = self.norm(key)
         v = int(value)
         prev = self.last.get(k)
+        if prev is not None and v > prev and k == "MAX_CHARGE_CURRENT":
+            self.rules.sent_raise(at, prev, v, self.readings[-1][1] if self.readings else None)
         if prev is None or v > prev:
             self.up_at[k] = at
         self.last[k] = v
@@ -247,5 +292,6 @@ class StepPolicy:
                 "fast_return_min_volts": self.fast_return_min_volts,
                 "last_stable": (self.last_stable.get(k) or {}).get("amps"),
                 "fast_return_to": self.fast_return_to(k, at),
+                "rules": self.rules.live(at) if self.rules_on else None,
                 "last_problem": self.unstable_why or None,
                 "last_problem_at": self.unstable_at or None}
