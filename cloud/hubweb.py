@@ -69,6 +69,13 @@ class RemoteCams:
         self.errors: dict = {}
         self.wanted_until = 0.0
         self.ffmpeg = None
+        self.live_until: dict = {}
+
+    def ask(self, i: int, live: bool = False) -> None:
+        """A screen shows camera i (hubcast's /cam handler). The stage camera (?live=1) goes home in wanted.json,
+        so the Mac/Pi keeps a stream open for it; the others stay snapshots."""
+        if live:
+            self.live_until[i] = time.time() + 20
 
     def info(self) -> list:
         now = time.time()
@@ -89,9 +96,10 @@ class RemoteCams:
         told = 0.0
         while True:
             now = time.time()
-            if now < self.wanted_until and now - told >= 10:
+            live_new = any(t > now for t in self.live_until.values()) and now - told >= 3
+            if now < self.wanted_until and (now - told >= 10 or live_new):
                 tmp = CAMS / ".wanted.tmp"
-                tmp.write_text(json.dumps({"at": now}))
+                tmp.write_text(json.dumps({"at": now, "live": sorted(i for i, t in self.live_until.items() if t > now)}))
                 os.replace(tmp, CAMS / "wanted.json")
                 told = now
             for p in CAMS.glob("*.jpg"):

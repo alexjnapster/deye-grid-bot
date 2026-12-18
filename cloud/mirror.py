@@ -371,8 +371,8 @@ def hubcast_base() -> str:
 
 class CamRelay:
     """While a screen looks at the server page (cams_wanted.json from the server is < 45 s old), take the latest
-    frame per camera from hubcast on this Mac (home Wi-Fi) and send it up. Asking hubcast's /api/hub also keeps it
-    grabbing. Only new frames travel; nothing is kept on the server beyond the latest one."""
+    frame per camera from hubcast on this Mac (home Wi-Fi) and send it up. Each /cam ask makes hubcast take a
+    snapshot (about every 30 s); a camera on a screen's live stage is asked with ?live=1 and streams. Only new frames travel; nothing is kept on the server beyond the latest one."""
 
     def __init__(self):
         self.last = 0.0
@@ -380,11 +380,14 @@ class CamRelay:
         self.sent_t: dict[int, float] = {}
         self.sent_door: dict[str, float] = {}
         self.moving = False   # a camera saw motion recently: send every ~2.5 s, otherwise every ~7 s
+        self.live: set[int] = set()   # cameras a screen shows on its live stage (from cams_wanted.json)
 
     def due(self, now: float) -> bool:
         try:
-            at = json.loads((BOT / "cams_wanted.json").read_text()).get("at") or 0
-        except (OSError, ValueError):
+            w = json.loads((BOT / "cams_wanted.json").read_text())
+            at = w.get("at") or 0
+            self.live = {int(i) for i in (w.get("live") or []) if isinstance(i, int)}
+        except (OSError, ValueError, TypeError):
             return False
         return now - at < 45 and now - self.last >= (2.5 if self.moving else 7)
 
@@ -422,13 +425,19 @@ class CamRelay:
         self.moving = any(c.get("motion") for c in cams)
         for c in cams:
             i, at = c.get("i"), c.get("at")
+            live = "&live=1" if i in self.live else ""
+            if isinstance(i, int) and (not at or now - at > 60) and not c.get("error"):
+                try:   # no recent picture yet: this ask makes hubcast take one (cameras are snapshot-on-request)
+                    urllib.request.urlopen(f"{base}/cam/{i}.jpg?k={key}{live}", timeout=5).close()
+                except Exception:
+                    pass
             if not isinstance(i, int) or not at or c.get("error") or now - at > 60:
                 continue
             listed.append({"i": i, "name": c.get("name"), "at": at, "motion": bool(c.get("motion"))})
             if self.sent.get(i) == at or (not c.get("motion") and now - self.sent_t.get(i, 0) < 7):
                 continue   # a still room goes up every ~7 s; only a moving one every ~2.5 s
             try:
-                with urllib.request.urlopen(f"{base}/cam/{i}.jpg?k={key}", timeout=5) as r:
+                with urllib.request.urlopen(f"{base}/cam/{i}.jpg?k={key}{live}", timeout=5) as r:
                     jpg = r.read()
             except Exception:
                 continue
