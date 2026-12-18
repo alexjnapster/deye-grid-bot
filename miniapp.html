@@ -240,7 +240,7 @@
       </div>
       <div id="gpBox" class="cn" style="display:none">
         <div class="row between"><b data-t="gpTitle">Обмеження мережі</b><span id="gpNow" class="sub"></span></div>
-        <div id="gpChips" class="chips"></div>
+        <div id="gpChips" class="chips" style="flex-wrap:nowrap;overflow-x:auto"></div>
       </div>
       <button id="rampResetBtn" class="second">🔁 Почати зарядку з 5 А</button>
       <div class="sub" style="margin-top:18px" data-t="restoreNote">Рідко потрібне: зупиняє бота і записує старі налаштування.</div>
@@ -633,9 +633,9 @@ function renderChargeNow(d) {
   const gp = d.grid_preset;
   $('gpBox').style.display = gp && gp.presets && gp.presets.length ? '' : 'none';
   if (gp) {
-    $('gpNow').textContent = gp.effective_kw ? `${t.gpNow}: ${gp.effective_kw} ${t.kw}` : '';
+    $('gpNow').textContent = gp.effective_kw ? `${t.gpNow}: ${num1(gp.effective_kw)}\u00a0${t.kw}` : '';
     const opts = [0].concat(gp.presets);
-    $('gpChips').innerHTML = opts.map(k => `<button class="chipBtn ${(+gp.value || 0) === k ? 'act' : ''}" data-kw="${k}">${k ? k + ' ' + t.kw : t.gpOff}</button>`).join('');
+    $('gpChips').innerHTML = opts.map(k => `<button class="chipBtn ${(+gp.value || 0) === k ? 'act' : ''}" data-kw="${k}">${k ? num1(k) + '\u00a0' + t.kw : t.gpOff}</button>`).join('');
     $('gpChips').querySelectorAll('[data-kw]').forEach(b => b.onclick = async () => {
       tg && tg.HapticFeedback && tg.HapticFeedback.selectionChanged();
       const r = await api('/api/action', { action: 'grid_preset', kw: +b.dataset.kw });
