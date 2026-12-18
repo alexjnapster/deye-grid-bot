@@ -1839,7 +1839,9 @@ function showCam() {
   const ago = c.at ? Math.floor((Date.now() / 1000 - c.at) / 60) : 0;
   setT($('camName'), ago >= 2 ? `${c.name} · ${dur(ago * 60)} тому` : c.name);
   $('camDots').querySelectorAll('i').forEach((d, i) => d.classList.toggle('on', i === camIdx % cams.length));
-  if (!c.at) { $('camEmpty').textContent = c.error ? `${c.name}: ${c.error}` : `Підключаю ${c.name}…`; box.querySelectorAll('.frame').forEach(f => f.classList.remove('show')); return; }
+  if (!c.at) { $('camEmpty').textContent = c.error ? `${c.name}: ${c.error}` : `Підключаю ${c.name}…`; box.querySelectorAll('.frame').forEach(f => f.classList.remove('show'));
+    if (!(Date.now() - (camWarm[c.i] || 0) < 10000)) { camWarm[c.i] = Date.now(); fetch(`/cam/${c.i}.jpg?k=${encodeURIComponent(K)}&t=${Date.now()}`, { cache: 'no-store' }).catch(() => {}); }   // asks hubcast for a first snapshot
+    return; }
   setT($('camEmpty'), box.querySelector('.frame.show') ? '' : `${c.name} · завантажую кадр…`);
   if (camBusy) return;
   camBusy = true;
@@ -1868,14 +1870,14 @@ function showCam() {
     .catch(() => {})
     .finally(() => { clearTimeout(to); camBusy = false; });
 }
-const camURL = {}, camSize = {}; let camBusy = false, camLive = null;
-// live refresh of the shown camera: every 1.5 s while something moves, 3 s when the room is still
+const camURL = {}, camSize = {}, camWarm = {}; let camBusy = false, camLive = null;
+// home tile: snapshots (hubcast takes one about every 30 s while asked), so ask every 10 s; 1.5 s while motion is seen
 function camTick() {
   const cams = camList(), c = cams[camIdx % (cams.length || 1)];
   const night = document.body.classList.contains('night') || document.body.classList.contains('viewing') && !document.body.classList.contains('v-cams');
   const h = new Date().getHours(); document.body.classList.toggle('dusk', h >= 21 || h < 7);
   if (c && !night) showCam();   // not gated on document.hidden: on the Hub it is 1 while the page is on screen
-  camLive = setTimeout(camTick, c && c.motion ? 1500 : 3000);
+  camLive = setTimeout(camTick, c && c.motion ? 1500 : 10000);
 }
 function renderNight() {
   const p = D.power, a = D.air, s = D.schedule;
@@ -2006,11 +2008,11 @@ function openView(kind, ms, tapped) {
 let viewKind = '', vCam = 0, vCamBusy = false;
 // Cameras: a stage and a strip of every camera. Each camera keeps its latest frame, decoded before it is shown,
 // so switching is instant with a crossfade, never a black flash. The shown
-// camera refreshes every 2 s, the others every 6 s.
+// camera streams (refreshes every 2 s), the others are snapshots (hubcast takes one about every 30 s; asked every 10 s).
 const camF = {}, camGot = {};
-function camFetch(i) {
+function camFetch(i, live) {   // live: the stage camera (hubcast keeps a stream open); otherwise a snapshot
   if (camF[i] && camF[i].busy) return Promise.resolve(); const f = camF[i] = camF[i] || {}; f.busy = true;
-  return fetch(`/cam/${i}.jpg?k=${encodeURIComponent(K)}&t=${Date.now()}`, { cache: 'no-store' }).then(r => r.ok ? r.blob() : Promise.reject())
+  return fetch(`/cam/${i}.jpg?k=${encodeURIComponent(K)}${live ? '&live=1' : ''}&t=${Date.now()}`, { cache: 'no-store' }).then(r => r.ok ? r.blob() : Promise.reject())
     .then(b => { const u = URL.createObjectURL(b), im = new Image(); im.src = u;   // decoded before it is shown: no half-drawn frame
       return (im.decode ? im.decode() : Promise.resolve()).catch(() => {}).then(() => {
         if (f.u) setTimeout(((o) => () => URL.revokeObjectURL(o))(f.u), 1500); f.u = u; camGot[i] = Date.now(); camPaint(i); }); })
@@ -2095,8 +2097,8 @@ function drawCamsView(v, refresh) {
   const c = cams.find(x => x.i === vCam) || cams[0];
   setT($('vcn'), c.name); v.querySelectorAll('.vthumbs .th').forEach(t => t.classList.toggle('on', +t.dataset.n === vCam));
   camPaint(vCam); liveSync(); camAge();
-  const t = Date.now(); if (!liveOn()) camFetch(vCam);
-  cams.forEach(x => { if (x.i !== vCam && t - (camGot[x.i] || 0) > 6000) camFetch(x.i); });
+  const t = Date.now(); if (!liveOn()) camFetch(vCam, true);
+  cams.forEach(x => { if (x.i !== vCam && t - (camGot[x.i] || 0) > 10000) camFetch(x.i); });
 }
 function camGo(n) { const cams = camList().filter(c => c.at); if (!cams.length) return;
   if (n === 'next') { const k = cams.findIndex(c => c.i === vCam); n = cams[(k + 1) % cams.length].i; }
