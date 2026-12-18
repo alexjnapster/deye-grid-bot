@@ -16,7 +16,19 @@ except Exception:                        # pragma: no cover - very old Python
 
 STALE_S = 600
 THREATS = {"drones": "дрони", "missiles": "ракети", "ballistic": "балістика", "kab": "КАБ",
-           "aviation": "авіація", "artillery": "артилерія", "unknown": "загроза"}
+           "aviation": "авіація", "artillery": "артилерія", "unknown": "загроза",
+           # alerts.in.ua threat_type codes, as the bot passes them (unspecified_missiles showed raw, Dec 2026)
+           "unspecified_missiles": "ракети", "ballistic_missiles": "балістика", "cruise_missiles": "крилаті ракети",
+           "guided_aerial_bombs": "КАБ", "mig31k_departure": "МіГ-31К", "strategic_aircraft_activity": "стратегічна авіація",
+           "tactic_aircraft_activity": "тактична авіація", "air_defense": "робота ППО", "recon_drones": "розвідувальні дрони"}
+
+
+def threat_word(code: str) -> str:
+    """A threat code in words: the map, else «загроза: some new type», never raw snake_case."""
+    if code in THREATS:
+        return THREATS[code]
+    words = " ".join(str(code).replace("_", " ").replace("-", " ").split()).lower()
+    return "загроза: " + words if words else "загроза"
 WEEKDAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "нд"]
 
 
@@ -133,7 +145,7 @@ def summary(live: dict | None, church: dict | None, now: float | None = None) ->
 
     a = live.get("air_alert") or {}
     alert = {"active": bool(a.get("active")), "since": _num(a.get("since")), "place": a.get("place"),
-             "threats": [THREATS.get(t, t) for t in (a.get("threats") or []) if t],
+             "threats": [threat_word(t) for t in (a.get("threats") or []) if t],
              "level": a.get("level") or ("red" if a.get("active") else None)}
     w = a.get("warn") if not alert["active"] else None
     if alert["active"]:
