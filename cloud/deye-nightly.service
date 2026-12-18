@@ -1,0 +1,20 @@
+[Unit]
+Description=Nightly tests on a copy of the release (cloud/nightly.py; never touches the inverter, the bot or its data)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/deye-grid-bot
+Environment=NIGHTLY_SRC=/home/ubuntu/deye-nightly/src.tgz
+Environment=NIGHTLY_SKIP=test_stress.py
+ExecStart=/usr/bin/python3 -I /home/ubuntu/deye-grid-bot/cloud/nightly.py
+# measured 2026-12-18 on this server: the biggest test file peaks at 185 MB; the bot keeps its ~180 MB
+MemoryMax=220M
+MemorySwapMax=0
+Nice=15
+CPUWeight=20
+IOSchedulingClass=idle
+TimeoutStartSec=1800
+StandardOutput=append:/home/ubuntu/deye-grid-bot/nightly.log
+StandardError=append:/home/ubuntu/deye-grid-bot/nightly.log
