@@ -48,6 +48,7 @@ from inbox import Inbox
 import control_log
 import charge_safety
 import charge_now as chargenow
+import charge_presets
 from control_log import OrderHeld, order_source
 import weather
 from stations import Stations
@@ -1522,6 +1523,7 @@ class GridBot:
                 d["hold"] = self.hold_live()                 # F56 hold (null when none)
                 d["safety"] = self.safety_live()             # safeguards 2026-12-17 (steps, alerts, safe peak)
                 d["grid_preset"] = self.grid_preset_live()
+                d["presets"] = self.presets.live(self.cfg.lang == "uk")
                 d["orders"] = self.orders_summary(15)
                 d["measured"] = self.measured_live()
             except Exception as e:
@@ -3031,6 +3033,7 @@ class GridBot:
         obj = self.cn.objective(tel, self._cn_protections(), paused=self._cn_paused())
         self._cn_obj, self._cn_tel = obj, tel
         self._charge_now_events()
+        self.preset_target_tick(tel.soc)
         return obj
 
     def _charge_now_events(self) -> None:
@@ -3086,6 +3089,7 @@ class GridBot:
         d = self.charge_now_live()
         if d and d.get("active"):
             rows.append([InlineKeyboardButton("✖️ Скасувати" if uk else "✖️ Cancel", callback_data="cn:cancel")])
+        rows.append([InlineKeyboardButton("🎛 Усі пресети…" if uk else "🎛 All presets…", callback_data="cp:menu")])
         return InlineKeyboardMarkup(rows)
 
     async def cmd_charge_now(self, update, context) -> None:
@@ -3134,6 +3138,207 @@ class GridBot:
         rid = str(body.get("request_id") or "") or None if isinstance(body, dict) else None
         ok = self.charge_now_cancel(_req_source(text, "widget"), rid)
         return ("applied", None) if ok else ("ignored", "no active charge-now request")
+
+    # ---- 🎛 Quick charging presets (charge_presets.py; owner 2026-12-18). No inverter writes here: a preset only
+    # sets a Charge-now request, a target SOC or a temporary lower cap; the controller and its step rule do the rest.
+    @property
+    def presets(self) -> "charge_presets.Presets":
+        p = getattr(self, "_presets", None)
+        if p is None:
+            p = self._presets = charge_presets.Presets(self.cfg.state_file.with_name("charge_presets.json"), self.cfg.tz)
+        return p
+
+    def preset_cap(self, r: Reading | None) -> int | None:
+        try:
+            house = battery_info(r, self.cfg).load if r else None
+            volts = r.number(self.cfg.battery_voltage_key) if r else None
+            return self.presets.cap_amps(house or 0.0, volts or 52.0)
+        except Exception as e:
+            log.debug("preset cap: %s", e)
+            return None
+
+    def preset_target_tick(self, soc: float | None) -> None:
+        """A target SOC ends its Charge-now request once reached; a target without its request is dropped."""
+        t = self.presets.load().get("target")
+        if not t:
+            return
+        req = self.cn.load()
+        if req is None or req.ended or (t.get("request_id") and req.id != t["request_id"]):
+            self.presets.clear("target")
+            return
+        if self.presets.target_reached(soc):
+            self.cn.cancel(req.id, source="auto", why="target")
+            self._charge_now_events()
+            self.presets.clear("target")
+            log.info("Preset target %s%% reached (SOC %s%%): Charge now ended", t["soc"], soc)
+
+    def preset_apply(self, key: str, source: str = "telegram") -> str:
+        """Do one preset; returns the one-line confirmation."""
+        uk = self.cfg.lang == "uk"
+        p = charge_presets.BY_KEY.get(key)
+        if p is None:
+            return "Невідомий пресет" if uk else "Unknown preset"
+        if p.kind == "status":
+            return self.preset_status_text()
+        self.presets.remember(key)
+        if p.kind == "now":
+            self.charge_now_request(int(p.value), source)
+            msg = (f"⚡ Зарядити зараз: {p.uk}" if uk else f"⚡ Charge now: {p.en}")
+        elif p.kind == "outage":
+            out = self.next_outage()
+            if not out:
+                return ("За графіком відключень найближчим часом немає — нічого не змінено" if uk else
+                        "No outage on the schedule soon: nothing changed")
+            mins = max(chargenow.MIN_MINUTES, min(chargenow.MAX_MINUTES, int((out[0] - time.time()) // 60)))
+            self.charge_now_request(mins, source)
+            msg = (f"⏱ Заряджаю до відключення о {self.clock(out[0])} ({mins} хв)" if uk else
+                   f"⏱ Charging until the outage at {self.clock(out[0])} ({mins} min)")
+        elif p.kind == "target":
+            d = self.charge_now_request(chargenow.MAX_MINUTES, source)
+            self.presets.set_target(p.value, d.get("id"))
+            msg = (f"🔋 Заряджаю до {p.value:g} % (не довше 2 год)" if uk else f"🔋 Charging to {p.value:g}% (2 h at most)")
+        elif p.kind in ("cap_a", "cap_kw", "until"):
+            c = self.presets.set_cap(p, self.cfg.grid_limit_kw or None)
+            msg = f"{p.label(uk)}: {charge_presets.fmt_cap(c, uk, self.clock)}"
+        elif p.kind == "min":
+            self.charge_now_cancel(source)
+            c = self.presets.set_cap(p)
+            msg = (f"⏹ Тримаю мінімум 5 А до {self.clock(c['ends'])} (зніміть: ♻️)" if uk else
+                   f"⏹ Holding the 5 A minimum until {self.clock(c['ends'])} (clear: ♻️)")
+        elif p.kind == "clear":
+            self.presets.clear("all")
+            msg = ("♻️ Обмеження пресетів знято: струм повертається кроками +5 А після стабільної паузи" if uk else
+                   "♻️ Preset limits cleared: the current climbs back +5 A after each stable hold")
+        else:
+            return "?"
+        self.control_action("preset", source, [{"key": "PRESET", "old": None, "new": key}], p.en)
+        self.write_live()
+        return "✓ " + msg
+
+    def preset_status_text(self) -> str:
+        """«Як зараз?»: amps, target, next step, the hold rule and why it waits."""
+        uk = self.cfg.lang == "uk"
+        r = self._cache[1] if getattr(self, "_cache", None) else None
+        st = self.steps.live() if getattr(self, "steps", None) else {}
+        lines = []
+        if r is not None:
+            b = battery_info(r, self.cfg)
+            v = r.number("GridVoltageL1L2") or r.number("GridVoltage")
+            rel = (r.values.get("GridRelayStatus") or [""])[0]
+            amps = (-b.power / (r.number(self.cfg.battery_voltage_key) or 52.0)) if b.power and b.power < 0 else 0
+            lines.append((f"🔋 {b.soc:g} % · заряд {amps:.0f} А ({self.fmt_w(-b.power) if b.power and b.power < 0 else '0 Вт'})"
+                          if uk else f"🔋 {b.soc:g}% · charging {amps:.0f} A") if b.soc is not None else "🔋 ?")
+            lines.append((f"🔌 Мережа {v:.0f} В · реле {'замкнене' if rel == 'Pull-in' else 'розімкнене' if rel == 'Break' else '?'}"
+                          if uk else f"🔌 Grid {v:.0f} V · relay {rel or '?'}") if v else ("🔌 Мережі немає" if uk else "🔌 No grid"))
+        have = getattr(self, "_applied_amps", None)
+        lines.append((f"⚙️ Max A Charge: {have if have is not None else '?'} А" if uk else
+                      f"⚙️ Max A Charge: {have if have is not None else '?'} A"))
+        wait = getattr(self, "_step_wait", None)
+        if wait and wait.get("want"):
+            lines.append((f"⬆️ Ціль {wait['want']} А, наступний крок +5 А через ~{st.get('next_step_in_s', '?')} с"
+                          if uk else f"⬆️ Target {wait['want']} A, next +5 A step in ~{st.get('next_step_in_s', '?')} s"))
+        lines.append((f"⏳ Пауза перед кроком {int(st.get('hold_s') or 0)} с, напруга весь час ≥ {st.get('min_volts', 158):g} В"
+                      if uk else f"⏳ Hold before a step {int(st.get('hold_s') or 0)} s, voltage always ≥ {st.get('min_volts', 158):g} V"))
+        hold = self.hold_live() if hasattr(self, "hold_live") else None
+        why = (hold or {}).get("label") or st.get("last_problem") or (wait or {}).get("why")
+        if why:
+            lines.append(("⏸ Чекаю: " if uk else "⏸ Waiting: ") + str(why))
+        if self._cn_paused():
+            lines.append("⏸ Бот на паузі" if uk else "⏸ Bot paused")
+        cn = self.charge_now_live()
+        if cn and cn.get("active"):
+            lines.append("⚡ " + cn["text"])
+        pl = self.presets.live(uk)
+        if pl.get("cap"):
+            lines.append("🎛 " + charge_presets.fmt_cap(pl["cap"], uk, self.clock))
+        if pl.get("target"):
+            lines.append((f"🎯 Ціль {pl['target']['soc']:g} %" if uk else f"🎯 Target {pl['target']['soc']:g}%"))
+        return "\n".join(lines)
+
+    def presets_kb(self, mode: str = "menu"):
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+        uk = self.cfg.lang == "uk"
+        pl = self.presets.live(uk)
+        cb = (lambda k: f"cp:pin:{k}") if mode == "pin" else (lambda k: f"cp:{k}")
+
+        def btn(k):
+            p = charge_presets.BY_KEY[k]
+            mark = "📌 " if mode == "pin" and k in pl["pins"] else ""
+            return InlineKeyboardButton(mark + p.label(uk), callback_data=cb(k))
+        rows = []
+        if mode == "menu":
+            quick = list(dict.fromkeys(pl["pins"] + pl["recent"]))[:6]
+            for i in range(0, len(quick), 3):
+                rows.append([btn(k) for k in quick[i:i + 3]])
+        for g in charge_presets.GROUPS:
+            for i in range(0, len(g), 3):
+                rows.append([btn(k) for k in g[i:i + 3]])
+        tail = [InlineKeyboardButton("📌 Закріпити…" if uk else "📌 Pin…", callback_data="cp:pin")] if mode == "menu" else \
+               [InlineKeyboardButton("✓ Готово" if uk else "✓ Done", callback_data="cp:menu")]
+        rows.append(tail)
+        return InlineKeyboardMarkup(rows)
+
+    def preset_done_kb(self):
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+        uk = self.cfg.lang == "uk"
+        return InlineKeyboardMarkup([[InlineKeyboardButton("✖️ Скасувати" if uk else "✖️ Cancel", callback_data="cp:undo"),
+                                      InlineKeyboardButton("🎛 Пресети" if uk else "🎛 Presets", callback_data="cp:menu"),
+                                      InlineKeyboardButton("❓ Як зараз?" if uk else "❓ Now?", callback_data="cp:status")]])
+
+    def presets_title(self) -> str:
+        uk = self.cfg.lang == "uk"
+        return ("🎛 Швидкі пресети зарядки. Струм завжди росте лише по +5 А після стабільної паузи (≥ 158 В); "
+                "пресети тільки задають ціль чи нижчу межу." if uk else
+                "🎛 Quick charging presets. The current only ever climbs +5 A after a stable hold (≥ 158 V); "
+                "presets only set a goal or a lower limit.")
+
+    def _preset_owner(self, update) -> bool:
+        uid = update.effective_user.id if update.effective_user else None
+        return uid in self.state.owners
+
+    async def cmd_presets(self, update, context) -> None:
+        if not self._preset_owner(update) and update.effective_chat.id not in self.state.owners:
+            return await self.deny(update)
+        arg = (context.args[0].lower() if getattr(context, "args", None) else "")
+        if arg in charge_presets.BY_KEY:
+            return await update.effective_message.reply_html(html.escape(self.preset_apply(arg, "telegram")),
+                                                             reply_markup=self.preset_done_kb())
+        await update.effective_message.reply_html(html.escape(self.presets_title()), reply_markup=self.presets_kb())
+
+    async def cmd_preset_status(self, update, context) -> None:
+        if not self._preset_owner(update) and update.effective_chat.id not in self.state.owners:
+            return await self.deny(update)
+        await update.effective_message.reply_html(html.escape(self.preset_status_text()), reply_markup=self.preset_done_kb())
+
+    async def on_preset(self, update, context) -> None:
+        q = update.callback_query
+        if not self._preset_owner(update):
+            return await q.answer(self.t["restore_owner_only"], show_alert=True)
+        arg = q.data.split(":", 1)[1]
+        uk = self.cfg.lang == "uk"
+        if arg == "menu":
+            text, kb = self.presets_title(), self.presets_kb()
+        elif arg == "pin":
+            text, kb = ("Торкніться пресету, щоб закріпити або відкріпити" if uk else "Tap a preset to pin or unpin"), \
+                self.presets_kb("pin")
+        elif arg.startswith("pin:"):
+            self.presets.toggle_pin(arg[4:])
+            text, kb = ("Торкніться пресету, щоб закріпити або відкріпити" if uk else "Tap a preset to pin or unpin"), \
+                self.presets_kb("pin")
+        elif arg == "undo":                      # ✖: end what the presets started (request, target, cap)
+            self.charge_now_cancel("telegram")
+            self.presets.clear("all")
+            self.control_action("preset", "telegram", [{"key": "PRESET", "old": None, "new": "undo"}], "cancel")
+            self.write_live()
+            text, kb = ("✖️ Скасовано: «Зарядити зараз», ціль і обмеження пресетів" if uk else
+                        "✖️ Cancelled: Charge now, the target and preset limits"), self.presets_kb()
+        else:
+            text, kb = self.preset_apply(arg, "telegram"), self.preset_done_kb()
+        await q.answer()
+        try:
+            await q.edit_message_text(html.escape(text), parse_mode="HTML", reply_markup=kb)
+        except Exception as e:                     # "message is not modified" on a repeat tap
+            log.debug("preset edit: %s", e)
 
     # ---- grid-limit presets ----------------------------------------------------------------------------------
     def grid_preset_live(self) -> dict:
@@ -3298,6 +3503,9 @@ class GridBot:
         taper = self.taper_cap(r)
         if taper is not None and taper < want:
             want, reason = taper, "taper"
+        pcap = self.preset_cap(r)                        # 🎛 quick preset: a temporary LOWER cap only
+        if pcap is not None and pcap < want:
+            want, reason = pcap, "preset"
         bms = r.number("ChargeCurrentLimit") if r else None
         if bms is not None and bms > 0 and bms < want:   # the battery's own live limit always wins (user 2026-12-13)
             want, reason = max(5, int(bms)), "bms"
@@ -4066,7 +4274,8 @@ class GridBot:
         from telegram import InlineKeyboardButton, InlineKeyboardMarkup
         return InlineKeyboardMarkup([
             [InlineKeyboardButton(self.ramp_reset_label(), callback_data="ramp_reset")],
-            [InlineKeyboardButton("⚡ Зарядити зараз…" if self.cfg.lang == "uk" else "⚡ Charge now…", callback_data="cn:menu")],
+            [InlineKeyboardButton("⚡ Зарядити зараз…" if self.cfg.lang == "uk" else "⚡ Charge now…", callback_data="cn:menu"),
+             InlineKeyboardButton("🎛 Пресети…" if self.cfg.lang == "uk" else "🎛 Presets…", callback_data="cp:menu")],
             [InlineKeyboardButton(self.t["restore_btn"], callback_data="restore?")]])
 
     def ramp_reset_label(self) -> str:
@@ -7367,6 +7576,11 @@ class GridBot:
         if self.ramp and uid in self.state.owners:      # family members get the simple menu
             rows.append([InlineKeyboardButton(t["btn_charge"], callback_data="charge")]
                         + ([InlineKeyboardButton(t["btn_tune"], callback_data="tune")] if uid in self.state.owners else []))
+        if uid in self.state.owners:                   # 🎛 quick presets: first thing for the owner (2026-12-18)
+            rows.insert(0, [InlineKeyboardButton("🎛 Пресети зарядки" if self.cfg.lang == "uk" else "🎛 Charging presets",
+                                                 callback_data="cp:menu"),
+                            InlineKeyboardButton("❓ Як заряджається?" if self.cfg.lang == "uk" else "❓ How is it charging?",
+                                                 callback_data="cp:status")])
         if uid in self.state.owners:
             rows.append([InlineKeyboardButton(t["btn_invite"], callback_data="invite"),
                          InlineKeyboardButton(t["btn_users"], callback_data="users")])
@@ -7409,6 +7623,7 @@ class GridBot:
                 BotCommand("battery", "На скільки вистачить батареї / Battery time left"),
                 BotCommand("schedule", "Графік відключень / Outage schedule"),
                 BotCommand("panel", "Жива панель, закріплена в чаті / Live pinned panel"),
+                BotCommand("presets", "⚡ Швидкі пресети зарядки / Quick charging presets"),
                 *([BotCommand("stations", "Зарядні станції EcoFlow / Anker")] if self.stations.enabled else []),
                 *([BotCommand("weather", "Погода і ризики для мережі / Weather")] if self.weather else []),
                 *([BotCommand("alerts", "Тривоги: on / off для цього чату")] if self.air else []),
@@ -7469,6 +7684,8 @@ class GridBot:
         app.add_handler(CommandHandler("charge", self.cmd_charge))
         app.add_handler(CommandHandler("auto", self.cmd_auto))
         app.add_handler(CommandHandler("chargenow", self.cmd_charge_now))
+        app.add_handler(CommandHandler("presets", self.cmd_presets))
+        app.add_handler(CommandHandler("howcharge", self.cmd_preset_status))
         app.add_handler(CommandHandler("peaktest", self.cmd_peak_test))
         app.add_handler(CommandHandler("restart_charge", self.cmd_ramp_reset))
         app.add_handler(CallbackQueryHandler(self.on_ramp_reset, pattern="^ramp_reset$"))
@@ -7518,6 +7735,7 @@ class GridBot:
         app.add_handler(CallbackQueryHandler(self.on_restore, pattern=r"^restore"))
         app.add_handler(CallbackQueryHandler(self.on_pause1h, pattern=r"^pause1h$"))
         app.add_handler(CallbackQueryHandler(self.on_charge_now, pattern=r"^cn:(\d{1,3}|cancel|menu)$"))
+        app.add_handler(CallbackQueryHandler(self.on_preset, pattern=r"^cp:[a-z0-9:]{1,24}$"))
         app.add_handler(CallbackQueryHandler(self.on_peak, pattern=r"^peak:(keep|off)$"))
         app.add_handler(CommandHandler(["schedule", "grafik"], self.cmd_schedule))
         app.add_handler(CommandHandler("users", self.cmd_users))

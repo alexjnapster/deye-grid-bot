@@ -250,6 +250,8 @@ def status_text(r: Request, now: float, uk: bool = True, t: Telemetry | None = N
         return "Невідомо: немає свіжих даних" if uk else "Unknown: no fresh data"
     if r.status == "expired":
         return "Скінчився" if uk else "Finished"
+    if r.status == "cancelled" and r.reason == "target":       # a 🎛 target preset reached its SOC
+        return "Ціль досягнута ✓" if uk else "Target reached ✓"
     if r.status == "cancelled":
         return "Скасовано" if uk else "Cancelled"
     return r.status
