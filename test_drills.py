@@ -212,5 +212,19 @@ def test_keepalive_is_off_by_default_and_never_counts_as_someone_playing(tmp_pat
     assert not hubcast.real_media(MS("hub-keepalive")) and hubcast.real_media(MS("https://radio/x.mp3"))
     page = (Path(hubcast.__file__).parent / "hub.html").read_text()
     assert "mi.contentId = 'hub-keepalive'" in page and "el.volume = 0" in page and "D.night" in page
-    snd = Path(hubcast.__file__).parent / "cast" / "silence.mp3"
-    assert snd.exists() and snd.stat().st_size < 200_000
+    snd = hubcast.SILENCE_MP3   # in code, so it ships with hubcast.py to the cloud page server and the Pi
+    assert len(snd) == 72 * 1669 and snd[:2] == b"\xff\xe3" and len(set(snd[i:i + 72] for i in range(0, len(snd), 72))) == 1
+def test_keepalive_never_passes_for_our_radio(monkeypatch):
+    """Review fixes: real radio after the silence is not muted; the silence never counts as our radio PLAYING or as a song."""
+    import hubcast
+    page = (Path(hubcast.__file__).parent / "hub.html").read_text()
+    assert "el.muted = quiet; el.volume = quiet ? 0 : 1;" in page
+    assert "quiet ? cast.framework.messages.StreamType.BUFFERED" in page
+    class St:
+        content_id, player_state, media_session_id = "hub-keepalive", "PLAYING", 9
+    class Media:
+        status = St()
+    m = hubcast.Music.__new__(hubcast.Music)
+    import time as _t
+    t0 = _t.time(); m._wait(Media(), 0.3, old=1)
+    assert _t.time() - t0 >= 0.29   # the silence's PLAYING never ends the wait early as if our load played

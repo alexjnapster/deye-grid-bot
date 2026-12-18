@@ -3457,11 +3457,12 @@ if (CASTRX) {
         document.body.appendChild(el); pm.setMediaElement(el);
         pm.setMessageInterceptor(cast.framework.messages.MessageType.LOAD, req => {
           const mi = req.media || {};
-          mi.streamType = cast.framework.messages.StreamType.LIVE;
+          const quiet = mi.contentId === 'hub-keepalive';
+          mi.streamType = quiet ? cast.framework.messages.StreamType.BUFFERED : cast.framework.messages.StreamType.LIVE;   // the 120 s silence must end (END_OF_STREAM) to loop
           if (!mi.contentType || !/^audio\//.test(mi.contentType)) mi.contentType = /aac/i.test(mi.contentId || mi.contentUrl || '') ? 'audio/aac' : 'audio/mpeg';
           if (!mi.contentUrl && /^https?:/.test(mi.contentId || '')) mi.contentUrl = mi.contentId;
-          const quiet = mi.contentId === 'hub-keepalive';
           KA.mine = quiet;
+          el.muted = quiet; el.volume = quiet ? 0 : 1;   // the element is shared: real radio must not inherit the silence's mute
           if (!quiet) { hubAudio(null); beacon('gl-load'); }   // never two streams on the Hub; real radio replaces the silence
           return req;
         });

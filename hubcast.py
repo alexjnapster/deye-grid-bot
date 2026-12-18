@@ -65,6 +65,10 @@ DASHCAST_APP = "84912283"
 DMR_APP = "CC1AD845"   # Google's Default Media Receiver
 RX_NS = "urn:x-cast:dev.deye.hub"   # our receiver's message channel: hubcast sends it the page key
 KEEPALIVE_ID = "hub-keepalive"   # the receiver's own silent track (HUB_KEEPAWAKE): never "someone playing"
+# That track, built in memory: one MPEG-2.5 Layer III frame of digital silence (8 kHz mono, 8 kbps, 576 samples, no
+# bit reservoir) 1669 times = 120.2 s, 120 KB. In code, not a file, so it ships wherever hubcast.py goes (the cloud
+# page server that serves the receiver page, the Orange Pi, the Mac) with no release or mirror change.
+SILENCE_MP3 = bytes.fromhex("ffe318c4c40000034800000000" + "55" * 40 + "4c414d45342e31" + "55" * 12) * 1669
 
 
 def real_media(ms: Any) -> bool:
@@ -303,7 +307,7 @@ class Music:
             ps = getattr(st, "player_state", None)
             if ps == "BUFFERING" and self.seen_buf is None:   # after our load, buffering is ours
                 self.seen_buf = int((time.time() - t0) * 1000)
-            if ps == "PLAYING" and getattr(st, "media_session_id", None) != old:
+            if ps == "PLAYING" and getattr(st, "media_session_id", None) != old and real_media(st):
                 return ps
             time.sleep(0.05)
         return ps
@@ -383,6 +387,8 @@ class Music:
             return
         ms = self._media(name, dev).status
         ps, why = getattr(ms, "player_state", None), getattr(ms, "idle_reason", None)
+        if not real_media(ms):   # the receiver's keep-awake silence came back: our radio is gone
+            ps, why = "IDLE", "CANCELLED"
         if ps == "PLAYING":
             if self.phase.get("phase") != "playing":
                 self.phase = dict(self.phase, phase="playing", err="")
@@ -582,7 +588,7 @@ class Music:
         t = self.devs.get(self.playing.get("target", ""))
         if t is not None:
             ms = self._media(self.playing.get("target", ""), t).status
-            md = getattr(ms, "media_metadata", None) or {}
+            md = (getattr(ms, "media_metadata", None) or {}) if real_media(ms) else {}   # never «Дім · панель» as a song
             now = dict(self.playing, state=getattr(ms, "player_state", "UNKNOWN"), title=md.get("title") or "",
                        artist=md.get("artist") or md.get("subtitle") or "", song=self.song)
             now.pop("url", None)
@@ -2973,10 +2979,7 @@ def make_handler(hub: Hub, key: str):
                 f = HERE / "radio" / "stations.json"
                 return self._send(200, f.read_bytes() if f.is_file() else b"[]", "application/json; charset=utf-8")
             if u.path == "/cast/silence.mp3":   # the keep-awake track (public: 120 s of digital silence, 8 kbps)
-                f = Path(__file__).resolve().parent / "cast" / "silence.mp3"
-                if f.exists():
-                    return self._send(200, f.read_bytes(), "audio/mpeg", {"Cache-Control": "public, max-age=86400"})
-                return self._send(404, b"", "audio/mpeg")
+                return self._send(200, SILENCE_MP3, "audio/mpeg", {"Cache-Control": "public, max-age=86400"})
             if u.path == "/cast/receiver.html":   # our Cast receiver: the page only, its key comes in a Cast message
                 raw, gz = hub.page()
                 return self._send(200, raw, "text/html; charset=utf-8", {"Cache-Control": "no-cache"}, gz=gz)
