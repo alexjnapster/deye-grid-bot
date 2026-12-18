@@ -3202,6 +3202,14 @@ class GridBot:
             self.steps._save()
             self._applied_amps = int(new_max)
         uk = self.cfg.lang == "uk"
+        gca = self.grid_charge_gap(diff)
+        if gca:                                          # 2026-12-18: the owner's 95-110 A did nothing (grid charge 5 A)
+            lines.append(f"⚠️ Струм заряду від мережі досі {gca[1]} А (виставив бот), тож батарея бере з мережі "
+                         f"не більше ~{gca[1]} А, а не {gca[0]} А. Натисніть ▶, щоб бот піднімав обидва, або змініть "
+                         f"і струм заряду від мережі в Deye." if uk else
+                         f"⚠️ Grid charge current is still {gca[1]} A (set by the bot), so the battery takes at most "
+                         f"~{gca[1]} A from the grid, not {gca[0]} A. Tap ▶ to let the bot raise both, or change the "
+                         f"grid charge current in the Deye app too.")
         self._outside_change = {"at": now, "changes": diff}
         log.warning("Inverter settings changed outside the bot: %s", diff)
         self.control_action("outside-change", "inverter", [{"key": d["key"], "old": d["old"], "new": d["new"]} for d in diff],
@@ -3215,6 +3223,18 @@ class GridBot:
             await self.notify_owners(context, head + html.escape("\n".join(lines)) + "\n" +
                                      ("Бот і так на паузі; я нічого не змінював." if uk else
                                       "The bot is paused anyway; I changed nothing."), kind=None, silent=True)
+
+    def grid_charge_gap(self, diff: list) -> tuple[int, int] | None:
+        """(owner's new Max A, the bot's grid charge A) when an outside Max A change is above the grid charge current
+        the bot last sent: that one still caps charging from the grid. Nothing is written for it."""
+        new = next((d["new"] for d in diff if d["key"] == "maxChargeCurrent"), None)
+        gc = self.steps.last.get("GRID_CHARGE_AMPS")
+        try:
+            if new is not None and gc is not None and int(new) > int(gc):
+                return int(new), int(gc)
+        except (TypeError, ValueError):
+            pass
+        return None
 
     # -- once a day: compare with the saved originals ----------------------------------------------------------------
     async def check_daily_drift(self, context, now: float) -> None:
@@ -3859,6 +3879,14 @@ class GridBot:
             body = json.loads(text) if text.strip() else {}
         except ValueError:
             return "failed", "bad json"
+        if isinstance(body, dict) and body.get("preset") in ("start_a", "fixed_a", "cap_clear"):
+            src = _req_source(text, "widget")
+            st, why = self.presets.amps_request(body, src)
+            if st == "applied":
+                self.control_action("preset", src, [{"key": "PRESET", "old": None,
+                                                     "new": f"{body['preset']}:{body.get('amps', '')}"}])
+                self.write_live()
+            return st, why
         key = str((body or {}).get("key", "")) if isinstance(body, dict) else ""
         if key == "undo":
             self.charge_now_cancel(_req_source(text, "widget"))
@@ -4174,6 +4202,28 @@ class GridBot:
         spare = lim_kw * 1000 - house
         return max(5, int(spare / volts // 5 * 5))   # never below 5 A, even at the cap
 
+    _climb_manual = False
+
+    def climb_want(self, have: int | None, cap: int | None) -> tuple[int, str] | None:
+        """The climb-to-N preset: (N within the grid cap, "climb") while it is active, else None. Auto: cleared once the
+        applied current reached N, then normal auto takes over. Manual: N until it expires or cap_clear. The steps
+        there stay the policy's (+15 A only at >= 190 V, holds, step-downs); BMS and preset caps still apply after."""
+        try:
+            c = self.presets.climb_target()
+        except Exception as e:
+            log.debug("climb target: %s", e)
+            c = None
+        self._climb_manual = bool(c and c.get("climb_mode") == "manual")
+        if not c:
+            return None
+        n = int(c["climb_target_a"])
+        if c.get("climb_mode") != "manual" and have is not None and have >= n:
+            self.presets.clear_climb()
+            log.info("Climb target %s A reached: normal auto charging takes over", n)
+            self.control_action("climb_done", "bot", [{"key": "CLIMB_TARGET", "old": n, "new": None}])
+            return None
+        return (n if cap is None else min(n, cap)), "climb"
+
     async def steer_charge(self, context, d: Decision | None, r: Reading, v: float, at: float) -> None:
         """Charge current = the voltage band's current, but never more than
         the grid limit leaves after the house load. Lower at once, raise
@@ -4185,8 +4235,11 @@ class GridBot:
         reason = d.reason if d else None
         if cap is not None and cap < band:
             reason = "limit"
+        climb = self.climb_want(have, cap)               # 🎛 climb-to-N preset (charge_presets.py "climb")
+        if climb is not None:
+            want, reason = climb
         taper = self.taper_cap(r)
-        if taper is not None and taper < want:
+        if taper is not None and taper < want and not (climb and self._climb_manual):
             want, reason = taper, "taper"
         pcap = self.preset_cap(r)                        # 🎛 quick preset: a temporary LOWER cap only
         if pcap is not None and pcap < want:

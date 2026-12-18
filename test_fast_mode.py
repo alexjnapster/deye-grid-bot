@@ -157,3 +157,99 @@ def test_15_a_never_past_the_wanted_level():
     _feed(p, 5, 25, v=200)
     act, nxt, _ = p.decide(K, 95, T0 + 25)
     assert nxt == 95
+
+
+# the climb-to-N preset (charge_presets "climb")
+import time as _time  # noqa: E402
+import charge_presets  # noqa: E402
+
+
+def test_climb_target_contract(tmp_path):
+    now = [1000.0]
+    p = charge_presets.Presets(tmp_path / "p.json", clock=lambda: now[0])
+    c = p.set_climb(60, "manual")
+    assert c["climb_target_a"] == 60 and c["climb_mode"] == "manual" and c["climb_expires"] == 1000 + 12 * 3600
+    assert p.climb_target()["climb_target_a"] == 60
+    now[0] += 12 * 3600
+    assert p.climb_target() is None                       # expired
+    for bad in (3, 61, 100):
+        try:
+            p.set_climb(bad)
+            assert False, bad
+        except ValueError:
+            pass
+    p.set_climb(40)
+    p.clear("cap")                                        # cap_clear ends it too
+    assert p.climb_target() is None
+
+
+def test_climb_want_auto_clears_on_reaching_n_and_manual_holds(server, tmp_path):
+    async def go():
+        b = _live_bot(server, tmp_path)
+        b.presets.set_climb(60, "auto")
+        assert b.climb_want(20, None) == (60, "climb")
+        assert b.climb_want(20, 45) == (45, "climb")      # the grid cap still wins
+        assert b.climb_want(60, None) is None             # reached: cleared, normal auto
+        assert b.presets.climb_target() is None
+        b.presets.set_climb(60, "manual")
+        assert b.climb_want(60, None) == (60, "climb") and b._climb_manual
+        b.presets.set_climb(30, "manual")                 # lowering applies at once
+        assert b.climb_want(60, None) == (30, "climb")
+    asyncio.run(go())
+
+
+def test_climb_steps_never_more_than_15_a_and_15_only_at_190_v():
+    p = StepPolicy(None, hold_s=100)
+    p.high_min_v = 190
+    _start(p, 5)
+    t, cur, seen = 0, 5, []
+    for _ in range(10):
+        _feed(p, t + 5, t + 25, v=195)
+        t += 25
+        act, nxt, _ = p.decide(K, 60, T0 + t)
+        if act == "hold":
+            continue
+        assert nxt - cur <= 15
+        p.sent(K, nxt, T0 + t)
+        seen.append(nxt)
+        cur = nxt
+    assert seen[:4] == [20, 35, 50, 60]
+
+
+def test_outside_max_a_above_the_bots_grid_charge_current_is_flagged(server, tmp_path):
+    async def go():
+        b = _live_bot(server, tmp_path)
+        b.steps.last["GRID_CHARGE_AMPS"] = 5
+        assert b.grid_charge_gap([{"key": "maxChargeCurrent", "old": 5, "new": 95}]) == (95, 5)
+        assert b.grid_charge_gap([{"key": "maxChargeCurrent", "old": 50, "new": 5}]) is None
+        assert b.grid_charge_gap([{"key": "battLowCapacity", "old": 18, "new": 20}]) is None
+    asyncio.run(go())
+
+
+def test_amps_requests_and_live_dict(tmp_path):
+    now = [1000.0]
+    p = charge_presets.Presets(tmp_path / "p.json", clock=lambda: now[0])
+    assert p.amps_live() == {"mode": "auto", "target": None, "manual": None, "ends": None,
+                             "choices": [5, 10, 15, 20, 30, 40, 60, 80, 95], "max": 95}
+    assert p.amps_request({"preset": "start_a", "amps": 60}, "widget") == ("applied", None)
+    lv = p.amps_live()
+    assert lv["mode"] == "auto" and lv["target"] == 60 and lv["manual"] is None and lv["ends"] == 1000 + 2 * 3600
+    assert p.amps_request({"preset": "fixed_a", "amps": 40}, "telegram") == ("applied", None)
+    lv = p.amps_live()
+    assert lv["mode"] == "manual" and lv["manual"] == 40 and lv["target"] is None and lv["ends"] == 1000 + 12 * 3600
+    assert p.amps_request({"preset": "cap_clear"}, "miniapp") == ("applied", None)
+    assert p.amps_live()["mode"] == "auto" and p.climb_target() is None
+    assert p.amps_request({"preset": "start_a", "amps": 62}, "widget")[0] == "failed"
+    assert p.amps_request({"preset": "start_a", "amps": 100}, "widget")[0] == "failed"
+    assert p.amps_request({"preset": "fixed_a", "amps": 40}, "stranger")[0] == "failed"
+    assert p.live()["amps"]["mode"] == "auto"
+
+
+def test_preset_request_file_sets_the_climb(server, tmp_path):
+    async def go():
+        b = _live_bot(server, tmp_path)
+        st = await b._h_preset(None, '{"preset": "fixed_a", "amps": 30, "source": "miniapp"}')
+        assert st == ("applied", None) and b.presets.climb_target()["climb_mode"] == "manual"
+        st = await b._h_preset(None, '{"preset": "cap_clear", "source": "miniapp"}')
+        assert st == ("applied", None) and b.presets.climb_target() is None
+    asyncio.run(go())

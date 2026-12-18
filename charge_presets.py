@@ -11,6 +11,18 @@ for, all inside the owner's charging rule (charge_safety.StepPolicy + control_lo
 
 Every protection still applies: −10 A per reading under 158 V, 5 A after the grid comes back, F56 / standby holds,
 the BMS limit, the pause. State: charge_presets.json {"cap": {...}|null, "target": {...}|null, "pins": [], "recent": []}.
+
+Climb target (owner 2026-12-18 "ultra fast climb to that"): charge_presets.json "climb" = null or
+    {"climb_target_a": N,            # int, a multiple of 5, 5..95: the level the bot climbs to
+     "climb_mode": "auto"|"manual",  # auto: on reaching N the target clears and normal auto takes over;
+                                     # manual: the bot aims for N (no taper) until climb_expires or cap_clear
+     "climb_expires": ts,            # epoch seconds; manual 12 h, auto 2 h (a forgotten target can't stay)
+     "preset_up": "climb",           # "climb" (default): +15 A steps at >= 190 V, +5 A below, normal holds.
+                                     # "jump" is stored but NOT acted on yet (waits for the owner's choice)
+     "set_at": ts, "source": "owner"}
+Setter: Presets.set_climb(n, mode="auto", up="climb", source="owner"); Presets.clear_climb(); the controller reads
+Presets.climb_target(). Lowering N applies at once (the bot steps down at once, as for any lower value). Every
+protection still applies: holds, the 158 V and < 150 V rules, the 5 A start after grid loss, F56, caps and BMS.
 """
 from __future__ import annotations
 
@@ -111,8 +123,11 @@ class Presets:
         try:
             d = json.loads(self.path.read_text())
             if isinstance(d, dict):
-                return {"cap": d.get("cap"), "target": d.get("target"), "pins": list(d.get("pins") or []),
-                        "recent": list(d.get("recent") or []), "low_soc_hold": bool(d.get("low_soc_hold", True))}
+                out = {"cap": d.get("cap"), "target": d.get("target"), "pins": list(d.get("pins") or []),
+                       "recent": list(d.get("recent") or []), "low_soc_hold": bool(d.get("low_soc_hold", True))}
+                if isinstance(d.get("climb"), dict):
+                    out["climb"] = d["climb"]           # only when set: the file's other fields stay as before
+                return out
         except (OSError, ValueError):
             pass
         return {"cap": None, "target": None, "pins": [], "recent": [], "low_soc_hold": True}
@@ -182,7 +197,75 @@ class Presets:
             d["cap"] = None
         if what in ("all", "target"):
             d["target"] = None
+        if what in ("all", "climb", "cap"):
+            d.pop("climb", None)                     # cap_clear ends a climb target too
         self._save(d)
+
+    def set_climb(self, n: int, mode: str = "auto", up: str = "climb", source: str = "owner",
+                  hours: float | None = None) -> dict:
+        n = int(n)
+        if n % 5 or not 5 <= n <= 95:
+            raise ValueError("climb_target_a: a multiple of 5, 5..95")
+        if mode not in ("auto", "manual") or up not in ("climb", "jump"):
+            raise ValueError("climb_mode auto|manual, preset_up climb|jump")
+        now = self.clock()
+        c = {"climb_target_a": n, "climb_mode": mode, "preset_up": up, "set_at": now, "source": source,
+             "climb_expires": now + 3600 * (hours if hours else (12 if mode == "manual" else 2))}
+        d = self.load()
+        d["climb"] = c
+        self._save(d)
+        return c
+
+    def clear_climb(self) -> None:
+        d = self.load()
+        if d.pop("climb", None):
+            self._save(d)
+
+    def climb_target(self) -> dict | None:
+        """The active climb target, or None (expired ones are cleared here)."""
+        d = self.load()
+        c = d.get("climb")
+        if not c:
+            return None
+        try:
+            if self.clock() >= float(c.get("climb_expires") or 0) or int(c["climb_target_a"]) < MIN_A:
+                raise ValueError
+        except (KeyError, TypeError, ValueError):
+            d.pop("climb", None)
+            self._save(d)
+            return None
+        return c
+
+    AMPS_CHOICES = (5, 10, 15, 20, 30, 40, 60, 80, 95)
+    AMPS_SOURCES = ("widget", "miniapp", "telegram", "hub", "owner")
+
+    def amps_request(self, body: dict, source: str) -> tuple[str, str | None]:
+        """preset.request {"preset": "start_a"|"fixed_a"|"cap_clear", "amps": N} from an owner surface.
+        start_a: climb to N, then normal auto. fixed_a: manual, aim for N for 12 h. cap_clear: back to auto
+        (ends the climb target and any cap). Returns ("applied", None) or ("failed", why)."""
+        if source not in self.AMPS_SOURCES:
+            return "failed", f"source {source!r} may not set the charge current"
+        kind = body.get("preset")
+        if kind == "cap_clear":
+            self.clear("cap")
+            return "applied", None
+        if kind not in ("start_a", "fixed_a"):
+            return "failed", f"unknown preset {kind!r}"
+        try:
+            n = int(body.get("amps"))
+            self.set_climb(n, "manual" if kind == "fixed_a" else "auto", source=source)
+        except (TypeError, ValueError) as e:
+            return "failed", f"amps: {e}"
+        return "applied", None
+
+    def amps_live(self) -> dict:
+        c = self.climb_target()
+        manual = bool(c and c.get("climb_mode") == "manual")
+        return {"mode": "manual" if manual else "auto",
+                "target": int(c["climb_target_a"]) if c and not manual else None,
+                "manual": int(c["climb_target_a"]) if manual else None,
+                "ends": c.get("climb_expires") if c else None,
+                "choices": list(self.AMPS_CHOICES), "max": 95}
 
     # ---- controller side ---------------------------------------------------------------------------------------
     def active_cap(self) -> dict | None:
@@ -217,7 +300,7 @@ class Presets:
         d = self.load()
         c = self.active_cap()
         out = {"cap": None, "target": d.get("target"), "pins": d["pins"], "recent": d["recent"],
-               "low_soc_hold": d["low_soc_hold"]}
+               "low_soc_hold": d["low_soc_hold"], "climb": self.climb_target(), "amps": self.amps_live()}
         if c:
             p = BY_KEY.get(c["key"])
             out["cap"] = dict(c, label=p.label(uk) if p else c["key"],
