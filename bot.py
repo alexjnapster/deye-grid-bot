@@ -3661,12 +3661,12 @@ class GridBot:
             self.presets.apply_amp_key(key, source)
             c = self.presets.active_cap()
             n, have = int(c["value"]), getattr(self, "_applied_amps", None)
-            how = ((("знижую одразу" if have is not None and n < have else "підніматиму кроками +5 А") if uk else
-                    ("lowering now" if have is not None and n < have else "climbing in +5 A steps")))
-            msg = (f"🎚 Ліміт заряду {n} А · {how}\nДо {self.clock(c['ends'])} або до «Авто»" if uk else
-                   f"🎚 Charge limit {n} A · {how}\nUntil {self.clock(c['ends'])} or «Auto»")
+            how = ((("знижую одразу" if have is not None and n < have else "підніму й триматиму") if uk else
+                    ("lowering now" if have is not None and n < have else "climbing to it, then holding")))
+            msg = (f"✋ Вручну {n} А · {how}\nДо {self.clock(c['ends'])} або до «Авто»" if uk else
+                   f"✋ Manual {n} A · {how}\nUntil {self.clock(c['ends'])} or «Auto»")
         elif p.kind == "cap_clear":
-            self.presets.clear("cap")
+            self.presets.apply_amp_key("amax", source)      # the manual cap and any climb target end
             top = min(charge_presets.AMP_MAX, int(self.cfg.charge_max_amps or charge_presets.AMP_MAX))
             msg = (f"🎚 Авто · ручний ліміт знято\nБот сам підніматиме до {top} А кроками +5 А" if uk else
                    f"🎚 Auto · manual limit removed\nThe bot climbs to {top} A in +5 A steps")
@@ -3788,8 +3788,9 @@ class GridBot:
                 lines.append((f"⚡ Зарядити зараз: кроки +{self.charge_now_step()} А" if uk else
                               f"⚡ Charge now: +{self.charge_now_step()} A steps"))
         pl = self.presets.live(uk)
-        if pl.get("cap"):
-            lines.append(("🎚 " if pl["cap"].get("manual") else "🎛 ") + esc(charge_presets.fmt_cap(pl["cap"], uk, self.clock)))
+        if pl.get("cap") and not pl["cap"].get("manual"):     # a 🎚 manual value is the ✋ line below
+            lines.append("🎛 " + esc(charge_presets.fmt_cap(pl["cap"], uk, self.clock)))
+        lines.append(("✋ " if self.amps_view(real=True) == "manual" else "🎚 ") + esc(self.amps_pill()))
         if pl.get("target"):
             lines.append((f"🎯 Ціль {pl['target']['soc']:g}%" if uk else f"🎯 Target {pl['target']['soc']:g}%"))
         nl = self.night_live(r)
@@ -3930,49 +3931,125 @@ class GridBot:
         msg = self.preset_apply(key, _req_source(text, "widget"))
         return ("applied", None) if msg.startswith("✓") or key == "status" else ("ignored", msg)
 
+    def amps_live(self) -> dict:
+        """The 🎚 state: charge_presets' live()["amps"] {mode, target, manual, ends, choices, max}."""
+        return self.presets.live(self.cfg.lang == "uk").get("amps") or {"mode": "auto"}
+
+    @staticmethod
+    def amps_word(text: str) -> str | None:
+        """🎚 words: «макс 40» -> u40 (Авто, fast to 40), «вручну 40» -> a40 (Вручну), «макс авто» -> amax.
+        «ліміт 40» stays charge_presets.match_words' a40. None when it is not one of these."""
+        t = " ".join((text or "").lower().replace("’", "'").split())
+        if t in ("макс авто", "max auto"):
+            return "amax"
+        m = re.fullmatch(r"(макс\.?|max|вручну|manual)\s*(\d{1,2})\s*(?:а|a)?", t)
+        if not m:
+            return None
+        key = ("a" if m.group(1) in ("вручну", "manual") else "u") + str(int(m.group(2)))
+        return key if charge_presets.is_amp_key(key) else None
+
+    def amps_view(self, real: bool = False) -> str:
+        """"auto" | "manual": the 🎚 submenu's toggle. A tap on it is only a view until a value is confirmed (kept in
+        memory, not in charge_presets); real=True or no tap yet: the state that is in force (toggle_state())."""
+        v = None if real else getattr(self, "_amode", None)
+        return v if v in ("auto", "manual") else self.presets.toggle_state()
+
+    def amps_pill(self) -> str:
+        """Plain text: «Вручну · 40 А до 23:10», «Авто · ↑ 25 → 40 А» while climbing, or «Авто · зараз 20 А»."""
+        uk = self.cfg.lang == "uk"
+        a = self.amps_live()
+        have = getattr(self, "_applied_amps", None)
+        if a.get("mode") == "manual" and a.get("manual"):
+            until = ((f" до {self.clock(a['ends'])}" if uk else f" until {self.clock(a['ends'])}") if a.get("ends") else "")
+            return (f"Вручну · {a['manual']} А" if uk else f"Manual · {a['manual']} A") + until
+        if a.get("target"):
+            return ((f"Авто · ↑ {have if have is not None else '—'} → {a['target']} А") if uk else
+                    (f"Auto · ↑ {have if have is not None else '—'} → {a['target']} A"))
+        if have is None:
+            return "Авто" if uk else "Auto"
+        return f"Авто · зараз {have} А" if uk else f"Auto · now {have} A"
+
     def amps_now_line(self) -> str:
-        """HTML: «Зараз 20 А · ліміт 40 А вручну · мережа 190 В» for the 🎚 screens."""
+        """HTML: «Зараз <b>20 А</b> · Авто · ↑ 20 → 40 А · мережа 190 В» for the 🎚 screens."""
         uk = self.cfg.lang == "uk"
         have = getattr(self, "_applied_amps", None)
-        cap = self.presets.live(uk).get("cap") or {}
+        a = self.amps_live()
         r = self._cache[1] if getattr(self, "_cache", None) else None
         v = (r.number("GridVoltageL1L2") or r.number("GridVoltage")) if r is not None else None
         bits = [(f"Зараз <b>{have} А</b>" if uk else f"Now <b>{have} A</b>") if have is not None else
                 ("Зараз —" if uk else "Now —")]
-        if cap.get("manual"):
-            bits.append((f"вручну до {int(cap['value'])} А" if uk else f"manual up to {int(cap['value'])} A"))
-        else:
-            bits.append("авто" if uk else "auto")
+        busy = (a.get("mode") == "manual" and a.get("manual")) or a.get("target")
+        bits.append(html.escape(self.amps_pill()) if busy else ("Авто" if uk else "Auto"))
         if v:
             bits.append((f"мережа {v:.0f} В" if uk else f"grid {v:.0f} V"))
         return " · ".join(bits)
 
     def amps_confirm(self, key: str):
-        """The one confirm card before a manual Max A limit (owner 2026-12-18: premium, nothing by accident)."""
+        """The one confirm card before any 🎚 change (owner 2026-12-18: premium, nothing by accident). u{N}: Авто, a fast
+        climb to N, then the bot; a{N}: Вручну, N held for 12 h; amax: back to auto. Climb only, never a jump."""
         from telegram import InlineKeyboardButton, InlineKeyboardMarkup
         uk = self.cfg.lang == "uk"
         have = getattr(self, "_applied_amps", None)
-        until = self.clock(time.time() + charge_presets.CAP_MAX_S)
+        now = self.amps_now_line()
         if key == "amax":
             top = min(charge_presets.AMP_MAX, int(self.cfg.charge_max_amps or charge_presets.AMP_MAX))
-            text = ((f"🎚 <b>Авто</b>\n{self.amps_now_line()}\n\nЗняти ручний ліміт: бот сам підніматиме до {top} А "
-                     f"кроками +5 А, коли напруга дозволяє.") if uk else
-                    (f"🎚 <b>Auto</b>\n{self.amps_now_line()}\n\nRemove the manual limit: the bot climbs to {top} A "
-                     f"in +5 A steps when the voltage allows."))
+            text = ((f"🎚 <b>Авто</b>\n{now}\n\nЗняти ручне значення: бот сам підніматиме до {top} А, "
+                     f"коли напруга дозволяє.") if uk else
+                    (f"🎚 <b>Auto</b>\n{now}\n\nRemove the manual value: the bot climbs to {top} A "
+                     f"when the voltage allows."))
         else:
-            n = int(charge_presets.BY_KEY[key].value)
+            n, manual = charge_presets.amps(key), charge_presets.mode(key) == "manual"
             down = have is not None and n < have
-            text = ((f"🎚 <b>Ліміт заряду {n} А</b>\n{self.amps_now_line()}\n\n"
-                     + (f"Знижу до {n} А одразу." if down else f"Бот підніматиме до {n} А кроками +5 А, щоразу "
-                        f"перевіряючи напругу; вище {n} А не піде.")
-                     + f"\n<i>Діє до {until} (12 год) або до «Авто». Усі захисти працюють як завжди.</i>") if uk else
-                    (f"🎚 <b>Charge limit {n} A</b>\n{self.amps_now_line()}\n\n"
-                     + (f"Lowering to {n} A now." if down else f"The bot climbs to {n} A in +5 A steps, checking the "
-                        f"voltage each time; never above {n} A.")
-                     + f"\n<i>Until {until} (12 h) or «Auto». Every protection works as always.</i>"))
+            until = self.clock(time.time() + (12 if manual else 2) * 3600)
+            kw = self.cfg.grid_limit_kw
+            if manual:
+                text = ((f"✋ <b>Вручну {n} А</b>\n{now}\n\n"
+                         + (f"Знижу до {n} А одразу і триматиму." if down else f"Підніму до {n} А і триматиму.")
+                         + " Свої авто-рішення бот на цей час не застосовує.") if uk else
+                        (f"✋ <b>Manual {n} A</b>\n{now}\n\n"
+                         + (f"Lowering to {n} A now and holding it." if down else f"Climbing to {n} A and holding it.")
+                         + " The bot's own auto decisions are off meanwhile."))
+            else:
+                text = ((f"🎚 <b>Авто · швидко до {n} А</b>\n{now}\n\n"
+                         + (f"Знижу до {n} А одразу." if down else
+                            "Підніматиму кроками +15 А з короткою перевіркою напруги; при просіданні — назад.")
+                         + " Далі бот сам.") if uk else
+                        (f"🎚 <b>Auto · fast to {n} A</b>\n{now}\n\n"
+                         + (f"Lowering to {n} A now." if down else
+                            "Climbing in +15 A steps with a short voltage check; back down on a sag.")
+                         + " Then the bot decides."))
+            text += (("\n<i>Захисти працюють: просідання напруги, 5 А після появи світла, F56, BMS"
+                      + (f", ліміт {self.ng(kw)} кВт" if kw else "") + f". Діє до {until}.</i>") if uk else
+                     ("\n<i>Protections stay on: voltage sag, 5 A after the grid returns, F56, BMS"
+                      + (f", {kw:g} kW limit" if kw else "") + f". Until {until}.</i>"))
         kb = InlineKeyboardMarkup([[InlineKeyboardButton("✓ Підтвердити" if uk else "✓ Confirm", callback_data=f"cp:ok:{key}"),
                                     InlineKeyboardButton("← Назад" if uk else "← Back", callback_data="cp:more:amps")]])
         return text, kb
+
+    def amps_rows(self) -> list:
+        """The 🎚 submenu: «🎚 Авто | ✋ Вручну», 5 10 15 20 / 30 40 60 80, «⚡ Макс · 95 А», «🎚 Авто», the current
+        one marked «● ». Авто shows the u-keys (fast climb, then the bot), Вручну the a-keys (held 12 h)."""
+        from telegram import InlineKeyboardButton
+        uk = self.cfg.lang == "uk"
+        view, a = self.amps_view(), self.amps_live()
+        manual_n = a.get("manual") if a.get("mode") == "manual" else None
+        cur = (f"a{manual_n}" if manual_n else None) if view == "manual" else \
+              (f"u{a['target']}" if a.get("target") and not manual_n else None)
+        dot = lambda on: "● " if on else ""
+        pre = "a" if view == "manual" else "u"
+        val = lambda n: InlineKeyboardButton(dot(f"{pre}{n}" == cur) + (f"{n} А" if uk else f"{n} A"),
+                                             callback_data=f"cp:{pre}{n}")
+        ch = list(charge_presets.AMP_CHOICES)
+        top = charge_presets.AMP_MAX
+        idle = not manual_n and not a.get("target")
+        return [[InlineKeyboardButton(dot(view == "auto") + ("🎚 Авто" if uk else "🎚 Auto"), callback_data="cp:amode:auto"),
+                 InlineKeyboardButton(dot(view == "manual") + ("✋ Вручну" if uk else "✋ Manual"),
+                                      callback_data="cp:amode:manual")],
+                [val(n) for n in ch[:4]], [val(n) for n in ch[4:8]],
+                [InlineKeyboardButton(dot(f"{pre}{top}" == cur) + (f"⚡ Макс · {top} А" if uk else f"⚡ Max · {top} A"),
+                                      callback_data=f"cp:{pre}{top}")],
+                [InlineKeyboardButton(dot(idle) + (("🎚 Авто (зняти)" if manual_n else "🎚 Авто") if uk else
+                                                   ("🎚 Auto (clear)" if manual_n else "🎚 Auto")), callback_data="cp:amax")]]
 
     def presets_kb(self, mode: str = "menu"):
         """menu: pinned/recent first, the six main presets, three submenus, then clear / status / pin (design audit
@@ -3999,12 +4076,8 @@ class GridBot:
         if mode.startswith("more:"):
             for name, _uk, _en, keys in charge_presets.MORE:
                 if name == mode[5:]:
-                    if name == "amps":                     # 4 + 4 + «Авто» across, the current one marked
-                        cur = ((pl.get("cap") or {}).get("key") if (pl.get("cap") or {}).get("manual") else "amax")
-                        mk = lambda k: InlineKeyboardButton(("● " if k == cur else "") + (
-                            charge_presets.BY_KEY[k].uk if uk else charge_presets.BY_KEY[k].en), callback_data=cb(k))
-                        rows += [[mk(k) for k in keys[i:i + 4]] for i in range(0, len(keys) - 1, 4)]
-                        rows.append([mk("amax")])
+                    if name == "amps":                     # toggle, 4 + 4, ⚡ 95, «Авто», the current one marked
+                        rows += self.amps_rows()
                         continue
                     rows += grid(list(keys), 4 if name == "targets" and len(keys) == 4 else 3)
             rows.append([back])
@@ -4018,9 +4091,13 @@ class GridBot:
             rows.append([btn(k) for k in row])
         rows.append([InlineKeyboardButton(_uk if uk else _en, callback_data=f"cp:more:{name}")
                      for name, _uk, _en, _keys in charge_presets.MORE if name != "amps"])
-        cap = pl.get("cap") or {}                             # 🎚 its own row: it shows the manual limit when set
-        amps = ((f"🎚 Вручну {int(cap['value'])} А" if uk else f"🎚 Manual {int(cap['value'])} A")
-                if cap.get("manual") else ("🎚 Макс. струм" if uk else "🎚 Max current"))
+        a = pl.get("amps") or {}                              # 🎚 its own row: it shows the state when set
+        if a.get("mode") == "manual" and a.get("manual"):
+            amps = f"✋ Вручну {a['manual']} А" if uk else f"✋ Manual {a['manual']} A"
+        elif a.get("target"):
+            amps = f"🎚 Авто ↑ {a['target']} А" if uk else f"🎚 Auto ↑ {a['target']} A"
+        else:
+            amps = "🎚 Макс. струм" if uk else "🎚 Max current"
         rows.append([InlineKeyboardButton(amps, callback_data="cp:more:amps")])
         rows.append([btn(k) for k in charge_presets.TAIL])
         rows.append([InlineKeyboardButton("📌 Закріпити" if uk else "📌 Pin", callback_data="cp:pin")])
@@ -4046,8 +4123,10 @@ class GridBot:
                     sub = {"targets": ("До якого заряду?", "Charge to what level?"),
                            "kw": ("Не більше стількох кВт з мережі", "At most this many kW from the grid"),
                            "home": ("Тихіше вночі чи під час побутових справ", "Quieter at night or while doing chores"),
-                           "amps": ("Найбільший струм заряду. Вниз — одразу, вгору — кроками +5 А з перевіркою напруги.",
-                                    "The most charge current. Down at once, up in +5 A steps with a voltage check.")}[name]
+                           "amps": ("🎚 Авто: швидкий підйом +15 А до вибраного, далі бот сам. ✋ Вручну: тримає саме "
+                                    "стільки до 12 год. Вниз — одразу.",
+                                    "🎚 Auto: a fast +15 A climb to the value, then the bot decides. ✋ Manual: holds exactly "
+                                    "that for up to 12 h. Down at once.")}[name]
                     head = f"<b>{html.escape(_uk if uk else _en)}</b>\n"
                     if name == "amps":
                         head += self.amps_now_line() + "\n"
@@ -4093,7 +4172,7 @@ class GridBot:
         if not self._preset_owner(update) and update.effective_chat.id not in self.state.owners:
             return await self.deny(update)
         arg = (context.args[0].lower() if getattr(context, "args", None) else "")
-        if charge_presets.manual_key(arg) or arg == "amax":
+        if charge_presets.is_amp_key(arg):                    # 🎚 a{N} / u{N} / amax: one confirm first
             text, kb = self.amps_confirm(arg)
             return await update.effective_message.reply_html(text, reply_markup=kb)
         if arg in charge_presets.BY_KEY:
@@ -4102,12 +4181,15 @@ class GridBot:
         await update.effective_message.reply_html(self.presets_title(), reply_markup=self.presets_kb())
 
     async def cmd_maxa(self, update, context) -> None:
-        """/maxa: the 🎚 Max A screen; /maxa 40 (or auto): straight to its confirm card."""
+        """/maxa: the 🎚 Max A screen; /maxa 40: the Авто «fast to 40 А» confirm; /maxa вручну 40 (manual 40): the
+        Вручну 40 А confirm; /maxa auto: the back-to-auto confirm. Nothing changes without ✓ Підтвердити."""
         if not self._preset_owner(update) and update.effective_chat.id not in self.state.owners:
             return await self.deny(update)
-        arg = (context.args[0].lower().rstrip("aа") if getattr(context, "args", None) else "")
-        key = "amax" if arg in ("auto", "авто", "max", "макс") else (f"a{arg}" if arg.isdigit() else "")
-        if charge_presets.manual_key(key) or key == "amax":
+        self._amode = None
+        args = " ".join(getattr(context, "args", None) or []).lower()
+        key = "amax" if args in ("auto", "авто", "max", "макс") else self.amps_word(
+            args if args[:1].isalpha() else f"макс {args}")
+        if key:
             text, kb = self.amps_confirm(key)
         else:
             text, kb = self.presets_title("amps"), self.presets_kb("more:amps")
@@ -4127,7 +4209,11 @@ class GridBot:
         pin_text = ("📌 <b>Закріпити пресети</b>\nТоркніться, щоб закріпити чи відкріпити (до 6)." if uk else
                     "📌 <b>Pin presets</b>\nTap to pin or unpin (up to 6).")
         if arg == "menu":
+            self._amode = None
             text, kb = self.presets_title(), self.presets_kb()
+        elif arg in ("amode:auto", "amode:manual"):  # 🎚 the Авто / Вручну toggle: only the view until a confirm
+            self._amode = arg[6:]
+            text, kb = self.presets_title("amps"), self.presets_kb("more:amps")
         elif arg.startswith("more:"):
             text, kb = self.presets_title(arg[5:]), self.presets_kb(arg)
         elif arg == "pin":
@@ -4146,9 +4232,10 @@ class GridBot:
                                (f"🔒 On: while the battery is ≤ {off:g}%, the bot holds 5 A (then +5 A steps again)" if on else
                                 "🔓 Off: no 5 A hold at low battery"))
             kb = self.preset_done_kb()
-        elif charge_presets.manual_key(arg) or arg == "amax":   # 🎚 a manual limit: one confirm first
+        elif charge_presets.is_amp_key(arg):     # 🎚 u{N} / a{N} / amax: one confirm first, never applied on a tap
             text, kb = self.amps_confirm(arg)
-        elif arg.startswith("ok:") and (charge_presets.manual_key(arg[3:]) or arg[3:] == "amax"):
+        elif arg.startswith("ok:") and charge_presets.is_amp_key(arg[3:]):
+            self._amode = None
             text, kb = self._preset_reply(arg[3:], "telegram"), self.preset_done_kb()
         elif arg == "undo":                      # ✖: end what the presets started (request, target, cap)
             self.charge_now_cancel("telegram")
@@ -7848,11 +7935,11 @@ class GridBot:
                 or typed in LEGACY_VOLTAGE_BTNS or typed == "📈 Графік":
             return                                  # a keyboard button: its own handler already answered
         if uid in self.state.owners:                   # 🎛 quick words: «тихо», «чайник», «стоп зарядку», «до 80»…
-            key = charge_presets.match_words(typed)
+            key = self.amps_word(typed) or charge_presets.match_words(typed)
             if key == "menu":
                 return await update.effective_message.reply_html(self.presets_title(),
                                                                  reply_markup=self.presets_kb())
-            if key and (charge_presets.manual_key(key) or key == "amax"):     # «макс 40»: the same confirm card
+            if key and charge_presets.is_amp_key(key):     # «макс 40» / «вручну 40» / «макс авто»: the confirm card
                 text, kb = self.amps_confirm(key)
                 return await update.effective_message.reply_html(text, reply_markup=kb)
             if key:
