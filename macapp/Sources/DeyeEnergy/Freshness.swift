@@ -16,6 +16,10 @@ enum Freshness {
         age >= 30 * 60 ? Palette.red : age >= 10 * 60 ? Palette.orange : .secondary
     }
 
+    /// Over this, numbers are never shown as if live: dimmed, motion stopped.
+    static let oldAfter: TimeInterval = 30 * 60
+    static func isOld(_ age: TimeInterval?) -> Bool { (age ?? 0) >= oldAfter }
+
     static func spoken(_ age: TimeInterval) -> String {
         let m = Int(max(0, age) / 60)
         return m < 1 ? "Дані щойно оновлені" : "Дані оновлено \(m) хвилин тому"
@@ -28,6 +32,8 @@ extension Store {
         source == .direct ? (live.collectedAt ?? live.written) : (live.collectedAt ?? live.written)
     }
     var dataAge: TimeInterval? { dataTime.map { max(0, now.timeIntervalSince($0)) } }
+    /// Over 30 min old: cards dim their numbers; the freshness label itself stays at full strength.
+    var dataIsOld: Bool { Freshness.isOld(dataAge) }
 
     /// Cloud setup only: the last moment we heard from the server, when that was over 10 minutes ago
     /// (cloud-health.json not refreshed by the mirror and live.json not rewritten).

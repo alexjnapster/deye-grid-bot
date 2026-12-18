@@ -8,11 +8,19 @@ struct YellowBanner: View {
     static let fill = Color(red: 1.0, green: 0.839, blue: 0.039)   // systemYellow, dark appearance (#FFD60A)
     static let ink = Color.black.opacity(0.85)
 
-    var title: String {
-        var t = alert.warnText ?? "Жовтий рівень: можлива загроза"
-        if t.hasPrefix("🟡") { t = String(t.dropFirst()).trimmingCharacters(in: .whitespaces) }
-        let place = alert.warn?.place ?? ""
-        if alert.warnText == nil, !place.isEmpty { t += " · \(place)" }
+    var title: String { Self.title(warnText: alert.warnText, place: alert.warn?.place ?? "") }
+
+    static let defaultTitle = "Жовтий рівень: можлива загроза"
+
+    /// The bot's warn_text without the 🟡 and without its second line (the threats, shown as chips);
+    /// falls back to the plain title if the text would ever say «тривога».
+    static func title(warnText: String?, place: String) -> String {
+        var t = (warnText ?? "").split(separator: "\n", omittingEmptySubsequences: true).first.map(String.init) ?? ""
+        if t.hasPrefix("🟡") { t = String(t.dropFirst()) }
+        t = t.trimmingCharacters(in: .whitespaces)
+        if t.isEmpty || t.lowercased().contains("тривог") {
+            t = defaultTitle + (place.isEmpty ? "" : " · \(place)")
+        }
         return t
     }
 

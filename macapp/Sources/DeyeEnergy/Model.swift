@@ -802,7 +802,7 @@ final class Store: ObservableObject {
 
     var isStale: Bool {
         if source == .direct || !live.online { return true }
-        if let c = live.collectedAt { return now.timeIntervalSince(c) > 900 }
+        if let a = dataAge { return a > 900 }   // collected_at, else the file's own time
         return false
     }
 

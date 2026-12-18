@@ -77,7 +77,8 @@ struct StatusLabel: View {
     var body: some View {
         Label { Text(text(store.live)).monospacedDigit() } icon: { Image(systemName: icon) }
             .labelStyle(.titleAndIcon)
-            .accessibilityLabel("Deye Energy: \(text(store.live))")
+            .accessibilityLabel("Deye Energy: \(text(store.live))"
+                                + (store.isStale ? ". " + (store.dataAge.map(Freshness.spoken) ?? "Дані застарілі") : ""))
     }
 
     var icon: String {

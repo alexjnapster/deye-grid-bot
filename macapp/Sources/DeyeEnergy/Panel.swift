@@ -400,7 +400,7 @@ struct MainPage: View {
             }
             ScheduleStrip()
             if let f = store.live.forecast { ForecastCard(f: f) }
-            EnergyFlowView().frame(height: 140).card(padding: Space.m)
+            EnergyFlowView().frame(height: 140).opacity(store.dataIsOld ? 0.5 : 1).card(padding: Space.m)
             CamerasRow(dir: store.dir)
             VStack(spacing: Space.m) {
                 DetailsHeader(open: $detailsOpen)
@@ -437,7 +437,7 @@ struct MainPage: View {
 
 // MARK: - Air-raid alert
 
-/// Red (yellow level: orange) card at the top of the panel while an alert is on.
+/// Red card at the top of the panel while a declared alert is on (the yellow level is YellowBanner, never this).
 struct AlertBanner: View {
     @EnvironmentObject var store: Store
     let alert: AirAlert
@@ -454,7 +454,7 @@ struct AlertBanner: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let c = alert.level == "yellow" ? Palette.orange : Palette.red
+        let c = Palette.red   // never amber/orange: yellow is YellowBanner's #FFD60A
         VStack(alignment: .leading, spacing: Space.m) {
             HStack(alignment: .center, spacing: Space.m) {
                 ZStack {
@@ -1132,7 +1132,7 @@ struct EnergyFlowView: View {
         let hasSolar = l.solar != nil
         let off = l.grid == "off"
         // dots move only while the panel is on screen (and never with Reduce Motion): ~0% CPU when closed
-        let paused = !store.panelVisible || reduceMotion
+        let paused = !store.panelVisible || reduceMotion || store.dataIsOld   // old numbers never animate as if live
         GeometryReader { geo in
             let w = geo.size.width, h = geo.size.height
             let midY: CGFloat = hasSolar ? 64 : 46
@@ -1650,6 +1650,7 @@ struct ChargeCard: View {
             HoldBanner()                                                       // F56 hold (ChargeNow.swift)
             SafetyBanner()                                                     // safeguards 2026-12-17 (Safety.swift)
             if store.live.charge.live { ChargeNowCard(); GridPresetChips() }   // ⚡ ChargeNow.swift
+            if store.live.charge.live { MaxACapCard() }                        // «Ліміт заряду»: MaxAPresets.swift
             if store.live.charge.live { PresetsCard() }                        // 🎛 Presets.swift
             // bands: voltage thresholds and the current each one allows; the band the grid voltage is in now is outlined
             let here = voltageBand(c)
