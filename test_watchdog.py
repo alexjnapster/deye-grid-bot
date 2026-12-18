@@ -72,11 +72,11 @@ def test_pi_watches_its_own_parts_and_restarts_units_not_launchd(tmp_path, monke
     _bot(tmp_path, monkeypatch)
     monkeypatch.setattr(wd, "ROLE", "pi")
     ran = []
-    class R: returncode, stdout, stderr = 0, "disabled\n", ""
+    class R: returncode, stdout, stderr = 0, "enabled\n", ""
     monkeypatch.setattr(wd, "sh", lambda *cmd, **k: ran.append(cmd) or R())
     monkeypatch.setattr(wd, "kickstart", lambda label: (_ for _ in ()).throw(AssertionError("no launchctl on the Pi")))
     cs = wd.checks()
-    assert _names(cs) == ["server_bot", "server_page", "mirror", "hubcast", "cameras", "standby", "pi"]
+    assert _names(cs) == ["server_bot", "server_page", "mirror", "hubcast", "cameras", "standby", "pi", "tv_agent"]
     fixes = {n: f for n, _, _, f, _ in cs}
     assert fixes["hubcast"]() == "restarted deye-home-hubcast"
     assert ran[-1] == ("sudo", "-n", "systemctl", "restart", "deye-home-hubcast")
@@ -125,3 +125,12 @@ def test_round_drops_parts_handed_over_and_uses_the_pi_env(tmp_path, monkeypatch
     sent = []
     monkeypatch.setattr(wd.urllib.request, "urlopen", lambda url, data=None, timeout=0: sent.append(url) or type("R", (), {"read": lambda s: b"{}"})())
     assert wd.telegram("hi") and "/bott/sendMessage" in sent[0]
+
+
+def test_pi_never_restarts_a_caster_that_was_switched_off(tmp_path, monkeypatch):
+    _bot(tmp_path, monkeypatch)
+    monkeypatch.setattr(wd, "ROLE", "pi")
+    class R: returncode, stdout, stderr = 0, "disabled\n", ""
+    monkeypatch.setattr(wd, "sh", lambda *cmd, **k: R())
+    names = [c[0] for c in wd.checks()]
+    assert "hubcast" not in names and "cameras" not in names and "mirror" in names

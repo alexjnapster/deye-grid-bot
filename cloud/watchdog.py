@@ -242,7 +242,9 @@ def checks() -> list:
     if ROLE == "pi":
         tv = [("tv_agent", "агент телевізора", lambda: (unit_active("deye-home-tv"), "TV agent unit"),
                lambda: restart_unit("deye-home-tv"), False)] if sh("systemctl", "is-enabled", "deye-home-tv").stdout.strip() == "enabled" else []
-        return CHECKS_PI + tv
+        # A caster stopped on purpose (the Hub cast from the Mac again, 18 Dec) is not watched, so never restarted.
+        cast = sh("systemctl", "is-enabled", "deye-home-hubcast").stdout.strip() == "enabled"
+        return [c for c in CHECKS_PI if cast or c[0] not in ("hubcast", "cameras")] + tv
     if hubcast_local() or not pi_target():
         return CHECKS
     mine = [c for c in CHECKS if c[0] in ("mirror", "widget", "disk") or (c[0] == "tv_agent" and tv_agent_where() == "mac")]
