@@ -36,7 +36,7 @@ from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 
-from deye_client import ORDER_DONE, ORDER_FAILED, REGIONS, DeyeAuthError, DeyeClient, DeyeError, Reading
+from deye_client import ORDER_DONE, ORDER_FAILED, REGIONS, DeyeAuthError, DeyeClient, DeyeError, DeyeUpstreamError, Reading
 from charge import ChargeRamp, Decision, fine_bands, parse_bands
 from history import History, chart_png, day_start, schedule_png
 from cards import CardData, status_png, week_png
@@ -1966,21 +1966,27 @@ class GridBot:
             r = await self.fetch()
         except Exception as e:  # network, auth, Deye errors: keep running
             self._fails += 1
-            if self._fails == 3 and getattr(self, "_sn_cached", False) and not self.cfg.device_sn:
+            up = isinstance(e, DeyeUpstreamError)         # Deye Cloud is down: not our error, nothing to "fix" here
+            self._upstream_fails = getattr(self, "_upstream_fails", 0) + 1 if up else 0
+            if self._fails == 3 and not up and getattr(self, "_sn_cached", False) and not self.cfg.device_sn:
                 self.sn, self._sn_cached = None, False          # the remembered inverter may be wrong: look it up
                 self.cfg.state_file.with_name("inverter_sn.json").unlink(missing_ok=True)
-            # 1, 2, 4, 8, 15 min pauses; a wrong login backs off faster so Deye doesn't lock the account
+            # 1, 2, 4, 8, 15 min pauses; a wrong login backs off faster so Deye doesn't lock the account.
+            # An upstream outage keeps a flat 1-min pace instead, so the bot is back within a minute of Deye.
             wait = 0 if self._fails < 3 else min(900, 60 * 2 ** (self._fails - 3))
-            if isinstance(e, DeyeAuthError):
+            if up:
+                wait = 0 if self._fails < 3 else 60
+            elif isinstance(e, DeyeAuthError):
                 wait = max(wait, 300)
             self._skip_until = now + wait
-            log.warning("Poll failed (%d in a row, next try in %ds): %s", self._fails, wait or self.cfg.poll_seconds, e)
-            self._poll_error = str(e)[:200]
+            log.warning("Poll failed (%d in a row%s, next try in %ds): %s", self._fails,
+                        ", Deye Cloud unavailable" if up else "", wait or self.cfg.poll_seconds, e)
+            self._poll_error = ("Deye Cloud unavailable (upstream): " if up else "") + str(e)[:200]
             await self.check_stale(context, now)
             return
         if self._fails:
             log.info("Deye is answering again after %d failed polls", self._fails)
-        self._fails, self._skip_until = 0, 0.0
+        self._fails, self._skip_until, self._upstream_fails = 0, 0.0, 0
         self._last_ok_poll = now
         age = r.age(now)
         fresh = r.online and (age is None or age <= self.cfg.max_data_age)
@@ -4737,7 +4743,8 @@ class GridBot:
             self.ramp.level = max(0, d.level - 1) if d.reason == "up" else d.level
             self._applied_amps = None          # unknown now: the next reading sends the current again
             self._set_fails = getattr(self, "_set_fails", 0) + 1
-            if self._set_fails == 1 or self._set_fails % 10 == 0:   # tell once, then every 10th failure
+            # tell once, then every 10th failure; a Deye Cloud outage only from the 10th (it's theirs, it passes)
+            if (self._set_fails == 1 and not isinstance(e, DeyeUpstreamError)) or self._set_fails % 10 == 0:
                 await self.notify_owners(context, t["ch_fail"].format(a=a, e=html.escape(str(e))))
             return
         self._set_fails = 0
@@ -6017,6 +6024,12 @@ class GridBot:
                          f"There may still be power. If not, the battery is running the house"
                          + (f" (it was {soc:.0f}%)" if soc is not None else "") + ". I'll tell you when the link is back."))
                 self._offline_kind = "home"
+            elif link is True and getattr(self, "_upstream_fails", 0):
+                text = ((f"⚠️ Deye Cloud недоступний вже {d} (збій на їхньому боці, не вдома). "
+                         f"Сповіщення про світло можуть затримуватись; напишу, щойно він повернеться.") if uk else
+                        (f"⚠️ Deye Cloud has been unavailable for {d} (their outage, not the house). "
+                         f"Grid alerts may be delayed; I'll say when it's back."))
+                self._offline_kind = "deye_cloud"
             elif link is True:
                 text = ((f"⚠️ Інвертор не оновлює дані вже {d}, але домашній інтернет працює (Mac на зв'язку). "
                          f"Ймовірно, збій логера або Deye Cloud. Сповіщення про світло можуть затримуватись.") if uk else
