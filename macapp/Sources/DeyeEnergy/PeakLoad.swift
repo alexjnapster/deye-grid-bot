@@ -124,7 +124,7 @@ struct PeakLoadCard: View {
             }
             if let t = dayTop {
                 HStack(spacing: 4) {
-                    Text("Пік за добу \(Int(t.amps.rounded())) А · \(String(format: "%.1f", t.kva)) кВА\(kwText(t.kw, " ")) о \(Fmt.time(t.at, tz: store.tz))")
+                    Text("Пік за добу \(Int(t.amps.rounded())) А · \(Fmt.ukf("%.1f", t.kva)) кВА\(kwText(t.kw, " ")) о \(Fmt.time(t.at, tz: store.tz))")
                     Spacer()
                     if let a = d.nowAmps, let at = d.nowAt, store.now.timeIntervalSince(at) < 120 {
                         Text("зараз \(Int(a.rounded())) А").foregroundStyle(.secondary)
@@ -138,7 +138,7 @@ struct PeakLoadCard: View {
                         .foregroundStyle(Palette.red.opacity(l.kw == limits.first?.kw ? 0.75 : 0.45))
                         .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
                         .annotation(position: l.kw == limits.last?.kw ? .top : .bottom, alignment: peakRight && hover == nil ? .leading : .trailing, spacing: 1) {
-                            Text("\(String(format: l.kw.truncatingRemainder(dividingBy: 1) == 0 ? "%.0f" : "%.1f", l.kw)) кВт ≈ \(Int(l.amps.rounded())) А")
+                            Text("\(Fmt.ukf(l.kw.truncatingRemainder(dividingBy: 1) == 0 ? "%.0f" : "%.1f", l.kw)) кВт ≈ \(Int(l.amps.rounded())) А")
                                 .font(Typo.micro).foregroundStyle(Palette.red.opacity(0.85))
                         }
                 }
@@ -151,7 +151,7 @@ struct PeakLoadCard: View {
                 if let h = hover {
                     RuleMark(x: .value("час", h.t)).foregroundStyle(.secondary.opacity(0.35))
                         .annotation(position: .top, alignment: .center, spacing: 2) {
-                            Text("\(Fmt.time(h.peakAt, tz: store.tz)) · \(Int(h.amps.rounded())) А · \(String(format: "%.1f", h.kva)) кВА\(vsLimits(h.kw))")
+                            Text("\(Fmt.time(h.peakAt, tz: store.tz)) · \(Int(h.amps.rounded())) А · \(Fmt.ukf("%.1f", h.kva)) кВА\(vsLimits(h.kw))")
                                 .font(Typo.micro.weight(.semibold)).monospacedDigit()
                                 .padding(.horizontal, 5).padding(.vertical, 2)
                                 .background(Capsule().fill(Palette.card2))
@@ -235,13 +235,13 @@ struct PeakLoadCard: View {
     /// " ≈ 2.7 кВт" when the estimate exists (peaks.json 6th value), else "".
     func kwText(_ kw: Double?, _ lead: String) -> String {
         guard let kw else { return "" }
-        return "\(lead)≈ \(String(format: "%.1f", kw)) кВт"
+        return "\(lead)≈ \(Fmt.ukf("%.1f", kw)) кВт"
     }
 
     /// Tooltip: the estimate against the limits in kW, e.g. " ≈ 5.8 кВт · 92% з 6.3 · 83% з 7".
     func vsLimits(_ kw: Double?) -> String {
         guard let kw else { return "" }
-        let parts = limitsKW().map { l in "\(Int((kw / l * 100).rounded()))% з \(String(format: l.truncatingRemainder(dividingBy: 1) == 0 ? "%.0f" : "%.1f", l))" }
+        let parts = limitsKW().map { l in "\(Int((kw / l * 100).rounded()))% з \(Fmt.ukf(l.truncatingRemainder(dividingBy: 1) == 0 ? "%.0f" : "%.1f", l))" }
         return kwText(kw, " · ") + " · " + parts.joined(separator: " · ")
     }
 

@@ -1432,7 +1432,17 @@ enum Fmt {
     static func power(_ w: Double?) -> String {
         guard let w else { return "—" }
         let a = abs(w)
-        return a >= 1000 ? String(format: "%.1f кВт", a / 1000) : "\(Int(a.rounded())) Вт"
+        return a >= 1000 ? "\(dec(a / 1000))\u{00A0}кВт" : "\(Int(a.rounded()))\u{00A0}Вт"
+    }
+
+    /// String(format:) with a Ukrainian decimal comma: "2,2 год", "50,01 Гц".
+    static func ukf(_ format: String, _ args: CVarArg...) -> String { uk(String(format: format, arguments: args)) }
+    /// "2.2" → "2,2" between digits only (bot texts arrive with points).
+    static func uk(_ s: String) -> String { s.replacingOccurrences(of: #"(\d)\.(\d)"#, with: "$1,$2", options: .regularExpression) }
+
+    /// Ukrainian decimal: "1,4" (comma, fixed digits).
+    static func dec(_ x: Double, _ digits: Int = 1) -> String {
+        String(format: "%.\(digits)f", x).replacingOccurrences(of: ".", with: ",")
     }
 
     static func duration(_ s: TimeInterval) -> String {

@@ -172,10 +172,10 @@ struct LiveEnergyStrip: View {
                         cell("Батарея", s.soc.map { "\(Int($0.rounded())) %" }, Palette.soc(s.soc))
                         cell(batteryCaption(s.batteryW), s.batteryW.map { Fmt0.watts(abs($0)) }, Palette.battery)
                         cell("Мережа", s.gridV.map { "\(Int($0.rounded())) В" }, Palette.volt(s.gridV),
-                             sub: s.gridHz.flatMap { $0 > 1 ? String(format: "%.2f Гц", $0) : nil })
+                             sub: s.gridHz.flatMap { $0 > 1 ? Fmt.ukf("%.2f Гц", $0) : nil })
                     }
                     GridRow {
-                        cell("Батарея, В · А", s.battV.map { v in String(format: "%.1f · %@", v, s.battA.map { String(format: "%.1f", $0) } ?? "—") }, nil)
+                        cell("Батарея, В · А", s.battV.map { v in Fmt.ukf("%.1f · %@", v, s.battA.map { Fmt.ukf("%.1f", $0) } ?? "—") }, nil)
                         cell("Будинок ☁︎", s.loadW.map { Fmt0.watts($0) }, nil)
                         cell("Темп. батареї", s.battTemp.map { "\(Int($0.rounded())) °C" }, nil)
                     }
@@ -237,6 +237,6 @@ struct LiveEnergyStrip: View {
 
 private enum Fmt0 {
     static func watts(_ w: Double) -> String {
-        abs(w) >= 1000 ? String(format: "%.1f кВт", w / 1000) : "\(Int(w.rounded())) Вт"
+        abs(w) >= 1000 ? Fmt.ukf("%.1f кВт", w / 1000) : "\(Int(w.rounded())) Вт"
     }
 }

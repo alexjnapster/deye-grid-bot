@@ -41,7 +41,7 @@ struct GridMode: Equatable, Sendable {
         }
     }
 
-    static func kwText(_ v: Double) -> String { String(format: "%.1f", v) }
+    static func kwText(_ v: Double) -> String { Fmt.ukf("%.1f", v) }
 
     enum Zone: Int { case hard, down, hold, up }
 }

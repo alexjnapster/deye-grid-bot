@@ -38,6 +38,23 @@
   .gauge .num { position: absolute; left: 0; right: 0; bottom: 6px; text-align: center; }
   .gauge .num b { font-size: 54px; font-weight: 700; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
   .gauge .num span { display: block; color: var(--muted); font-size: 13px; margin-top: -6px; }
+  .heroMain { display: flex; align-items: center; gap: 18px; margin-top: 14px; }
+  .heroMain svg { flex: none; }
+  .heroSide { min-width: 0; }
+  .eta { color: var(--green); font-weight: 650; font-size: 16px; font-variant-numeric: tabular-nums; }
+  .eta .sub { font-weight: 400; font-size: 13px; margin-top: 2px; }
+  .vbar { display: flex; align-items: center; gap: 12px; margin-top: 14px; }
+  .vbar svg { flex: 1; height: 12px; }
+  .vbar b { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .vbar span { color: var(--muted); font-size: 14px; }
+  .attn { display: none; align-items: center; gap: 12px; border-radius: 18px; padding: 12px 14px; margin-bottom: 12px;
+    background: color-mix(in srgb, var(--orange) 16%, var(--card)); }
+  .attn .ic { font-size: 24px; } .attn b { display: block; font-size: 16px; } .attn .sub { margin-top: 2px; font-size: 13px; }
+  .attn button { width: auto; flex: none; margin: 0 0 0 auto; padding: 10px 16px; border-radius: 999px; font-size: 15px; }
+  details.how { margin-top: 10px; } details.how summary { color: var(--blue); font-size: 14px; cursor: pointer; list-style: none; }
+  details.how summary::-webkit-details-marker { display: none; }
+  .headline { font-size: 15px; color: var(--ink); margin-top: 4px; }
+  button.second { background: color-mix(in srgb, var(--blue) 14%, var(--card)); color: var(--blue); }
   .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px; }
   .grid2 .card { margin: 0; }
   .big { font-size: 26px; font-weight: 700; letter-spacing: -.02em; font-variant-numeric: tabular-nums; margin-top: 6px; }
@@ -136,6 +153,11 @@
   <div id="err"></div>
   <div id="air" class="air"><div class="row"><span class="siren" id="airIcon">🚨</span><div><b id="airKind"></b><div id="airMeta" class="sub"></div></div></div><div id="airThreats" class="chips"></div></div>
   <div id="emerg" class="banner"></div>
+  <div id="pauseBox" class="attn">
+    <span class="ic">⏸</span>
+    <div><b data-t="pausedTitle">Авто-зарядка на паузі</b><div id="pauseText" class="sub"></div></div>
+    <button id="resumeBtn" class="go" data-t="resumeShort">▶ Відновити</button>
+  </div>
 
   <section class="card hero">
     <div class="row between">
@@ -144,28 +166,29 @@
     </div>
     <div id="since" class="sub"></div>
     <div id="srcTag" class="srcTag" style="display:none"></div>
-    <div class="gauge">
-      <svg viewBox="0 0 300 170" width="100%">
-        <path d="M 30 150 A 120 120 0 0 1 270 150" fill="none" stroke="var(--track)" stroke-width="18" stroke-linecap="round"/>
-        <path id="garc" d="M 30 150 A 120 120 0 0 1 270 150" fill="none" stroke="var(--yellow)" stroke-width="18"
-              stroke-linecap="round" pathLength="100" stroke-dasharray="0 100" style="transition: stroke-dasharray .8s cubic-bezier(.2,.8,.2,1), stroke .4s"/>
+    <div class="heroMain">
+      <svg width="116" height="116" viewBox="0 0 74 74">
+        <circle cx="37" cy="37" r="31" fill="none" stroke="var(--track)" stroke-width="7"/>
+        <circle id="bring" cx="37" cy="37" r="31" fill="none" stroke="var(--green)" stroke-width="7" stroke-linecap="round"
+                pathLength="100" stroke-dasharray="0 100" transform="rotate(-90 37 37)" style="transition: stroke-dasharray .8s cubic-bezier(.2,.8,.2,1)"/>
+        <text id="soc" x="37" y="43" text-anchor="middle" font-size="19" font-weight="700" fill="var(--ink)">—</text>
       </svg>
-      <div class="num"><b id="volt">—</b><span id="vlabel">вольт</span></div>
+      <div class="heroSide"><div id="heroEta" class="eta"></div><div id="bflow" class="kv"></div></div>
+    </div>
+    <div class="vbar">
+      <svg viewBox="0 0 300 12" preserveAspectRatio="none">
+        <path d="M 6 6 L 294 6" fill="none" stroke="var(--track)" stroke-width="8" stroke-linecap="round"/>
+        <path id="garc" d="M 6 6 L 294 6" fill="none" stroke="var(--yellow)" stroke-width="8" stroke-linecap="round"
+              pathLength="100" stroke-dasharray="0 100" style="transition: stroke-dasharray .8s cubic-bezier(.2,.8,.2,1), stroke .4s"/>
+      </svg>
+      <div><b id="volt">—</b> <span id="vlabel">В</span></div>
     </div>
   </section>
 
   <div class="grid2">
     <section class="card">
       <div class="label" data-t="battery">Батарея</div>
-      <div class="ring" style="margin-top:8px">
-        <svg width="74" height="74" viewBox="0 0 74 74">
-          <circle cx="37" cy="37" r="30" fill="none" stroke="var(--track)" stroke-width="9"/>
-          <circle id="bring" cx="37" cy="37" r="30" fill="none" stroke="var(--green)" stroke-width="9" stroke-linecap="round"
-                  pathLength="100" stroke-dasharray="0 100" transform="rotate(-90 37 37)" style="transition: stroke-dasharray .8s cubic-bezier(.2,.8,.2,1)"/>
-          <text id="soc" x="37" y="42" text-anchor="middle" font-size="17" font-weight="700" fill="var(--ink)">—</text>
-        </svg>
-        <div><div id="bflow" class="kv"></div><div id="bleft" class="kv"></div></div>
-      </div>
+      <div id="bleft" class="kv" style="margin-top:10px"></div>
     </section>
     <section class="card">
       <div class="label" data-t="house">Будинок</div>
@@ -203,9 +226,12 @@
   <section class="card fam-hide" id="chargeCard" style="display:none">
     <div class="row between"><div class="label" data-t="charging">Зарядка від мережі</div><div id="mode" class="sub"></div></div>
     <div id="amps" class="big">—</div>
-    <div id="bands" class="chips"></div>
-    <div id="cap" class="kv"></div>
-    <div id="safeBox"></div>
+    <div id="cap" class="headline"></div>
+    <details class="how"><summary data-t="how">Як працює ›</summary>
+      <div id="bands" class="chips"></div>
+      <div id="capMore" class="kv"></div>
+      <div id="safeBox"></div>
+    </details>
     <div id="ownerBox" style="display:none">
       <div id="cnBox" class="cn">
         <div class="row between"><b data-t="cnTitle">⚡ Зарядити зараз</b><span id="cnStatus" class="sub"></span></div>
@@ -216,11 +242,7 @@
         <div class="row between"><b data-t="gpTitle">Обмеження мережі</b><span id="gpNow" class="sub"></span></div>
         <div id="gpChips" class="chips"></div>
       </div>
-      <div id="pauseBox" class="cn" style="display:none">
-        <div id="pauseText"></div>
-        <button id="resumeBtn" class="go" data-t="resume">▶ Відновити авто-зарядку</button>
-      </div>
-      <button id="rampResetBtn" class="go">🔁 Почати зарядку з 5 А</button>
+      <button id="rampResetBtn" class="second">🔁 Почати зарядку з 5 А</button>
       <div class="sub" style="margin-top:18px" data-t="restoreNote">Рідко потрібне: зупиняє бота і записує старі налаштування.</div>
       <button id="restoreBtn" class="chipBtn ghost" data-t="restore">↩️ Повернути мої налаштування</button>
     </div>
@@ -240,7 +262,7 @@
   <section class="card" id="peopleCard" style="display:none">
     <div class="row between"><div class="label" data-t="people">Доступ</div><div id="groups" class="sub"></div></div>
     <div id="peopleList" class="list"></div>
-    <button id="inviteBtn" class="go" data-t="invite">Запросити людину</button>
+    <button id="inviteBtn" class="second" data-t="invite">Запросити людину</button>
   </section>
 
   <section class="card" id="airPrefCard" style="display:none">
@@ -270,7 +292,7 @@ const T = {
         confirmRestore: 'Вимкнути автокерування зарядкою і повернути налаштування інвертора, які були до нього?',
         sched: 'Графік · черга', noOut: 'Відключень не заплановано', unknown: 'Графіка ще немає', ago: 'тому', data: 'Дані інвертора', refresh: 'оновлюється кожні 30 с',
         forbidden: 'Немає доступу. Відкрийте застосунок з бота.', notifyTitle: 'Сповіщення в Telegram', toFull: 'До 100%', ifClimbs: 'якщо струм виросте до {a} А:', airAlerts: 'Повітряні тривоги', airSub: 'Тихі сповіщення з причиною загрози в Дніпрі', weather: 'Погода', days: ['Сьогодні', 'Завтра', 'Післязавтра'], risk: 'Мережа може зникнути: краще тримати батарею зарядженою', frost: 'мороз', wind: 'вітер', storm: 'негода', recent: 'Останні відключення', people: 'Доступ', invite: 'Запросити людину',
-        nobody: 'Поки що лише ви', groupsN: 'груп', now: 'триває', removeQ: 'Забрати доступ у', inviteText: 'Запрошення до бота про світло й батарею', fcTitle: 'Прогноз · 24 год', d: 'д', yesterday: 'вчора', justNow: 'щойно', ifLost: 'без світла', full: 'повна', cams: 'Камери', camWait: 'вмикаю…', camOff: 'немає кадру', camSec: 'с тому', camShared: 'бачать усі, кому ви дали доступ', liveBtn: '▶ Наживо (домашній Wi-Fi)', liveHome: 'Наживо лише в домашній Wi-Fi', liveOpen: 'Відкриваю в браузері…', liveFail: 'Не вдалося відкрити наживо', srcLocal: 'Локально (домашній Wi-Fi)', srcCloud: 'Хмара', fcMin: 'мінімум', fcEmpty: 'За цим прогнозом батарея сяде о', fcFull: 'Повна о', fcOk: 'Вистачить до кінця всіх відключень за графіком', fcAssumed: 'якщо світла не буде весь час', fcLegend: 'червоне: без світла за графіком', kw: 'кВт', A: 'А', months: ['січня','лютого','березня','квітня','травня','червня','липня','серпня','вересня','жовтня','листопада','грудня'] },
+        nobody: 'Поки що лише ви', groupsN: 'груп', now: 'триває', removeQ: 'Забрати доступ у', inviteText: 'Запрошення до бота про світло й батарею', fcTitle: 'Прогноз · 24 год', d: 'д', yesterday: 'вчора', justNow: 'щойно', ifLost: 'без світла', full: 'повна', cams: 'Камери', camWait: 'вмикаю…', camOff: 'немає кадру', camSec: 'с тому', camShared: 'бачать усі, кому ви дали доступ', liveBtn: '▶ Наживо (домашній Wi-Fi)', liveHome: 'Наживо лише в домашній Wi-Fi', liveOpen: 'Відкриваю в браузері…', liveFail: 'Не вдалося відкрити наживо', srcLocal: 'Локально (домашній Wi-Fi)', srcCloud: 'Хмара', fcMin: 'мінімум', fcEmpty: 'За цим прогнозом батарея сяде о', fcFull: 'Повна о', fcOk: 'Вистачить до кінця всіх відключень за графіком', fcAssumed: 'якщо світла не буде весь час', fcLegend: 'червоне: без світла за графіком', kw: 'кВт', A: 'А', V: 'В', Hz: 'Гц', to: 'до', at: 'о', still: 'ще', atPace: 'при цьому темпі', pausedTitle: 'Авто-зарядка на паузі', resumeShort: '▶ Відновити', pausedShort: 'На паузі: бот нічого не змінює', whyRestore: 'після «Повернути мої налаштування»', botIdle: 'бот нічого не змінює', how: 'Як працює ›', months: ['січня','лютого','березня','квітня','травня','червня','липня','серпня','вересня','жовтня','листопада','грудня'] },
   en: { on: 'Power on', off: 'Power off', unk: 'No data', since: 'since', volts: 'volts', battery: 'Battery', house: 'House',
         day: 'Last 24 hours', lv: 'voltage', ls: 'battery', lo: 'outage', charging: 'Grid charging',
         restore: '↩️ Restore my settings', resume: '▶ Resume auto charging', restoreNote: 'Rarely needed: stops the bot and writes the old settings.', cnTitle: '⚡ Charge now', cnCancel: 'Cancel', cnHelp: 'The bot only hurries within every protection: no manual mode, no direct commands.', cnMin: 'min', gpTitle: 'Grid cap', gpOff: 'no cap', gpNow: 'now', cnSent: 'Request sent', today: 'Today', tomorrow: 'Tomorrow',
@@ -279,7 +301,7 @@ const T = {
         confirmRestore: 'Turn off automatic charge control and put back the inverter settings you had before?',
         sched: 'Schedule · queue', noOut: 'No outages planned', unknown: 'No schedule yet', ago: 'ago', data: 'Inverter data', refresh: 'refreshes every 30 s',
         forbidden: 'No access. Open the app from the bot.', notifyTitle: 'Telegram notifications', toFull: 'To 100%', ifClimbs: 'if the current climbs to {a} A:', airAlerts: 'Air-raid alerts', airSub: 'Silent alerts with the threat type for Dnipro', weather: 'Weather', days: ['Today', 'Tomorrow', 'Day after'], risk: 'The grid may go down: keep the battery charged', frost: 'frost', wind: 'wind', storm: 'storm', recent: 'Recent outages', people: 'Access', invite: 'Invite someone',
-        nobody: 'Only you so far', groupsN: 'groups', now: 'ongoing', removeQ: 'Remove access for', inviteText: 'Invite to the power and battery bot', fcTitle: 'Forecast · 24 h', d: 'd', yesterday: 'yesterday', justNow: 'just now', ifLost: 'on battery', full: 'full', cams: 'Cameras', camWait: 'starting…', camOff: 'no frame', camSec: 's ago', camShared: 'visible to everyone you gave access', liveBtn: '▶ Live (home Wi-Fi)', liveHome: 'Live only on home Wi-Fi', liveOpen: 'Opening in the browser…', liveFail: 'Could not open live view', srcLocal: 'Local (home Wi-Fi)', srcCloud: 'Cloud', fcMin: 'lowest', fcEmpty: 'By this forecast the battery runs out at', fcFull: 'Full at', fcOk: 'Lasts through every planned outage', fcAssumed: 'if the power stays off', fcLegend: 'red: planned outage', kw: 'kW', A: 'A', months: ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'] } };
+        nobody: 'Only you so far', groupsN: 'groups', now: 'ongoing', removeQ: 'Remove access for', inviteText: 'Invite to the power and battery bot', fcTitle: 'Forecast · 24 h', d: 'd', yesterday: 'yesterday', justNow: 'just now', ifLost: 'on battery', full: 'full', cams: 'Cameras', camWait: 'starting…', camOff: 'no frame', camSec: 's ago', camShared: 'visible to everyone you gave access', liveBtn: '▶ Live (home Wi-Fi)', liveHome: 'Live only on home Wi-Fi', liveOpen: 'Opening in the browser…', liveFail: 'Could not open live view', srcLocal: 'Local (home Wi-Fi)', srcCloud: 'Cloud', fcMin: 'lowest', fcEmpty: 'By this forecast the battery runs out at', fcFull: 'Full at', fcOk: 'Lasts through every planned outage', fcAssumed: 'if the power stays off', fcLegend: 'red: planned outage', kw: 'kW', A: 'A', V: 'V', Hz: 'Hz', to: 'to', at: 'at', still: '', atPace: 'at this pace', pausedTitle: 'Auto charging paused', resumeShort: '▶ Resume', pausedShort: 'Paused: the bot changes nothing', whyRestore: 'after «Restore my settings»', botIdle: 'the bot changes nothing', how: 'How it works ›', months: ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'] } };
 let t = T[LANG];
 const $ = id => document.getElementById(id);
 const pad = n => String(n).padStart(2, '0');
@@ -296,7 +318,7 @@ const when = ts => { const d = new Date(ts * 1000), n = new Date();
   if (d.toDateString() === y.toDateString()) return `${t.yesterday} ${hm(ts)}`;
   return `${d.getDate()} ${t.months[d.getMonth()]} ${hm(ts)}`; };
 const ago = s => s < 60 ? t.justNow : `${dur(s)} ${t.ago}`;
-const kw = w => (Math.abs(w) / 1000).toFixed(1) + ' ' + t.kw;
+const kw = w => num1(Math.abs(w) / 1000) + '\u00a0' + t.kw;
 let D = null;
 // read-only family link: ?family=<token> (works in any browser, no Telegram needed, no controls)
 const FAMILY = new URLSearchParams(location.search).get('family') || '';
@@ -317,6 +339,8 @@ function voltColor(v) {
   return css('--green');
 }
 
+function num1(x) { x = +x; const s = Number.isInteger(x) ? String(x) : x.toFixed(1); return LANG === 'en' ? s : s.replace('.', ','); }
+
 function render() {
   const d = D;
   if (d.lang && T[d.lang]) { LANG = d.lang; t = T[LANG]; applyLang(); }
@@ -328,7 +352,7 @@ function render() {
   const volts = d.voltages ? Object.values(d.voltages) : [];
   const v = volts.length ? Math.max(...volts) : null;
   $('volt').textContent = v == null ? '—' : Math.round(v);
-  $('vlabel').textContent = t.volts + (d.frequency ? ` · ${d.frequency.toFixed(1)} Hz` : '');
+  $('vlabel').textContent = t.V + (d.frequency ? ` · ${num1(d.frequency)} ${t.Hz}` : '');
   const arc = $('garc');
   arc.setAttribute('stroke-dasharray', `${Math.max(0.5, Math.min(100, (v || 0) / 260 * 100))} 100`);
   arc.setAttribute('stroke', voltColor(v));
@@ -339,15 +363,15 @@ function render() {
   $('bring').setAttribute('stroke', soc >= 50 ? css('--green') : soc >= 25 ? css('--yellow') : css('--red'));
   const bp = d.battery_power;
   $('bflow').innerHTML = bp != null && Math.abs(bp) >= 30 ? `${bp < 0 ? t.chargingNow : t.giving} <b>${kw(bp)}</b>` : '';
-  const ef = d.eta_full;
-  $('bleft').innerHTML = ef ? `${t.toFull} <b>≈ ${dur(ef.seconds)}</b> · ${hm(ef.at)}` +
-      (ef.fast_seconds ? `<div class="sub">${t.ifClimbs.replace('{a}', ef.fast_amps)} ≈ ${dur(ef.fast_seconds)}</div>` : '')
-    : (d.runtime_learned && g === 'off' ? `${t.lasts} <b>≈ ${dur(d.runtime_learned.seconds)}</b> · ${hm(d.runtime_learned.until)}`
+  const ce = d.charge && d.charge.eta;               // the one ETA: the bot's charge.eta (target, at, minutes)
+  const charging = bp != null && bp < -30;
+  $('heroEta').innerHTML = ce && ce.at && charging && ce.basis !== 'unknown'
+    ? `${t.to} ${ce.target || 100}\u00a0% ${t.at} ${hm(ce.at)}` + (ce.minutes ? `<div class="sub">${t.still} ≈ ${dur(ce.minutes * 60)} ${t.atPace}</div>` : '')
+    : '';
+  $('bleft').innerHTML = d.runtime_learned && g === 'off' ? `${t.lasts} <b>≈ ${dur(d.runtime_learned.seconds)}</b> · ${hm(d.runtime_learned.until)}`
        : g === 'on' && (d.runtime_learned || d.hours_left)
          ? `${soc >= 99.5 ? t.full + '<br>' : ''}${t.ifLost} <b>≈ ${dur(d.runtime_learned ? d.runtime_learned.seconds : d.hours_left * 3600)}</b>`
-       : d.hours_left ? `${t.lasts} <b>≈ ${dur(d.hours_left * 3600)}</b>` : '');
-  const ce = d.charge && d.charge.eta;               // owner's pick 9: to the preset target at this pace (an estimate)
-  if (ce && ce.text && ce.basis !== 'unknown') $('bleft').innerHTML += `<div class="sub">${String(ce.text).replace(/[<>&]/g, '')}</div>`;
+       : d.hours_left ? `${t.lasts} <b>≈ ${dur(d.hours_left * 3600)}</b>` : '';
   $('load').textContent = d.load != null ? kw(d.load) : '—';
 
   const air = d.air_alert;
@@ -456,17 +480,18 @@ function render() {
     } else
     $('bands').innerHTML = bands.map(([vv, a], i) => `<span class="chip ${i + 1 === ch.level ? 'act' : ''}">${vv} V → ${a} ${t.A}</span>`).join('');
     const steady = ch.grid_mode && ch.grid_mode.mode && ch.grid_mode.mode !== 'off';   // steady grid-limit mode: no steps
-    $('cap').textContent = ch.grid_limit_kw ? `${t.cap}: ${ch.grid_limit_kw} ${t.kw}` + (steady ? '' : ` · ${t.step} ${ch.level || 0} ${t.of} ${ch.levels || bands.length}`) : '';
-    const planLine = [ch.status_text, ch.plan && ch.plan.text].filter(Boolean).join(' · ');
-    if (planLine) $('cap').textContent += ($('cap').textContent ? ' · ' : '') + planLine;
+    $('capMore').textContent = [ch.grid_limit_kw ? `${t.cap}: ${num1(ch.grid_limit_kw)} ${t.kw}` + (steady ? '' : ` · ${t.step} ${ch.level || 0} ${t.of} ${ch.levels || bands.length}`) : '',
+                                ch.plan && ch.plan.text].filter(Boolean).join(' · ');
+    $('cap').textContent = paused ? t.pausedShort : (ch.status_text || '').replace(/^Чекаю: /, 'Далі: ');
     $('charge').innerHTML = ch.amps != null && g === 'on' ? `⚡ ${t.charging.toLowerCase()} <b>${ch.amps} ${t.A}</b>` : '';
     $('ownerBox').style.display = d.owner && ch.live ? '' : 'none';
     renderChargeNow(d);
     renderSafety(d);
     $('restoreBtn').style.display = paused ? 'none' : '';
     const pz = d.pause;                                 // ⏸ since when and why (owner 2026-12-18)
-    $('pauseBox').style.display = paused || pz ? '' : 'none';
-    $('pauseText').textContent = pz && pz.text ? pz.text : (paused ? t.paused : '');
+    $('pauseBox').style.display = paused || pz ? 'flex' : 'none';
+    $('pauseText').textContent = [pz && pz.since ? `${t.since} ${hm(pz.since)}` : '', pz && pz.why === 'restore' ? t.whyRestore : '', t.botIdle].filter(Boolean).join(' · ');
+    $('resumeBtn').style.display = d.owner ? '' : 'none';
   }
   // recent outages
   const outs = d.outages || [];
@@ -523,7 +548,7 @@ function drawForecast(f) {
   svg.innerHTML = h;
   $('fcMin').textContent = `${t.fcMin} ${Math.round(f.min)}% · ${hm(lo[0])}`;
   const note = f.empty_at ? `⚠️ ${t.fcEmpty} <b>${hm(f.empty_at)}</b>` + (f.assumed_off ? ` (${t.fcAssumed})` : '')
-             : f.full_at ? `${t.fcFull} <b>${hm(f.full_at)}</b>` : p.some(q => !q[2]) ? t.fcOk : '';
+             : p.some(q => !q[2]) ? t.fcOk : '';      // «full at» lives in the hero only (charge.eta)
   $('fcNote').innerHTML = [note, p.some(q => !q[2]) ? `<span class="sub">${t.fcLegend}</span>` : ''].filter(Boolean).join('<br>');
 }
 
@@ -573,17 +598,18 @@ function renderSafety(d) {
   if (s.outside_change && s.outside_change.changes) out.push(card('🛠', uk ? 'Налаштування змінили не через бота' : 'Settings changed outside the bot',
     s.outside_change.changes.map(c => `${c.key}: ${c.old} → ${c.new}`).join(', ')));
   if (s.restore_climb && s.restore_climb.targets) out.push(card('↗', uk ? 'Повернення налаштувань кроками по 5 А' : 'Restore in 5 A steps',
-    Object.entries(s.restore_climb.targets).map(([k, v]) => `${k} → ${v} A`).join(', ')));
+    Object.entries(s.restore_climb.targets).map(([k, v]) => `${k} → ${v} ${uk ? 'А' : 'A'}`).join(', ')));
   const st = s.steps || {}, ru = s.rules || {};
   let line = (uk ? `Кроки +5 А після стабільних ${Math.max(1, Math.round((ru.hold_s || 60) / 60))} хв (не нижче ${ru.hold_min_volts} В); нижче — −${ru.down_a} А`
                  : `+5 A steps after ${Math.max(1, Math.round((ru.hold_s || 60) / 60))} stable min (never under ${ru.hold_min_volts} V); under it −${ru.down_a} A`);
-  if (st.amps != null) line += (uk ? ' · зараз ' : ' · now ') + st.amps + ' A';
+  if (st.amps != null) line += (uk ? ' · зараз ' : ' · now ') + st.amps + (uk ? ' А' : ' A');
   if (st.next_step_in_s > 0) line += (uk ? ' · наступний крок через ' : ' · next step in ') + Math.ceil(st.next_step_in_s / 60) + (uk ? ' хв' : ' min');
   if (st.last_problem) line += (uk ? ' · остання проблема: ' : ' · last problem: ') + st.last_problem;
   out.push(`<div class="sub">🪜 ${esc(line)}</div>`);
   const p = s.peak_safe || {};
-  if (p.enabled) out.push(`<div class="sub">${uk ? 'Безпечний peak shaving' : 'Safe peak shaving'}: ${p.on ? (uk ? 'увімкнено' : 'on') : (uk ? 'вимкнено' : 'off')}${p.why_not ? ' · ' + esc(p.why_not) : ''}</div>`);
-  if (p.enabled && !p.tested) out.push(`<div class="chips"><button class="chipBtn" id="peakTestBtn">${uk ? 'Тест безпечного peak shaving' : 'Safe peak-shaving test'}</button></div>`);
+  const why = p.why_not && !(uk && /^[\x00-\x7F]*$/.test(p.why_not)) ? p.why_not : (p.why_not && !p.tested ? 'спершу ваш тест під наглядом' : '');
+  if (p.enabled) out.push(`<div class="sub">${uk ? 'Безпечне зрізання піків' : 'Safe peak shaving'}: ${p.on ? (uk ? 'увімкнено' : 'on') : (uk ? 'вимкнено' : 'off')}${why ? ' · ' + esc(why) : ''}</div>`);
+  if (p.enabled && !p.tested) out.push(`<div class="chips"><button class="chipBtn" id="peakTestBtn">${uk ? 'Тест зрізання піків під наглядом' : 'Safe peak-shaving test'}</button></div>`);
   box.innerHTML = out.join('');
   const pt = $('peakTestBtn');
   if (pt) pt.onclick = async () => {

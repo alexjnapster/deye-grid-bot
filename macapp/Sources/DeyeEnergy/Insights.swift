@@ -56,7 +56,7 @@ struct ChargeLiveHeader: View {
                     if let kw = x.chargeKW {
                         Text("·").foregroundStyle(.tertiary)
                         Text("заряд").font(.callout).foregroundStyle(.secondary)
-                        Text(String(format: "%.1f кВт", kw)).font(Typo.number(17)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+                        Text(Fmt.ukf("%.1f кВт", kw)).font(Typo.number(17)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
                             .foregroundStyle(kw > 0.05 ? Palette.battery : .secondary)
                             .contentTransition(.numericText(value: kw))
                     }
@@ -130,7 +130,7 @@ struct ChargePlanRow: View {
 
     func detail(_ p: ChargePlan) -> String? {
         var parts: [String] = []
-        if let k = p.needKWh, k > 0.05 { parts.append(String(format: "ще %.1f кВт·год", k)) }
+        if let k = p.needKWh, k > 0.05 { parts.append(Fmt.ukf("ще %.1f кВт·год", k)) }
         if let a = p.needAmps, a > 0 { parts.append("≈ \(Int(a.rounded())) А") }
         if let u = p.until { parts.append("до \(Fmt.clock(u, tz: store.tz, now: store.now))") }
         if p.source == "learned" { parts.append("за звичкою мережі") }
@@ -270,7 +270,7 @@ struct ChargeHourChart: View {
                             PointMark(x: .value("t", p.t), y: .value("В", yk(k)))
                                 .foregroundStyle(Palette.limit).symbolSize(16)
                                 .annotation(position: .bottom, alignment: .trailing, spacing: 3) {
-                                    Text(String(format: "%.1f кВт", k)).font(.system(size: 9, weight: .semibold)).monospacedDigit()
+                                    Text(Fmt.ukf("%.1f кВт", k)).font(.system(size: 9, weight: .semibold)).monospacedDigit()
                                         .foregroundStyle(Palette.limit)
                                         .padding(.horizontal, 4).padding(.vertical, 1)
                                         .background(Capsule().fill(Palette.card2.opacity(0.9)))
@@ -282,7 +282,7 @@ struct ChargeHourChart: View {
                             .foregroundStyle(Palette.limit.opacity(0.35))
                             .lineStyle(StrokeStyle(lineWidth: 1, dash: [1, 3]))
                             .annotation(position: .top, alignment: .leading, spacing: 1) {
-                                Text(String(format: "стеля %.1f", top)).font(.system(size: 8)).foregroundStyle(Palette.limit.opacity(0.7))
+                                Text(Fmt.ukf("стеля %.1f", top)).font(.system(size: 8)).foregroundStyle(Palette.limit.opacity(0.7))
                             }
                     }
                     ForEach(trips(in: pts)) { t in
@@ -338,7 +338,7 @@ struct ChargeHourChart: View {
                         AxisValueLabel {
                             if let d = v.as(Double.self) {
                                 if hasLimit {
-                                    Text(String(format: "%.1f", (d - lo) / (hi - lo) * maxKW)).foregroundStyle(Palette.limit.opacity(0.9))
+                                    Text(Fmt.ukf("%.1f", (d - lo) / (hi - lo) * maxKW)).foregroundStyle(Palette.limit.opacity(0.9))
                                 } else {
                                     Text("\(Int(((d - lo) / (hi - lo) * maxA).rounded())) А").foregroundStyle(Palette.battery.opacity(0.85))
                                 }
@@ -382,8 +382,8 @@ struct ChargeHourChart: View {
             Text(Fmt.time(p.t, tz: store.tz)).foregroundStyle(.secondary)
             if let v = p.volts, v > 50 { Text("\(Int(v.rounded())) В").foregroundStyle(Palette.voltage) } else { Text("без світла").foregroundStyle(Palette.red) }
             if let a = p.amps { Text("\(Int(a.rounded())) А").foregroundStyle(Palette.green) }
-            if let w = p.batteryW { Text(String(format: "%@%.1f кВт", w < 0 ? "+" : "−", abs(w) / 1000)).foregroundStyle(.secondary) }
-            if let k = p.limitKW { Text(String(format: "ліміт %.1f кВт", k)).foregroundStyle(Palette.limit) }
+            if let w = p.batteryW { Text(Fmt.ukf("%@%.1f кВт", w < 0 ? "+" : "−", abs(w) / 1000)).foregroundStyle(.secondary) }
+            if let k = p.limitKW { Text(Fmt.ukf("ліміт %.1f кВт", k)).foregroundStyle(Palette.limit) }
         }
         .font(.system(size: 10, weight: .semibold)).monospacedDigit()
         .padding(.horizontal, Space.s).padding(.vertical, 4)
@@ -627,13 +627,12 @@ struct ReadinessCard: View {
                         }
                         Spacer(minLength: 0)
                         if let h = r.hours, !r.text.contains("год"), !r.text.contains("хв") {   // no repeat of the text
-                            Text(h >= 48 ? "\(Int((h / 24).rounded())) доби" : h >= 10 ? "\(Int(h)) год" : String(format: "%.1f год", h))
+                            Text(h >= 48 ? "\(Int((h / 24).rounded())) доби" : h >= 10 ? "\(Int(h)) год" : Fmt.ukf("%.1f год", h))
                                 .font(Typo.number(17)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(c)
                         }
                     }
                     .accessibilityElement(children: .combine)
                 }
-                if let e = store.live.eta { ETALine(eta: e) }
                 if let h = i.hint, store.applianceHintsOn { HintChip(hint: h) }
             }
             .card(padding: Space.m)
@@ -643,9 +642,9 @@ struct ReadinessCard: View {
     func detail(_ r: Readiness) -> String? {
         var p: [String] = []
         if r.houseOff, let w = r.idleW { p.append("інвертор ~\(Int(w)) Вт") }
-        if let k = r.usableKWh { p.append(String(format: "Батарея %.1f кВт·год", k)) }
+        if let k = r.usableKWh { p.append(Fmt.ukf("Батарея %.1f кВт·год", k)) }
         if let n = r.stations, n > 0 {
-            p.append(r.stationsKWh.map { String(format: "станції %.1f", $0) } ?? "станцій: \(n)")
+            p.append(r.stationsKWh.map { Fmt.ukf("станції %.1f", $0) } ?? "станцій: \(n)")
         }
         return p.isEmpty ? nil : p.joined(separator: " · ")
     }
@@ -725,7 +724,7 @@ struct AccuracyLine: View {
     var body: some View {
         if let a = store.live.insights.accuracy {
             Label {
-                Text(a.text ?? defaultText(a)).fixedSize(horizontal: false, vertical: true)
+                Text(Fmt.uk(a.text ?? defaultText(a))).fixedSize(horizontal: false, vertical: true)
             } icon: {
                 Image(systemName: "scope")
             }
@@ -737,7 +736,7 @@ struct AccuracyLine: View {
         var p: [String] = []
         if let m = a.matchPct { p.append("Графік збігається на \(Int(m.rounded()))%") }
         if let d = a.startDelayMin, abs(d) >= 1 { p.append("відключають на \(Int(abs(d))) хв \(d > 0 ? "пізніше" : "раніше")") }
-        if let e = a.extraH, e > 0.05 { p.append(String(format: "+%.1f год понад графік", e)) }
+        if let e = a.extraH, e > 0.05 { p.append(Fmt.ukf("+%.1f год понад графік", e)) }
         return p.joined(separator: " · ")
     }
 }
@@ -771,16 +770,16 @@ struct BatteryHealthSection: View {
                 if h.ready {
                     HStack(spacing: Space.s) {
                         if let k = h.capacityKWh {
-                            tile(String(format: "%.1f", k), "кВт·год" + (h.pctOfRated.map { " · \(Int($0.rounded()))%" } ?? ""), c)
+                            tile(Fmt.ukf("%.1f", k), "кВт·год" + (h.pctOfRated.map { " · \(Int($0.rounded()))%" } ?? ""), c)
                         }
                         if let e = h.efficiencyPct { tile("\(Int(e.rounded()))%", "ККД", .primary) }
                         if let t = h.trendPct {
-                            tile(String(format: "%@%.1f%%", t > 0 ? "+" : t < 0 ? "−" : "", abs(t)), "за місяць",
+                            tile(Fmt.ukf("%@%.1f%%", t > 0 ? "+" : t < 0 ? "−" : "", abs(t)), "за місяць",
                                  t < -2 ? Palette.orange : .primary)
                         }
                     }
                     if let y = h.fadePctYear {
-                        Text(String(format: "Старіння: ≈%.1f%% ємності на рік", abs(y)))
+                        Text(Fmt.ukf("Старіння: ≈%.1f%% ємності на рік", abs(y)))
                             .font(.caption).foregroundStyle(abs(y) > 5 ? Palette.orange : .secondary)
                     }
                 }
