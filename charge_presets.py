@@ -72,17 +72,51 @@ PRESETS: tuple[Preset, ...] = (
            note_uk="скасовує «Зарядити зараз» і тримає 5 А (менше бот не ставить)",
            note_en="cancels Charge now and holds 5 A (the bot never sets less)"),
     Preset("clear", "♻️", "Зняти все", "Clear all", "clear"),
+    # 🎚 Max A Charge by hand (owner 2026-12-18 10:50: "quick preset ... for manually changing max a charge", widget +
+    # Telegram). A CAP, not a jump: lower = at once, higher = the usual +5 A climb with holds, up to it. 12 h at most.
+    *(Preset(f"a{n}", "🎚", f"{n} А", f"{n} A", "cap_a", n,
+             note_uk=f"не більше {n} А, вгору кроками +5 А", note_en=f"at most {n} A, up in +5 A steps")
+      for n in range(5, 100, 5)),
+    Preset("amax", "🎚", "Авто", "Auto", "cap_clear",
+           note_uk="знімає ручний ліміт: бот сам підніматиме до 95 А", note_en="removes the manual limit: up to 95 A"),
     Preset("status", "❓", "Як зараз?", "How is it now?", "status"),
 )
 BY_KEY = {p.key: p for p in PRESETS}
+AMP_MAX = 95                                    # the bot's own top (CHARGE_MAX_AMPS); «Авто» = no manual cap
+AMP_CHOICES = (5, 10, 15, 20, 30, 40, 60, 80)   # the buttons; any multiple of 5 up to 95 is a valid key (widget)
+AMP_KEYS = tuple(f"a{n}" for n in range(5, AMP_MAX + 1, 5))
+
+
+def manual_key(key: str | None) -> bool:
+    """A 🎚 manual Max A cap (a5 … a95)."""
+    return bool(key) and key in AMP_KEYS
+
+
+def request_key(body: dict) -> str:
+    """preset.request body -> a preset key. {"key": "a40"} as every preset, or the widget's
+    {"preset": "cap_a", "amps": 40} / {"preset": "cap_clear"} (release thread 2026-12-18)."""
+    if not isinstance(body, dict):
+        return ""
+    kind = str(body.get("preset") or "")
+    if kind == "cap_clear":
+        return "amax"
+    if kind == "cap_a":
+        try:
+            n = int(float(body.get("amps")))
+        except (TypeError, ValueError):
+            return ""
+        return f"a{n}" if f"a{n}" in AMP_KEYS else ""
+    return str(body.get("key", ""))
 # The 2-level menu (design audit 2026-12-18 §3.6): six main buttons, the rest one tap away. GROUPS stays the full list.
 MAIN = (("n30", "n60", "n120"), ("s80", "s100", "min"))
 MORE = (("targets", "🎯 Цілі", "🎯 Targets", ("s30", "s50", "s80", "s100", "out")),
         ("kw", "🔌 Ліміт кВт", "🔌 kW limit", ("kw15", "kw2", "kw3", "kw45", "kw63")),
-        ("home", "🌙 Ніч і побут", "🌙 Night & home", ("night", "quiet", "kettle", "iron", "wash")))
+        ("home", "🌙 Ніч і побут", "🌙 Night & home", ("night", "quiet", "kettle", "iron", "wash")),
+        ("amps", "🎚 Макс. струм", "🎚 Max current", tuple(f"a{n}" for n in AMP_CHOICES) + ("amax",)))
 TAIL = ("clear", "status")
 GROUPS = (("n30", "n60", "n120", "out"), ("s30", "s50", "s80", "s100"), ("night", "quiet"),
-          ("kettle", "iron", "wash"), ("kw15", "kw2", "kw3", "kw45", "kw63"), ("min", "clear", "status"))
+          ("kettle", "iron", "wash"), ("kw15", "kw2", "kw3", "kw45", "kw63"), ("min", "clear", "status"),
+          AMP_KEYS + ("amax",))
 
 
 def until_morning(now: float, tz, hour: int = 7) -> float:
@@ -220,8 +254,12 @@ class Presets:
                "low_soc_hold": d["low_soc_hold"]}
         if c:
             p = BY_KEY.get(c["key"])
-            out["cap"] = dict(c, label=p.label(uk) if p else c["key"],
+            out["cap"] = dict(c, label=p.label(uk) if p else c["key"], manual=manual_key(c.get("key")),
                               left_s=max(0, int(float(c["ends"]) - self.clock())))
+        # 🎚 the widget's Max A row reads this (one list for the widget and Telegram)
+        out["amps"] = {"choices": list(AMP_CHOICES), "max": AMP_MAX,
+                       "manual": int(c["value"]) if c and manual_key(c.get("key")) else None,
+                       "ends": float(c["ends"]) if c and manual_key(c.get("key")) else None}
         return out
 
 
@@ -230,6 +268,8 @@ def fmt_cap(c: dict | None, uk: bool, clock) -> str:
         return ""
     val = (f"{c['value']:g} кВт".replace(".", ",") if uk else f"{c['value']:g} kW") if c["unit"] == "kw" else f"{int(c['value'])} А" \
         if uk else f"{int(c['value'])} A"
+    if manual_key(c.get("key")):
+        return (f"Вручну · {val} до {clock(c['ends'])}" if uk else f"Manual · {val} until {clock(c['ends'])}")
     return (f"обмеження {val} до {clock(c['ends'])}" if uk else f"cap {val} until {clock(c['ends'])}")
 
 
@@ -259,6 +299,11 @@ def match_words(text: str) -> str | None:
     m = re.search(r"\b(30)\s*(хв|min)\b|\b(1|2)\s*(год|h|hour)", t)
     if m:
         return "n30" if m.group(1) else ("n60" if m.group(3) == "1" else "n120")
+    m = re.search(r"^(?:макс\.?|max|ліміт|limit)\s*(\d{1,2})\s*(?:а|a)?$", t)    # «макс 40», «ліміт 40 а»
+    if m and f"a{int(m.group(1))}" in AMP_KEYS:
+        return f"a{int(m.group(1))}"
+    if t in ("макс авто", "max auto", "ліміт авто"):
+        return "amax"
     for word, key in WORDS:
         if word in t:
             return key
