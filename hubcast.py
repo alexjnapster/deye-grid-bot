@@ -1331,7 +1331,10 @@ def air_view(live: Dict[str, Any]) -> Dict[str, Any]:
             # yellow details and the history, when the bot gives them (absent → the page behaves as before)
             "warn": a.get("warn") if isinstance(a.get("warn"), dict) else None, "warn_text": a.get("warn_text") or "",
             "threat_items": [t for t in (a.get("threat_items") or []) if isinstance(t, dict)][:8],
-            "last_end": ((a.get("history") or {}).get("last_end") if isinstance(a.get("history"), dict) else None)}
+            "last_end": ((a.get("history") or {}).get("last_end") if isinstance(a.get("history"), dict) else None),
+            # the bot's alert history in numbers (batch 9: the morning card sums up the night): counts and hours only
+            "hist": {k: v for k, v in (a.get("history") or {}).items() if k in ("count_24h", "hours_24h", "count_7d", "hours_7d")
+                     and isinstance(v, (int, float))} if isinstance(a.get("history"), dict) else None}
 
 
 # --------------------------------------------------------------- fetchers ----
