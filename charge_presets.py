@@ -112,10 +112,10 @@ class Presets:
             d = json.loads(self.path.read_text())
             if isinstance(d, dict):
                 return {"cap": d.get("cap"), "target": d.get("target"), "pins": list(d.get("pins") or []),
-                        "recent": list(d.get("recent") or []), "low_soc_hold": bool(d.get("low_soc_hold"))}
+                        "recent": list(d.get("recent") or []), "low_soc_hold": bool(d.get("low_soc_hold", True))}
         except (OSError, ValueError):
             pass
-        return {"cap": None, "target": None, "pins": [], "recent": [], "low_soc_hold": False}
+        return {"cap": None, "target": None, "pins": [], "recent": [], "low_soc_hold": True}
 
     def _save(self, d: dict) -> None:
         tmp = self.path.with_suffix(".tmp")
@@ -170,7 +170,8 @@ class Presets:
         return t
 
     def set_low_soc_hold(self, on: bool) -> None:
-        """Owner-only option (off by default): hold 5 A while SOC is at or under the inverter's shutdown %."""
+        """Owner-only option, ON by default (owner 2026-12-18 11:21): hold 5 A while SOC is at or under the inverter's
+        shutdown %. Turning it off is saved and stays off."""
         d = self.load()
         d["low_soc_hold"] = bool(on)
         self._save(d)

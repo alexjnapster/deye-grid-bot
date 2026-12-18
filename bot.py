@@ -3880,7 +3880,7 @@ class GridBot:
         elif arg.startswith("pin:"):
             self.presets.toggle_pin(arg[4:])
             text, kb = pin_text, self.presets_kb("pin")
-        elif arg in ("lowsoc:on", "lowsoc:off"):  # owner-only option, off by default (2026-12-18)
+        elif arg in ("lowsoc:on", "lowsoc:off"):  # owner-only option, on by default (owner 2026-12-18 11:21)
             on = arg.endswith("on")
             self.presets.set_low_soc_hold(on)
             self.control_action("low_soc_hold", "telegram", [{"key": "LOW_SOC_HOLD", "old": not on, "new": on}])
