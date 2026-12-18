@@ -106,10 +106,10 @@ class Presets:
             d = json.loads(self.path.read_text())
             if isinstance(d, dict):
                 return {"cap": d.get("cap"), "target": d.get("target"), "pins": list(d.get("pins") or []),
-                        "recent": list(d.get("recent") or [])}
+                        "recent": list(d.get("recent") or []), "low_soc_hold": bool(d.get("low_soc_hold"))}
         except (OSError, ValueError):
             pass
-        return {"cap": None, "target": None, "pins": [], "recent": []}
+        return {"cap": None, "target": None, "pins": [], "recent": [], "low_soc_hold": False}
 
     def _save(self, d: dict) -> None:
         tmp = self.path.with_suffix(".tmp")
@@ -163,6 +163,12 @@ class Presets:
         self._save(d)
         return t
 
+    def set_low_soc_hold(self, on: bool) -> None:
+        """Owner-only option (off by default): hold 5 A while SOC is at or under the inverter's shutdown %."""
+        d = self.load()
+        d["low_soc_hold"] = bool(on)
+        self._save(d)
+
     def clear(self, what: str = "all") -> None:
         d = self.load()
         if what in ("all", "cap"):
@@ -181,14 +187,17 @@ class Presets:
             return None
         return c
 
-    def cap_amps(self, house_w: float | None = None, batt_v: float | None = None) -> int | None:
+    def cap_amps(self, house_w: float | None = None, batt_v: float | None = None, soc: float | None = None,
+                 shutdown: float | None = None) -> int | None:
         """The preset's ceiling in amps (None = no preset cap). Only ever used as min(want, cap)."""
+        caps = []
+        if soc is not None and shutdown is not None and soc <= shutdown and self.load().get("low_soc_hold"):
+            caps.append(MIN_A)
         c = self.active_cap()
-        if not c:
-            return None
-        if c["unit"] == "kw":
-            return amps_for_kw(float(c["value"]), house_w or 0.0, batt_v or 52.0)
-        return max(MIN_A, int(c["value"]))
+        if c:
+            caps.append(amps_for_kw(float(c["value"]), house_w or 0.0, batt_v or 52.0) if c["unit"] == "kw"
+                        else max(MIN_A, int(c["value"])))
+        return min(caps) if caps else None
 
     def target_reached(self, soc: float | None) -> dict | None:
         """The target, when SOC has reached it (the caller ends the charge-now request and clears the target)."""
@@ -200,7 +209,8 @@ class Presets:
     def live(self, uk: bool = True) -> dict:
         d = self.load()
         c = self.active_cap()
-        out = {"cap": None, "target": d.get("target"), "pins": d["pins"], "recent": d["recent"]}
+        out = {"cap": None, "target": d.get("target"), "pins": d["pins"], "recent": d["recent"],
+               "low_soc_hold": d["low_soc_hold"]}
         if c:
             p = BY_KEY.get(c["key"])
             out["cap"] = dict(c, label=p.label(uk) if p else c["key"],
@@ -214,3 +224,35 @@ def fmt_cap(c: dict | None, uk: bool, clock) -> str:
     val = (f"{c['value']:g} кВт" if uk else f"{c['value']:g} kW") if c["unit"] == "kw" else f"{int(c['value'])} А" \
         if uk else f"{int(c['value'])} A"
     return (f"обмеження {val} до {clock(c['ends'])}" if uk else f"cap {val} until {clock(c['ends'])}")
+
+
+# Quick words in a private chat (owner only): a word or a short phrase does the preset (or opens the menu).
+WORDS: tuple[tuple[str, str], ...] = (
+    ("стоп зарядку", "min"), ("стоп заряд", "min"), ("stop charging", "min"),
+    ("як заряджається", "status"), ("як зараз", "status"), ("how is it charging", "status"),
+    ("до відключення", "out"), ("until the outage", "out"),
+    ("нічний", "night"), ("night slow", "night"), ("тихо", "quiet"), ("quiet", "quiet"),
+    ("чайник", "kettle"), ("kettle", "kettle"), ("праска", "iron"), ("iron", "iron"),
+    ("прання", "wash"), ("пральна", "wash"), ("washing", "wash"),
+    ("зняти обмеження", "clear"), ("clear limits", "clear"),
+    ("пресет", "menu"), ("preset", "menu"),
+)
+
+
+def match_words(text: str) -> str | None:
+    """A preset key, "menu", or None. Only short messages (≤ 40 chars), so a question isn't taken for a command.
+    "заряд до 80" / "до 80%" -> the 80 % target; "зарядити 1 год" / "30 хв" -> Charge now."""
+    import re
+    t = " ".join((text or "").lower().replace("’", "'").split())
+    if not t or len(t) > 40:
+        return None
+    m = re.search(r"\bдо\s*(30|50|80|100)\s*%?|\bto\s*(30|50|80|100)\s*%", t)
+    if m:
+        return f"s{m.group(1) or m.group(2)}"
+    m = re.search(r"\b(30)\s*(хв|min)\b|\b(1|2)\s*(год|h|hour)", t)
+    if m:
+        return "n30" if m.group(1) else ("n60" if m.group(3) == "1" else "n120")
+    for word, key in WORDS:
+        if word in t:
+            return key
+    return None

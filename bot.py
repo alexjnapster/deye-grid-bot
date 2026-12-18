@@ -49,6 +49,7 @@ import control_log
 import charge_safety
 import charge_now as chargenow
 import charge_presets
+import night_watch
 from control_log import OrderHeld, order_source
 import weather
 from stations import Stations
@@ -1524,6 +1525,7 @@ class GridBot:
                 d["safety"] = self.safety_live()             # safeguards 2026-12-17 (steps, alerts, safe peak)
                 d["grid_preset"] = self.grid_preset_live()
                 d["presets"] = self.presets.live(self.cfg.lang == "uk")
+                d["night"] = self.night_live(r)
                 d["orders"] = self.orders_summary(15)
                 d["measured"] = self.measured_live()
             except Exception as e:
@@ -2541,6 +2543,8 @@ class GridBot:
                 self.control_action("hold_start", "bot", [{"key": "HOLD", "old": None, "new": hit}],
                                     f"alarm {name or 'unnamed'}; SOC {r.number('SOC')}%")
                 self.charge_now_refresh("hold")
+                if hit == "F56":
+                    self.f56_started(at, r.number("SOC"))
             elif not hit and h:
                 self._end_hold(at, f"alarm now {name}")
             return
@@ -2639,7 +2643,9 @@ class GridBot:
                          ("near shutdown", lambda: self.check_near_shutdown(context, r, b, at, connected)),
                          ("reserve", lambda: self.check_reserve(b, connected)),
                          ("outside change", lambda: self.check_outside_change(context, now)),
-                         ("daily drift", lambda: self.check_daily_drift(context, now))):
+                         ("daily drift", lambda: self.check_daily_drift(context, now)),
+                         ("f56 cycles", lambda: self.f56_note_tick(context, b)),
+                         ("night log", lambda: self.night_tick(context, r, b, v, at))):
             try:
                 res = fn()
                 if asyncio.iscoroutine(res):
@@ -3150,9 +3156,10 @@ class GridBot:
 
     def preset_cap(self, r: Reading | None) -> int | None:
         try:
-            house = battery_info(r, self.cfg).load if r else None
+            b = battery_info(r, self.cfg) if r else None
             volts = r.number(self.cfg.battery_voltage_key) if r else None
-            return self.presets.cap_amps(house or 0.0, volts or 52.0)
+            return self.presets.cap_amps((b.load if b else None) or 0.0, volts or 52.0, soc=b.soc if b else None,
+                                         shutdown=self._low_limits()[1])
         except Exception as e:
             log.debug("preset cap: %s", e)
             return None
@@ -3249,11 +3256,108 @@ class GridBot:
         if cn and cn.get("active"):
             lines.append("⚡ " + cn["text"])
         pl = self.presets.live(uk)
+        nl = self.night_live(r)
+        if nl.get("protection"):
+            lines.append("🛡 " + nl["protection"])
+        if nl.get("f56_tonight"):
+            lines.append((f"🔁 F56 за ніч: {nl['f56_tonight']}" if uk else f"🔁 F56 tonight: {nl['f56_tonight']}"))
+        if pl.get("low_soc_hold"):
+            lines.append("🔒 Тримання 5 А при низькій батареї: увімкнено" if uk else "🔒 5 A hold at low battery: on")
         if pl.get("cap"):
             lines.append("🎛 " + charge_presets.fmt_cap(pl["cap"], uk, self.clock))
         if pl.get("target"):
             lines.append((f"🎯 Ціль {pl['target']['soc']:g} %" if uk else f"🎯 Target {pl['target']['soc']:g}%"))
         return "\n".join(lines)
+
+    # ---- after a hard night (2026-12-18): F56 cycles + the morning summary (night_watch.py) -------------------
+    @property
+    def nightw(self) -> "night_watch.Store":
+        s = getattr(self, "_nightw", None)
+        if s is None:
+            s = self._nightw = night_watch.Store(self.cfg.state_file.with_name("night_watch.json"))
+        return s
+
+    def f56_started(self, at: float, soc: float | None) -> None:
+        try:
+            f, n = self.nightw.load()
+            off = self._low_limits()[1]
+            if f.start(at, soc, off):
+                self._f56_note = {"at": at, "soc": soc, "off": off, "n": len([t for t in f.starts if t > at - 1800])}
+            n.f56(datetime.fromtimestamp(at, self.cfg.tz))
+            self.nightw.save(f, n)
+        except Exception as e:
+            log.debug("f56 cycles: %s", e)
+
+    async def f56_note_tick(self, context, b) -> None:
+        f, n = self.nightw.load()
+        before = f.told_at
+        f.soc_back(b.soc, self._low_limits()[1])
+        if before != f.told_at:
+            self.nightw.save(f, n)
+        note = getattr(self, "_f56_note", None)
+        if not note:
+            return
+        self._f56_note = None
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+        uk = self.cfg.lang == "uk"
+        on = self.presets.load().get("low_soc_hold")
+        text = (f"🔁 <b>Захист інвертора F56 вмикається знову і знову</b> ({note['n']} рази за 30 хв). Батарея "
+                f"{note['soc']:g} % — нижче за поріг вимкнення інвертора {note['off']:g} %. Це захист самого інвертора "
+                f"(низька напруга DC), не бот і не мережа: бот кожного разу чекає й починає знову з 5 А. "
+                f"Можна тримати 5 А, поки батарея не підніметься вище {note['off']:g} % — тоді циклів має бути менше."
+                if uk else
+                f"🔁 <b>The inverter's F56 protection keeps coming back</b> ({note['n']} times in 30 min). The battery is "
+                f"{note['soc']:g}%, under the inverter's shutdown level {note['off']:g}%. This is the inverter's own "
+                f"protection (DC voltage low), not the bot or the grid: the bot waits and restarts from 5 A each time. "
+                f"You can hold 5 A until the battery is above {note['off']:g}%, which should mean fewer cycles.")
+        btn = (InlineKeyboardButton("🔓 Вимкнути тримання 5 А" if uk else "🔓 Turn the 5 A hold off", callback_data="cp:lowsoc:off")
+               if on else InlineKeyboardButton(f"🔒 Тримати 5 А до {note['off']:g} %" if uk else
+                                               f"🔒 Hold 5 A until {note['off']:g}%", callback_data="cp:lowsoc:on"))
+        await self.notify_owners(context, text, markup=InlineKeyboardMarkup([[btn]]), kind=None)
+
+    async def night_tick(self, context, r, b, v, at: float) -> None:
+        f, n = self.nightw.load()
+        last = getattr(self, "_night_at", None)
+        self._night_at = at
+        dt = (at - last) if last else float(self.cfg.poll_seconds or 60)
+        done = n.tick(datetime.fromtimestamp(at, self.cfg.tz), dt, self.state.grid == "on", b.power, b.soc, v)
+        self.nightw.save(f, n)
+        if done:
+            await self.notify_owners(context, night_watch.morning_text(done, self.cfg.lang == "uk"), kind=None,
+                                     silent=True)
+
+    def night_live(self, r) -> dict:
+        """F56 cycles tonight and, when F56 holds at a battery under the shutdown %, a plain "it's the inverter" line."""
+        f, n = self.nightw.load()
+        uk = self.cfg.lang == "uk"
+        out = {"f56_tonight": f.tonight(time.time()), "protection": None,
+               "low_soc_hold": bool(self.presets.load().get("low_soc_hold"))}
+        h = getattr(self, "_hold", None)
+        soc = battery_info(r, self.cfg).soc if r else None
+        off = self._low_limits()[1]
+        if h and h.get("label") == "F56" and soc is not None and soc < off:
+            out["protection"] = (f"Захист інвертора F56: батарея {soc:g} % нижче порогу вимкнення {off:g} %. Це інвертор, "
+                                 f"не бот — бот чекає й почне знову з 5 А." if uk else
+                                 f"Inverter protection F56: battery {soc:g}% under the shutdown level {off:g}%. "
+                                 f"That's the inverter, not the bot: the bot waits and restarts at 5 A.")
+        return out
+
+    async def _h_preset(self, context, text: str):
+        """preset.request from the Mac widget: {"key": "n30", "source": "widget"} -> the same preset_apply as Telegram."""
+        try:
+            body = json.loads(text) if text.strip() else {}
+        except ValueError:
+            return "failed", "bad json"
+        key = str((body or {}).get("key", "")) if isinstance(body, dict) else ""
+        if key == "undo":
+            self.charge_now_cancel(_req_source(text, "widget"))
+            self.presets.clear("all")
+            self.write_live()
+            return "applied", None
+        if key not in charge_presets.BY_KEY:
+            return "failed", f"unknown preset {key!r}"
+        msg = self.preset_apply(key, _req_source(text, "widget"))
+        return ("applied", None) if msg.startswith("✓") or key == "status" else ("ignored", msg)
 
     def presets_kb(self, mode: str = "menu"):
         from telegram import InlineKeyboardButton, InlineKeyboardMarkup
@@ -3325,6 +3429,17 @@ class GridBot:
             self.presets.toggle_pin(arg[4:])
             text, kb = ("Торкніться пресету, щоб закріпити або відкріпити" if uk else "Tap a preset to pin or unpin"), \
                 self.presets_kb("pin")
+        elif arg in ("lowsoc:on", "lowsoc:off"):  # owner-only option, off by default (2026-12-18)
+            on = arg.endswith("on")
+            self.presets.set_low_soc_hold(on)
+            self.control_action("low_soc_hold", "telegram", [{"key": "LOW_SOC_HOLD", "old": not on, "new": on}])
+            self.write_live()
+            off = self._low_limits()[1]
+            text = ((f"🔒 Увімкнено: поки батарея ≤ {off:g} %, бот тримає 5 А (потім знову +5 А кроками)" if on else
+                     "🔓 Вимкнено: тримання 5 А при низькій батареї") if uk else
+                    (f"🔒 On: while the battery is ≤ {off:g}%, the bot holds 5 A (then +5 A steps again)" if on else
+                     "🔓 Off: no 5 A hold at low battery"))
+            kb = self.preset_done_kb()
         elif arg == "undo":                      # ✖: end what the presets started (request, target, cap)
             self.charge_now_cancel("telegram")
             self.presets.clear("all")
@@ -4501,7 +4616,7 @@ class GridBot:
     # ---- request inbox: ids, no duplicates, survives restarts, one at a time -------------
     INBOX = ("charge_restore.request", "charge_bands.dismiss", "charge_bands.request",
              "charge_ramp_reset.request", "settings.request", "bms_nudge.request", "settings_revert.request", "charge_pause.request",
-             "charge_now.request", "charge_now_cancel.request", "peak_test.request")
+             "charge_now.request", "charge_now_cancel.request", "peak_test.request", "preset.request")
 
     async def inbox_one(self, context, name: str) -> None:
         if not hasattr(self, "inbox"):
@@ -4516,7 +4631,7 @@ class GridBot:
                    "settings_revert.request": self._h_revert,
                    "charge_pause.request": self._h_pause,
                    "charge_now.request": self._h_charge_now, "charge_now_cancel.request": self._h_charge_now_cancel,
-                   "peak_test.request": self._h_peak_test}[name]
+                   "peak_test.request": self._h_peak_test, "preset.request": self._h_preset}[name]
         try:
             status, err = await handler(context, text)
         except Exception as e:
@@ -6834,6 +6949,14 @@ class GridBot:
         typed = (update.effective_message.text or "").strip()
         if typed in {v for lang in TEXTS.values() for k, v in lang.items() if k.startswith("btn") and isinstance(v, str)}:
             return                                  # a keyboard button: its own handler already answered
+        if uid in self.state.owners:                   # 🎛 quick words: «тихо», «чайник», «стоп зарядку», «до 80»…
+            key = charge_presets.match_words(typed)
+            if key == "menu":
+                return await update.effective_message.reply_html(html.escape(self.presets_title()),
+                                                                 reply_markup=self.presets_kb())
+            if key:
+                return await update.effective_message.reply_html(html.escape(self.preset_apply(key, "telegram")),
+                                                                 reply_markup=self.preset_done_kb())
         quick = self.quick_answer(typed)
         if quick:
             return await update.effective_message.reply_html(quick, reply_markup=self.keyboard(chat))

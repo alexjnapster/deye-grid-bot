@@ -426,6 +426,13 @@ class MiniApp:
         if what == "charge_now":             # ⚡ a time-limited priority request (never manual, never a direct write)
             d = b.charge_now_request(body.get("minutes", 30), "miniapp")
             return web.json_response({"ok": True, "charge_now": d, "message": (d or {}).get("text")})
+        if what == "preset":                 # 🎛 quick presets: the same path as Telegram (goal or lower limit only)
+            key = str(body.get("key", ""))
+            if key not in __import__("charge_presets").BY_KEY:
+                return web.json_response({"error": "unknown preset"}, status=400)
+            msg = b.preset_apply(key, "miniapp")
+            return web.json_response({"ok": msg.startswith("✓") or key == "status", "message": msg,
+                                      "presets": b.presets.live(b.cfg.lang == "uk")})
         if what == "charge_now_cancel":
             ok = b.charge_now_cancel("miniapp")
             return web.json_response({"ok": ok, "charge_now": b.charge_now_live()})

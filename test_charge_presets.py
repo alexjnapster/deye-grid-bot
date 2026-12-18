@@ -96,7 +96,7 @@ def test_a_broken_file_is_an_empty_state(tmp_path):
     f = tmp_path / "p.json"
     f.write_text("{not json")
     p = cp.Presets(f, KYIV)
-    assert p.load() == {"cap": None, "target": None, "pins": [], "recent": []}
+    assert p.load() == {"cap": None, "target": None, "pins": [], "recent": [], "low_soc_hold": False}
     assert p.cap_amps() is None
 
 
