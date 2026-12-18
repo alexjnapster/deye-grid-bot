@@ -2088,7 +2088,7 @@ class Cameras:
         url, lst = self._relay(url, why)
         cmd = [self.ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp",
                "-timeout", "10000000", "-i", url,
-               "-frames:v", "1", "-an", "-vf", "scale=720:-2", "-q:v", "4", "-f", "image2", "pipe:1"]
+               "-frames:v", "1", "-an", "-vf", "scale='min(720,iw)':-2", "-q:v", "4", "-f", "image2", "pipe:1"]
         p = None
         try:
             p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -2117,6 +2117,9 @@ class Cameras:
                 except OSError:
                     pass
 
+    # CPU (2026-12-18): decode keyframes only (-skip_frame nokey; Tapo stream2 has one every 2 s, so the 1 fps
+    # output repeats each for 2 s and motion is judged every 2 s) and never upscale (stream2 is 640×360). About half
+    # the ffmpeg CPU per camera, measured with the same command on the kitchen stream.
     # One steady RTSP session per camera while a screen looks (2026-12-14): ffmpeg keeps stream2 open through the
     # in-process relay, writes a JPEG each second to stdout and a 32×18 grey thumbnail to fd 3. The thumbnails give a
     # cheap motion score; the page refreshes faster while something moves. A dropped camera keeps its last frame and
@@ -2133,8 +2136,8 @@ class Cameras:
             rurl, lst = self._relay(url, why)
             rfd, wfd = os.pipe()
             cmd = [self.ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp",
-                   "-timeout", "10000000", "-i", rurl, "-an",
-                   "-map", "0:v", "-vf", "fps=1,scale=720:-2", "-c:v", "mjpeg", "-q:v", "5", "-f", "image2pipe", "pipe:1",
+                   "-timeout", "10000000", "-skip_frame", "nokey", "-i", rurl, "-an",
+                   "-map", "0:v", "-vf", "fps=1,scale='min(720,iw)':-2", "-c:v", "mjpeg", "-q:v", "5", "-f", "image2pipe", "pipe:1",
                    "-map", "0:v", "-vf", "fps=1,scale=32:18,format=gray", "-f", "rawvideo", f"pipe:{wfd}"]
             p = None
             started = time.time()
