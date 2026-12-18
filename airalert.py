@@ -31,8 +31,12 @@ END_GRACE_S = 180
 # Cross-check: ubilling (free) at most this often, and only while alerts.in.ua has no record for the whole oblast.
 CROSS_CHECK_EVERY = 60
 CROSS_CHECK_AFTER_S = 180              # ubilling must be on this long before alerts.in.ua is called suspect
+AIR_STALE_S = 180                      # alert data older than this is called stale on every screen
 STATE_MAX_AGE_S = 6 * 3600             # a saved alert older than this is not restored after a restart
-MISMATCH_UK = "alerts.in.ua: дані не збігаються з резервом"
+# What screens show when the main source can't be trusted: neutral, no source names (owner 2026-12-18).
+# The reason, with the source's name, stays in AirAlerts.errors and the log.
+MISMATCH_UK = "дані тривог можуть бути неповні"
+NEUTRAL_FAIL_UK = "не вдалося оновити дані тривог"
 log = logging.getLogger("airalert")
 
 
@@ -53,9 +57,13 @@ OBLASTS = {"3": "Хмельницька область", "4": "Вінницьк�
            "25": "Чернігівська область", "26": "Чернівецька область", "27": "Львівська область",
            "28": "Донецька область", "31": "м. Київ"}
 NEPTUN_API = "https://neptun.in.ua/api/v1/threats"
-NEPTUN_CREDIT = {"uk": "Причина: NEPTUN (neptun.in.ua), не офіційне джерело",
-                 "en": "Reason: NEPTUN (neptun.in.ua), not an official source"}
-NEPTUN_TYPES = {"uav": "drones", "recon": "recon_drones", "missile": "cruise_missiles",
+NEPTUN_ALERTS_API = "https://neptun.in.ua/api/v1/alerts"   # official alerts by raion/oblast: {raions, oblasts}
+# NEPTUN's API terms (§3, neptun.in.ua/api-terms) require a visible link to NEPTUN next to its data, and (§5) that
+# users know it is not an official warning system. The owner wants no source names, so this is the shortest form.
+NEPTUN_LINK = "https://neptun.in.ua/"
+NEPTUN_CREDIT = {"uk": "Дані: NEPTUN (неофіційно)",
+                 "en": "Data: NEPTUN (unofficial)"}
+NEPTUN_TYPES = {"uav": "drones", "recon": "recon_drones", "fpv": "fpv_drones", "missile": "cruise_missiles",
                 "ballistic": "ballistic_missiles", "kab": "guided_aerial_bombs", "mig31k": "mig31k_departure",
                 "unknown": "unknown"}
 SOURCE_NAMES = {"alerts.in.ua": "alerts.in.ua", "ukrainealarm": "Ukraine Alarm", "ubilling": "ubilling (резерв)"}
@@ -94,6 +102,7 @@ THREATS_UK = _ThreatNames("uk", {
     "mig31k_departure": "зліт МіГ-31К (кинджали)",
     "air_defense": "робота ППО",
     "recon_drones": "розвідувальні дрони",
+    "fpv_drones": "FPV-дрони",
     "unknown": "невідома загроза",
     # aliases: other sources' and older codes
     "shahed": "ударні дрони (шахеди)", "shaheds": "ударні дрони (шахеди)", "uav": "ударні дрони (шахеди)",
@@ -115,6 +124,7 @@ THREATS_EN = _ThreatNames("en", {
     "mig31k_departure": "MiG-31K takeoff (Kinzhal)",
     "air_defense": "air defence at work",
     "recon_drones": "recon drones",
+    "fpv_drones": "FPV drones",
     "unknown": "unknown threat",
     "shahed": "attack drones (Shahed)", "shaheds": "attack drones (Shahed)", "uav": "attack drones (Shahed)",
     "missiles": "missiles", "missile": "missiles", "rockets": "missiles",
@@ -129,7 +139,7 @@ THREATS_EN = _ThreatNames("en", {
 def threat_name(code: str, lang: str) -> str:
     """One threat type in the reader's language; an unknown one humanised, never the raw code."""
     return (THREATS_UK if lang == "uk" else THREATS_EN).get(code)
-ICONS = {"drones": "🛩", "ballistic_missiles": "🚀", "cruise_missiles": "🚀", "unspecified_missiles": "🚀",
+ICONS = {"fpv_drones": "🛸", "drones": "🛩", "ballistic_missiles": "🚀", "cruise_missiles": "🚀", "unspecified_missiles": "🚀",
          "guided_aerial_bombs": "💣", "mig31k_departure": "✈️", "strategic_aircraft_activity": "✈️",
          "tactic_aircraft_activity": "✈️", "air_defense": "🎯", "recon_drones": "🛸"}
 ALERT_TYPES_UK = {"air_raid": "Повітряна тривога", "artillery_shelling": "Загроза артобстрілу",
@@ -161,6 +171,8 @@ class AirState:
     # when a red alert really ended: the moment the source first said so, before the END_GRACE_S hold.
     # Set only on the check that reports the end; the all-clear's time and duration use it.
     ended: float | None = None
+    tracks: int = 0                      # NEPTUN: active tracks in our oblast / near us
+    inbound: dict | None = None          # NEPTUN: nearest track heading at us {type, name, km, eta_min, ...}
     updated: float | None = None         # newest updated_at of our records
     history: dict | None = None          # month history summary, see history_summary()
 
@@ -169,19 +181,49 @@ class AirState:
                 "threats": self.threats, "level": self.level, "checked": self.checked, "error": self.error,
                 "source": self.source, "threat_source": self.threat_source, "nearby": self.nearby, "warn": self.warn,
                 "areas": self.areas, "threat_items": self.threat_items, "notes": self.notes, "updated": self.updated,
-                "history": self.history}
+                "history": self.history, "tracks": self.tracks, "inbound": self.inbound}
 
 
 @dataclass
 class NeptunView:
     """What NEPTUN says about our oblast right now."""
     types: list[str] = field(default_factory=list)      # our threat keys, most serious first
-    nearby: list[dict] = field(default_factory=list)    # closest tracks: {type, text, km, heading}
+    nearby: list[dict] = field(default_factory=list)    # closest tracks: {type, text, km, heading, toward, eta_min, count}
     checked: float | None = None
+    tracks: int = 0                      # active tracks in our oblast or within the radius
+    inbound: dict | None = None          # the nearest track heading at us: {type, name, km, eta_min, speed_basis, count}
+
+
+def bearing_deg(lat1, lon1, lat2, lon2) -> float:
+    """Initial bearing from point 1 to point 2, degrees from north."""
+    p1, p2, dl = math.radians(lat1), math.radians(lat2), math.radians(lon2 - lon1)
+    y = math.sin(dl) * math.cos(p2)
+    x = math.cos(p1) * math.sin(p2) - math.sin(p1) * math.cos(p2) * math.cos(dl)
+    return (math.degrees(math.atan2(y, x)) + 360) % 360
+
+
+def track_speed(t: dict) -> tuple[float | None, str]:
+    """km/h and how it was known: NEPTUN's velocity, else its trail (last points at least a minute apart)."""
+    v = t.get("velocity")
+    if isinstance(v, dict) and isinstance(v.get("speedKmh"), (int, float)) and v["speedKmh"] > 0:
+        return float(v["speedKmh"]), "velocity"
+    tr = [p for p in (t.get("trail") or []) if isinstance(p, dict) and isinstance(p.get("lat"), (int, float))
+          and isinstance(p.get("lon"), (int, float)) and _ts(p.get("t"))]
+    if len(tr) >= 2:
+        b = tr[-1]
+        for a in reversed(tr[:-1]):
+            dt = _ts(b["t"]) - _ts(a["t"])
+            if dt >= 60:
+                kmh = km_between(a["lat"], a["lon"], b["lat"], b["lon"]) / (dt / 3600)
+                return (kmh, "trail") if 5 <= kmh <= 3000 else (None, "")
+    return None, ""
 
 
 SERIOUS = ["ballistic_missiles", "mig31k_departure", "cruise_missiles", "guided_aerial_bombs", "drones",
-           "recon_drones", "unknown"]
+           "recon_drones", "fpv_drones", "unknown"]
+# Typical speeds (km/h) for an ETA when a track has neither velocity nor a usable trail: shown as «≈».
+TYPICAL_KMH = {"drones": 170, "recon_drones": 120, "cruise_missiles": 750, "fpv_drones": 80}
+TOWARD_DEG = 30                         # a heading within this of the bearing to us counts as «на нас»
 
 
 def km_between(lat1, lon1, lat2, lon2) -> float:
@@ -191,13 +233,15 @@ def km_between(lat1, lon1, lat2, lon2) -> float:
 
 
 def summarize_neptun(threats: list[dict], oblast: str, lat: float, lon: float, now: float,
-                     radius_km: float = 80, max_age_s: float = 1800) -> NeptunView:
+                     radius_km: float = 80, max_age_s: float = 1800, inbound_km: float = 300) -> NeptunView:
     """Active tracks in our oblast (or within radius_km of us, e.g. just over the oblast border).
     advisory records (an observation, not a reason to take cover) and stale/resolved ones are skipped;
-    areaOnly records count for the oblast but have no real position, so they get no distance."""
+    areaOnly records count for the oblast but have no real position, so they get no distance, heading or ETA.
+    inbound: the nearest positioned track within inbound_km whose heading points at us (±TOWARD_DEG), with an ETA
+    from NEPTUN's velocity, its trail, or the type's typical speed (ballistic and KAB: no ETA, too fast/too short)."""
     v = NeptunView(checked=now)
     stem = oblast.lower()[:10]
-    found, near = set(), []
+    found, near, inbound = set(), [], []
     for t in threats or []:
         if not isinstance(t, dict) or t.get("advisory") or t.get("status", "active") != "active":
             continue
@@ -205,18 +249,35 @@ def summarize_neptun(threats: list[dict], oblast: str, lat: float, lon: float, n
         if upd and now - upd > max_age_s:
             continue
         kind = NEPTUN_TYPES.get(str(t.get("type") or "unknown"), "unknown")
-        in_oblast = stem and stem in str(t.get("region") or "").lower()
+        in_obl = stem and stem in str(t.get("region") or "").lower()
         km = None
         if not t.get("areaOnly") and isinstance(t.get("lat"), (int, float)) and isinstance(t.get("lon"), (int, float)):
             km = km_between(lat, lon, t["lat"], t["lon"])
-        if not in_oblast and (km is None or km > radius_km):
+        toward, eta, basis = False, None, ""
+        hd = t.get("heading")
+        if km is not None and isinstance(hd, (int, float)) and km > 1:
+            to_us = bearing_deg(t["lat"], t["lon"], lat, lon)
+            toward = abs((hd - to_us + 180) % 360 - 180) <= TOWARD_DEG
+            if toward and km <= inbound_km:
+                spd, basis = track_speed(t)
+                if spd is None and kind in TYPICAL_KMH:
+                    spd, basis = TYPICAL_KMH[kind], "typical"
+                eta = round(km / spd * 60) if spd else None
+        cnt = t.get("count") if isinstance(t.get("count"), int) and t.get("count") > 0 else None
+        if toward and km is not None and km <= inbound_km:
+            inbound.append({"type": kind, "name": threat_name(kind, "uk"), "km": round(km), "eta_min": eta,
+                            "speed_basis": basis, "count": cnt, "confirmed": t.get("lifecycle") == "confirmed"})
+        if not in_obl and (km is None or km > radius_km):
             continue
         found.add(kind)
+        v.tracks += 1
         if km is not None:
             text = str(t.get("explanationShort") or t.get("title") or "")[:120]
-            near.append({"type": kind, "text": text, "km": round(km), "heading": t.get("heading")})
+            near.append({"type": kind, "text": text, "km": round(km), "heading": hd, "toward": toward,
+                         "eta_min": eta, "count": cnt})
     v.types = [k for k in SERIOUS if k in found]
     v.nearby = sorted(near, key=lambda x: x["km"])[:3]
+    v.inbound = min(inbound, key=lambda x: x["km"]) if inbound else None
     return v
 
 
@@ -438,6 +499,43 @@ def history_text(h: dict | None, lang: str) -> str | None:
     return t
 
 
+def summarize_neptun_alerts(data: dict, oblast: str, place: str, now: float) -> AirState:
+    """NEPTUN /api/v1/alerts: {"raions": [{key, name, oblast, since, level}], "oblasts": [...]}, official alerts as
+    NEPTUN relays them. Ours: the whole oblast, or a raion of our oblast whose name has our place's stem
+    («Дніпровський район»). Raion level, so coarser than alerts.in.ua's city records. red = alert, yellow = warn."""
+    if not isinstance(data, dict) or not isinstance(data.get("raions"), list):
+        raise AirSuspect("NEPTUN alerts: unexpected format")
+    stem = place.lower()[:5]
+    mine = [dict(r, _type="oblast") for r in data.get("oblasts") or []
+            if isinstance(r, dict) and oblast in (str(r.get("name") or ""), str(r.get("oblast") or ""))]
+    mine += [dict(r, _type="raion") for r in data.get("raions") or []
+             if isinstance(r, dict) and str(r.get("oblast") or "") == oblast and stem and stem in str(r.get("name") or "").lower()]
+    st = AirState(checked=now, threat_source="neptun")   # threat_source: the credit NEPTUN's terms ask for is shown
+    if not mine:
+        return st
+    mine.sort(key=lambda r: 0 if r["_type"] == "raion" else 1)
+    reds = [r for r in mine if str(r.get("level") or "red").lower() != "yellow"]
+    if not reds:
+        y = mine[0]
+        st.level = "yellow"
+        st.warn = {"place": y.get("name") or "", "since": min((_ts(r.get("since")) or now) for r in mine),
+                   "kinds": ["air_raid"], "threats": []}
+        return st
+    st.active, st.level, st.kinds = True, "red", ["air_raid"]
+    st.place = reds[0].get("name") or ""
+    st.since = min((_ts(r.get("since")) or now) for r in reds)
+    return st
+
+
+def neptun_oblast_on(data: dict | None, oblast: str) -> bool:
+    """Any red NEPTUN alert anywhere in our oblast (for the cross-check), from its /alerts snapshot."""
+    if not isinstance(data, dict):
+        return False
+    return any(isinstance(r, dict) and str(r.get("level") or "red").lower() != "yellow"
+               and oblast in (str(r.get("oblast") or ""), str(r.get("name") or ""))
+               for r in (data.get("raions") or []) + (data.get("oblasts") or []))
+
+
 def summarize_ukrainealarm(regions: list[dict], region_ids: set[str], now: float) -> AirState:
     """Ukraine Alarm /api/v3/alerts: [{regionId, regionName, regionType, activeAlerts:[{type, lastUpdate}]}]."""
     mine = [r for r in regions if str(r.get("regionId")) in region_ids and r.get("activeAlerts")]
@@ -472,12 +570,17 @@ def summarize_ubilling(data: dict, oblast: str, tz, now: float) -> AirState:
 
 class AirAlerts:
     def __init__(self, token: str = "", oblast_uid: str = "9", place: str = "Дніпро", ua_alarm_key: str = "",
-                 ua_alarm_regions: str = "", free_source: bool = True, tz=None, state_path=None,
-                 end_grace_s: float = END_GRACE_S):
+                 ua_alarm_regions: str = "", free_source: bool = False, tz=None, state_path=None,
+                 end_grace_s: float = END_GRACE_S, neptun_alerts: bool = True):
         self.token, self.oblast_uid, self.place = token, oblast_uid, place
         self.ua_alarm_key = ua_alarm_key
         self.ua_alarm_regions = {x.strip() for x in (ua_alarm_regions or oblast_uid).split(",") if x.strip()}
         self.free_source, self.tz = free_source, tz
+        self.neptun_alerts = neptun_alerts
+        self._nep_etag: str | None = None
+        self._nep_data: dict | None = None      # last /alerts snapshot (source and cross-check share it)
+        self._nep_at = 0.0
+        self._nep_since: float | None = None    # since when NEPTUN has had our oblast on (cross-check)
         self.state = AirState()
         self._last_modified: str | None = None
         self._cached: list[dict] = []
@@ -505,8 +608,11 @@ class AirAlerts:
     @property
     def sources(self) -> list[str]:
         out = []
+        # owner 2026-12-18: alerts.in.ua first, then NEPTUN; Ukraine Alarm only with a key; ubilling only if turned on
         if self.token:
             out.append("alerts.in.ua")
+        if self.neptun_alerts and self.oblast_uid in OBLASTS:
+            out.append("neptun")
         if self.ua_alarm_key:
             out.append("ukrainealarm")
         if self.free_source and self.oblast_uid in OBLASTS:
@@ -536,7 +642,7 @@ class AirAlerts:
             except Exception as e:
                 self.errors[name] = str(e)[:200]
                 if isinstance(e, AirSuspect) and suspect is None:
-                    suspect = str(e)[:200]
+                    suspect = MISMATCH_UK          # neutral on screens; the reason is in self.errors
                 last = e
         raise last or RuntimeError("no air alert source")
 
@@ -595,29 +701,63 @@ class AirAlerts:
             self.errors["air state file"] = str(e)[:200]
 
     async def _cross_check(self, alerts: list, now: float) -> None:
-        """alerts.in.ua answered but has no record for our whole oblast. If the free backup has had the oblast on
-        alert for CROSS_CHECK_AFTER_S, alerts.in.ua is suspect (Dec 2026: a format change hid every alert behind
-        HTTP 200). Only this direction: alerts.in.ua on and the backup calm is normal (it is more local)."""
-        if not (self.free_source and self.oblast_uid in OBLASTS):
+        """alerts.in.ua answered but has no record for our whole oblast. If a backup (NEPTUN's official-alert relay,
+        or ubilling when turned on) has had the oblast on alert for CROSS_CHECK_AFTER_S, alerts.in.ua is suspect
+        (Dec 2026: a format change hid every alert behind HTTP 200). Only this direction: alerts.in.ua on and the
+        backup calm is normal (it is more local)."""
+        if self.oblast_uid not in OBLASTS:
             return
         if any(isinstance(a, dict) and in_oblast(a, self.oblast_uid) for a in alerts):
             self._clear_suspect()
             return
-        if now - self._ub_at >= CROSS_CHECK_EVERY:
-            self._ub_at = now
+        on_since = None
+        if self.neptun_alerts:
             try:
-                self._ub_state = await self._fetch_ubilling(now)
+                data = await self._neptun_snapshot(now, max_age=CROSS_CHECK_EVERY)
             except Exception as e:
-                self.errors["ubilling cross-check"] = str(e)[:200]
-                self._ub_state = None
-        ub = self._ub_state
-        if ub is not None and ub.active and now - (ub.since or now) >= CROSS_CHECK_AFTER_S:
+                self.errors["neptun cross-check"] = str(e)[:200]
+                data = None
+            if neptun_oblast_on(data, OBLASTS[self.oblast_uid]):
+                self._nep_since = self._nep_since or now
+                on_since = self._nep_since
+            else:
+                self._nep_since = None
+        elif self.free_source:
+            if now - self._ub_at >= CROSS_CHECK_EVERY:
+                self._ub_at = now
+                try:
+                    self._ub_state = await self._fetch_ubilling(now)
+                except Exception as e:
+                    self.errors["ubilling cross-check"] = str(e)[:200]
+                    self._ub_state = None
+            ub = self._ub_state
+            on_since = (ub.since or now) if ub is not None and ub.active else None
+        if on_since is not None and now - on_since >= CROSS_CHECK_AFTER_S:
             if not self._suspect:
-                log.warning("%s: ubilling has %s on alert since %s, alerts.in.ua has no record for it",
-                            MISMATCH_UK, OBLASTS[self.oblast_uid], ub.since)
+                log.warning("alerts.in.ua has no record for %s while the backup has had it on alert since %s",
+                            OBLASTS[self.oblast_uid], on_since)
                 self._suspect = True
-            raise AirSuspect(MISMATCH_UK)
+            raise AirSuspect("alerts.in.ua: no record for the oblast, the backup has it on alert")
         self._clear_suspect()
+
+    async def _neptun_snapshot(self, now: float, max_age: float = 5.0) -> dict:
+        """NEPTUN /api/v1/alerts, at most once in max_age (its terms: REST no more than once in 5 s), ETag aware."""
+        if self._nep_data is not None and now - self._nep_at < max(5.0, max_age):
+            return self._nep_data
+        headers = {"Accept": "application/json", "User-Agent": "deye-grid-bot"}
+        if self._nep_etag:
+            headers["If-None-Match"] = self._nep_etag
+        r = await self._get(NEPTUN_ALERTS_API, headers=headers)
+        self._nep_at = now
+        if r.status_code == 304 and self._nep_data is not None:
+            return self._nep_data
+        if r.status_code != 200:
+            raise RuntimeError(f"NEPTUN alerts HTTP {r.status_code}")
+        self._nep_data, self._nep_etag = r.json(), r.headers.get("etag") or r.headers.get("ETag")
+        return self._nep_data
+
+    async def _fetch_neptun(self, now: float) -> AirState:
+        return summarize_neptun_alerts(await self._neptun_snapshot(now), OBLASTS[self.oblast_uid], self.place, now)
 
     def _clear_suspect(self) -> None:
         if self._suspect:
@@ -674,6 +814,17 @@ class AirAlerts:
         if r.status_code != 200:
             raise RuntimeError(f"ubilling HTTP {r.status_code}")
         return summarize_ubilling(r.json(), OBLASTS[self.oblast_uid], self.tz, now)
+
+
+def stale_text(st: AirState, now: float, lang: str, max_age: float = AIR_STALE_S) -> str | None:
+    """«⚠️ Дані тривог застарілі (7 хв)» when no source answered for max_age (or none ever did), else None.
+    A silent «no alert» on old data is the failure the owner hit on 2026-12-18."""
+    if st.checked and now - st.checked <= max_age:
+        return None
+    if not st.checked:
+        return "⚠️ Дані тривог ще не отримано" if lang == "uk" else "⚠️ No alert data yet"
+    m = max(1, int((now - st.checked) // 60))
+    return (f"⚠️ Дані тривог застарілі ({m} хв)" if lang == "uk" else f"⚠️ Alert data is stale ({m} min)")
 
 
 def threat_text(threats: list[str], lang: str) -> str:

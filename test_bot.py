@@ -1084,16 +1084,19 @@ def test_air_backup_sources_and_failover(server, tmp_path):
     assert not airalert.summarize_ukrainealarm(ua[1:], {"9"}, now).active
 
     a = airalert.AirAlerts("tok", ua_alarm_key="k", free_source=True, tz=tz)
-    assert a.sources == ["alerts.in.ua", "ukrainealarm", "ubilling"]
-    assert airalert.AirAlerts(free_source=False).sources == []
+    # owner 2026-12-18: alerts.in.ua, then NEPTUN's alert relay; Ukraine Alarm with a key; ubilling only if on
+    assert a.sources == ["alerts.in.ua", "neptun", "ukrainealarm", "ubilling"]
+    assert airalert.AirAlerts("tok", tz=tz).sources == ["alerts.in.ua", "neptun"]
+    assert airalert.AirAlerts(free_source=False).sources == ["neptun"]    # no token: NEPTUN's relay alone still works
+    assert airalert.AirAlerts(free_source=False, neptun_alerts=False).sources == []
 
     async def bad(now):
         raise RuntimeError("down")
     async def good(now):
         return airalert.AirState(active=True, place="Дніпропетровська область", checked=now)
-    a._fetch_alerts_in_ua, a._fetch_ukrainealarm, a._fetch_ubilling = bad, bad, good
+    a._fetch_alerts_in_ua, a._fetch_neptun, a._fetch_ukrainealarm, a._fetch_ubilling = bad, bad, bad, good
     got = asyncio.run(a.fetch(now))
-    assert got.active and got.source == "ubilling" and set(a.errors) == {"alerts.in.ua", "ukrainealarm"}
+    assert got.active and got.source == "ubilling" and set(a.errors) == {"alerts.in.ua", "neptun", "ukrainealarm"}
 
     async def go():
         cfg = make_cfg(server, tmp_path)
@@ -1353,5 +1356,29 @@ def test_neptun_reason_for_dnipro(server, tmp_path):
         assert d["threat_source"] == "neptun" and "NEPTUN" in d["threat_credit"] and d["nearby"]
         await b.check_air(ctx)          # same picture: nothing new sent
         assert len(ctx.bot.sent) == 1
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_air_screens_get_no_source_names(server, tmp_path):
+    """Owner 2026-12-18: no source names on screens or in alert texts; only NEPTUN's short credit (its API terms §3)."""
+    import airalert
+    async def go():
+        now = time.time()
+        seq = [airalert.AirState(active=True, level="red", since=now - 60, place="Дніпровський район", checked=now,
+                                 kinds=["air_raid"], source="neptun", threat_source="neptun")]
+        b, ctx, sent, _ = _air_bot(server, tmp_path, seq)
+        await b.check_air(ctx)
+        assert "Дані: NEPTUN (неофіційно)" in sent[0] and 'href="https://neptun.in.ua/"' in sent[0]
+        assert "alerts.in.ua" not in sent[0] and "резерв" not in sent[0]
+        async def boom(now):
+            raise RuntimeError("alerts.in.ua HTTP 429")
+        b.air.fetch = boom
+        await b.check_air(ctx)
+        assert b.air.state.error == airalert.NEUTRAL_FAIL_UK
+        b.write_live()
+        d = json.loads(b.cfg.state_file.with_name("live.json").read_text())["air_alert"]
+        shown = " ".join(str(d.get(k) or "") for k in ("error", "threat_credit", "stale_text", "warn_text", "kind_text"))
+        assert "alerts.in.ua" not in shown and "ubilling" not in shown and d["source"] == "neptun"   # kept for diagnostics
         await b.deye.close()
     asyncio.run(go())

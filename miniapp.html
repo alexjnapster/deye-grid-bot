@@ -268,6 +268,8 @@
   <section class="card" id="airPrefCard" style="display:none">
     <div class="row between"><div><b data-t="airAlerts">Повітряні тривоги</b><div class="sub" data-t="airSub">Сповіщення з причиною загрози</div><div class="sub" id="airHist" style="white-space:pre-line"></div></div>
       <label class="sw"><input type="checkbox" id="airPref"><span></span></label></div>
+    <!-- NEPTUN's API terms ask for a visible link; the owner wants none on the alert itself, so it lives here -->
+    <div class="sub" style="opacity:.55;font-size:11px;margin-top:6px">Дані про загрози частково: <a href="https://neptun.in.ua/" target="_blank" rel="noopener">NEPTUN</a> (неофіційно)</div>
   </section>
 
   <section class="card" id="notifyCard" style="display:none">
@@ -381,6 +383,9 @@ function render() {
     $('airKind').textContent = air.kind_text || '';
     $('airMeta').textContent = `${air.place || ''}${air.since ? ' · ' + t.since + ' ' + hm(air.since) + ' · ' + dur(Date.now() / 1000 - air.since) : ''}${air.notes ? ' · ' + air.notes : ''}`;
     $('airThreats').innerHTML = chips(air.threat_text);
+    if (air.stale_text) $('airMeta').textContent += ' · ' + air.stale_text;
+    const ib = air.inbound;   // the nearest track heading at the city
+    if (ib && ib.km != null) $('airMeta').textContent += ` · ${ib.name || ''} ~${ib.km} км${ib.eta_min != null ? ', ≈' + ib.eta_min + ' хв' : ''}${ib.count > 1 ? ' ×' + ib.count : ''}`;
     if (!window._airBuzz && tg && tg.HapticFeedback) { tg.HapticFeedback.notificationOccurred('warning'); window._airBuzz = true; }
   } else if (air && air.warn) {
     const w = air.warn, en = LANG === 'en';
@@ -388,6 +393,10 @@ function render() {
     $('airKind').textContent = en ? 'Yellow level: possible threat' : 'Жовтий рівень: можлива загроза';
     $('airMeta').textContent = `${w.place || ''}${w.since ? ' · ' + t.since + ' ' + hm(w.since) : ''} · ${en ? 'not an alert yet' : 'це ще не тривога'}`;
     $('airThreats').innerHTML = chips(((air.warn_text || '').split('\n')[1]) || '');
+    window._airBuzz = false;
+  } else if (air && air.stale_text) {     // old data never reads as «no alert»
+    $('air').style.display = 'block'; $('air').classList.add('yellow'); $('airIcon').textContent = '⚠️';
+    $('airKind').textContent = air.stale_text.replace(/^⚠️\s*/, ''); $('airMeta').textContent = air.error || ''; $('airThreats').innerHTML = '';
     window._airBuzz = false;
   } else { $('air').style.display = 'none'; window._airBuzz = false; }
   if ($('airHist')) $('airHist').textContent = (air && air.history_text) || '';

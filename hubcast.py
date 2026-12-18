@@ -1338,12 +1338,15 @@ def air_view(live: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(a, dict):
         return {"known": False, "active": False}
     return {"known": True, "active": bool(a.get("active")), "since": a.get("since"),
+            # freshness: the page itself calls the data stale past 3 min (the bot may be down, not just slow)
+            "checked": a.get("checked"),
             "kind": a.get("kind_text") or "Повітряна тривога", "threats": a.get("threat_text") or "",
             "place": a.get("place") or "", "error": a.get("error"),
             # NEPTUN (neptun.in.ua) fills the reason when the official source has none; its credit must be shown.
             "threat_source": a.get("threat_source") or "", "threat_credit": a.get("threat_credit") or "",
             "threat_codes": [str(x) for x in (a.get("threats") or []) if isinstance(x, str)],
             "nearby": [n for n in (a.get("nearby") or []) if isinstance(n, dict)][:3],
+            "tracks": a.get("tracks") or 0, "inbound": a.get("inbound") if isinstance(a.get("inbound"), dict) else None,
             # alerts.in.ua level, when the bot gives it: red | yellow (a threat, no alert here) | off
             "level": a.get("level") if a.get("level") in ("red", "yellow", "off") else None,
             # yellow details and the history, when the bot gives them (absent → the page behaves as before)
