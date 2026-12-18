@@ -333,6 +333,33 @@ def deploy_pi(changed: set[str]) -> None:
        + ("" if caster else " (Pi hubcast not enabled: staged only)"))
 
 
+def deploy_nightly() -> None:
+    """The server's nightly tests run from the release's own tarball (the server has no git): send it as
+    ~/deye-nightly/src.tgz, and install/refresh deye-nightly.service + .timer when they differ. Never fails a release."""
+    if not (SRC / "cloud/nightly.py").exists() or not (SRC / "cloud/deye-nightly.timer").exists():
+        return
+    try:
+        tgz = subprocess.run(f"git -C {shlex.quote(str(BOT))} archive HEAD | gzip -9", shell=True, check=True,
+                             capture_output=True, timeout=120).stdout
+        r = mirror.ssh("mkdir -p ~/deye-nightly && cat > ~/deye-nightly/src.tgz.tmp && "
+                       "mv -f ~/deye-nightly/src.tgz.tmp ~/deye-nightly/src.tgz", data=tgz, timeout=180)
+        if r.returncode:
+            say("⚠ nightly: tarball not sent: " + (r.stderr or b"").decode(errors="replace")[-300:])
+            return
+        rd = mirror.rdir()
+        r = mirror.ssh(f"cd {rd}/cloud && ch=0; for u in deye-nightly.service deye-nightly.timer; do "
+                       f"cmp -s $u /etc/systemd/system/$u || {{ sudo -n install -m 644 $u /etc/systemd/system/$u && ch=1; }}; done; "
+                       f"[ $ch = 1 ] && sudo -n systemctl daemon-reload; sudo -n systemctl enable -q --now deye-nightly.timer; "
+                       f"echo timer=$(systemctl is-active deye-nightly.timer) changed=$ch", timeout=60)
+        out = (r.stdout or b"").decode(errors="replace").strip()
+        if "timer=active" in out:
+            ok(f"nightly: tarball sent ({len(tgz) // 1024} KB), server timer active" + (" (units updated)" if "changed=1" in out else ""))
+        else:
+            say("⚠ nightly: server timer not active: " + (out + (r.stderr or b"").decode(errors="replace"))[-300:])
+    except (Exception, SystemExit) as e:   # the nightly is a check, not the product: a release never fails on it
+        say(f"⚠ nightly: {type(e).__name__}: {e}")
+
+
 def deploy_hub(changed: set[str]) -> None:
     REL_DIR.mkdir(exist_ok=True)
     # VERSION first, then the page: hubcast reloads the Hub once, on the page's new time
@@ -642,6 +669,7 @@ def ship(args: list[str], rollback_to: str | None = None) -> None:
         deploy_server(ver, bool(bot_py))
         deploy_hub((diff if "*" not in diff else {"hub.html", "hubcast.py"}) | ({"hubcast.py"} if "--restart-hub" in args else set()))
         deploy_widget()                  # every release, so the widget's version always matches
+        deploy_nightly()                 # the server's nightly tests get this release's tarball
         smoke(ver)
     except SystemExit:
         if rollback_to or not prev_tag:
