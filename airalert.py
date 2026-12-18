@@ -450,7 +450,52 @@ def warn_text(warn: dict | None, lang: str) -> str | None:
     return line
 
 
-def history_summary(alerts: list[dict], oblast_uid: str, place: str, now: float) -> dict:
+TYPICAL_MIN_SAMPLES = 10               # fewer finished alerts in an hour's window: no «зазвичай» hint at all
+
+
+def typical_by_hour(periods: list[list[float]], now: float, tz=None) -> list[list[int] | None]:
+    """24 entries (local start hour): [median_min, p75_min, n] of finished alerts that started within ±1 h of it,
+    None below TYPICAL_MIN_SAMPLES. 30 days of Dnipro (2026-12-18): 33-62 per window, medians 17 min (evenings)
+    to 49 min (23 h), overall 29 / p75 55 min."""
+    import statistics
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    tz = tz or ZoneInfo("Europe/Kyiv")
+    by: list[list[float]] = [[] for _ in range(24)]
+    for s0, e0 in periods:
+        if e0 < now - 60 and e0 > s0:
+            by[datetime.fromtimestamp(s0, tz).hour].append((e0 - s0) / 60)
+    out: list[list[int] | None] = []
+    for h in range(24):
+        w = by[(h - 1) % 24] + by[h] + by[(h + 1) % 24]
+        if len(w) < TYPICAL_MIN_SAMPLES:
+            out.append(None)
+            continue
+        out.append([round(statistics.median(w)), round(statistics.quantiles(w, n=4)[2]), len(w)])
+    return out
+
+
+def typical_text(st: "AirState", now: float, lang: str, tz=None) -> str | None:
+    """A quiet «зазвичай ~29 хв» for an active red alert, from the alerts that started near this hour in the last
+    30 days. Past the median it reads «зазвичай до ~55 хв» (p75); past that, nothing (no promise we can't keep)."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    typ = (st.history or {}).get("typical") if isinstance(st.history, dict) else None
+    if not st.active or st.level == "yellow" or not st.since or not isinstance(typ, list) or len(typ) != 24:
+        return None
+    e = typ[datetime.fromtimestamp(st.since, tz or ZoneInfo("Europe/Kyiv")).hour]
+    if not e:
+        return None
+    med, p75, _n = e
+    lasted = (now - st.since) / 60
+    if lasted < med:
+        return f"зазвичай ~{med} хв" if lang == "uk" else f"usually ~{med} min"
+    if lasted < p75:
+        return f"зазвичай до ~{p75} хв" if lang == "uk" else f"usually up to ~{p75} min"
+    return None
+
+
+def history_summary(alerts: list[dict], oblast_uid: str, place: str, now: float, tz=None) -> dict:
     """Month history (alerts.in.ua /regions/{uid}/alerts/month_ago.json) -> counts and hours for our place.
     Red and yellow time come from alert_level_history; finished records only, plus the open one."""
     mine = [a for a in alerts if isinstance(a, dict) and relevant(a, oblast_uid, place)
@@ -485,7 +530,7 @@ def history_summary(alerts: list[dict], oblast_uid: str, place: str, now: float)
     return {"checked": now, "count_24h": cnt(86400), "count_7d": cnt(7 * 86400), "count_30d": cnt(30 * 86400),
             "hours_24h": hrs(86400), "hours_7d": hrs(7 * 86400), "hours_30d": hrs(30 * 86400),
             "red_hours_7d": round(red / 3600, 1), "yellow_hours_7d": round(yellow / 3600, 1),
-            "last_end": max(last) if last else None}
+            "last_end": max(last) if last else None, "typical": typical_by_hour(merged, now, tz)}
 
 
 def history_text(h: dict | None, lang: str) -> str | None:
@@ -586,6 +631,7 @@ class AirAlerts:
         self._nep_since: float | None = None    # since when NEPTUN has had our oblast on (cross-check)
         self.state = AirState()
         self._last_modified: str | None = None
+        self._ain_pause_until = 0.0                    # after an HTTP 429: leave alerts.in.ua alone until then
         self._cached: list[dict] = []
         self.errors: dict[str, str] = {}
         self.client: httpx.AsyncClient | None = None   # the bot's shared client; a fresh one if not set
@@ -768,6 +814,8 @@ class AirAlerts:
             self._suspect = False
 
     async def _fetch_alerts_in_ua(self, now: float) -> AirState:
+        if now < self._ain_pause_until:                # rate-limited: asking again every 15 s would only extend it
+            raise RuntimeError(f"alerts.in.ua paused after HTTP 429 ({int(self._ain_pause_until - now)} s left)")
         headers = {"Authorization": f"Bearer {self.token}", "Accept": "application/json"}
         if self._last_modified:
             headers["If-Modified-Since"] = self._last_modified
@@ -781,6 +829,13 @@ class AirAlerts:
             self._cached = alerts
         elif r.status_code in (401, 403):
             raise RuntimeError(f"alerts.in.ua refused the token (HTTP {r.status_code})")
+        elif r.status_code == 429:                     # over its limit (12/min per IP): pause, the next source answers
+            try:
+                wait = float(r.headers.get("Retry-After") or 60)
+            except ValueError:
+                wait = 60.0
+            self._ain_pause_until = now + min(600.0, max(30.0, wait))
+            raise RuntimeError("alerts.in.ua HTTP 429")
         else:
             raise RuntimeError(f"alerts.in.ua HTTP {r.status_code}")
         await self._cross_check(alerts, now)
@@ -799,7 +854,7 @@ class AirAlerts:
             r = await self._get(HISTORY_API.format(uid=uid),
                                 headers={"Authorization": f"Bearer {self.token}", "Accept": "application/json"})
             if r.status_code == 200:
-                self.history = history_summary(r.json().get("alerts") or [], self.oblast_uid, self.place, now)
+                self.history = history_summary(r.json().get("alerts") or [], self.oblast_uid, self.place, now, self.tz)
             else:
                 self.errors["alerts.in.ua history"] = (f"token refused (HTTP {r.status_code})"
                                                        if r.status_code in (401, 403) else f"HTTP {r.status_code}")

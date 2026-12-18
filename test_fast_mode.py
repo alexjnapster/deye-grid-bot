@@ -292,3 +292,58 @@ def test_climb_target_survives_a_restart_and_sag_backs_off(tmp_path):
     _feed(q, 5, 25, v=195)
     _obs(q, 26, v=150)                                     # a sag in the hold: no step up
     assert q.decide(K, 60, T0 + 27)[0] == "hold"
+
+
+def test_restart_with_the_grid_on_keeps_the_level(server, tmp_path):
+    async def go():
+        b = _live_bot(server, tmp_path)
+        b.ramp.level = 0
+        b.steps.last = {"MAX_CHARGE_CURRENT": 60}
+        b.steps.connected = True
+        b.steps.fast_return_to = lambda key, at=None: 60
+        b.restart_keep_level(1.0)
+        assert b.ramp.amps_for(b.ramp.level) <= 60 and b.ramp.amps_for(b.ramp.level) >= 50
+        b2 = _live_bot(server, tmp_path / "x") if False else None
+    asyncio.run(go())
+
+
+def test_restart_with_the_grid_off_or_switch_off_starts_at_5_a(server, tmp_path):
+    async def go():
+        b = _live_bot(server, tmp_path)
+        b.ramp.level = 0
+        b.steps.last = {"MAX_CHARGE_CURRENT": 60}
+        b.steps.connected = False
+        b.steps.fast_return_to = lambda key, at=None: None
+        b.restart_keep_level(1.0)
+        assert b.ramp.level == 0
+        b._restart_checked = False
+        b.steps.connected = True
+        b.cfg.restart_keep = "off"
+        b.restart_keep_level(1.0)
+        assert b.ramp.level == 0
+    asyncio.run(go())
+
+
+def test_live_timing_5_to_95_a_in_about_2_to_3_min():
+    """Wi-Fi readings every 5 s at a steady 195 V, an order confirmed 10 s after it is sent, a poll every 20 s once
+    the hold is done (local_tick). The step policy alone paces it: +15 A per 20 s hold."""
+    p = StepPolicy(None, hold_s=100)
+    p.high_min_v, p.trip_v = 190, 185
+    t, cur = 0.0, 5
+    p.observe(grid_on=True, relay_closed=True, volts=195.0, hz=50.0, at=T0, source="local")
+    p.sent(K, 5, T0)
+    sent_at, steps = 0.0, []
+    while cur < 95 and t < 600:
+        t += 5
+        p.observe(grid_on=True, relay_closed=True, volts=195.0, hz=50.0, at=T0 + t, source="local")
+        if t - sent_at < 10:                       # the order is not confirmed yet
+            continue
+        act, nxt, _ = p.decide(K, 95, T0 + t)
+        if act != "hold" and nxt and nxt > cur:
+            assert nxt - cur <= 15
+            cur, sent_at = nxt, t
+            p.sent(K, cur, T0 + t)
+            steps.append(t)
+    assert cur == 95
+    assert 60 <= t <= 180, t
+    assert all(b - a >= 20 for a, b in zip(steps, steps[1:]))

@@ -878,6 +878,7 @@ body.gl:not(.night) #g.solo { grid-template-columns: minmax(0,1fr) 0; column-gap
 .gbig.m { font-size: 96px; } .gbig.s { font-size: 80px; letter-spacing: -.045em; }
 .gmid { font-size: 44px; font-weight: 700; letter-spacing: -.028em; line-height: 1.04; }
 .gsub { font-size: 21px; font-weight: 520; color: var(--ink2); margin-top: 12px; line-height: 1.3; }
+.gsub.gmore { font-size: 19px; opacity: .72; margin-top: 6px; }
 .gnight { font-size: 17px; font-weight: 560; color: var(--ink2); margin-top: 10px; line-height: 1.3; text-wrap: pretty; }   /* batch 9: the night in one line */
 .gsub b { color: var(--ink); font-weight: 680; }
 /* charging check / house off: a calm amber note, never a red alarm (the bot's own words) */
@@ -969,7 +970,8 @@ body.lite .sbtn::before, body.night .sbtn::before { animation: none; will-change
 #night { position: relative; }
 /* yellow level (alerts.in.ua): true yellow, light chip with dark text, a soft yellow bloom; no sound */
 #g .gcap.yel { color: #1C1C1E; background: linear-gradient(180deg, #FFE14D, #FFCC00); box-shadow: inset 0 1px 0 rgba(255,255,255,.65), inset 0 0 0 1px rgba(255,230,110,.9), 0 0 26px rgba(255,214,10,.45); }
-#g .gcap.yel i { background: #1C1C1E; box-shadow: none; animation: none; }   /* yellow: calm, no pulse (spec #FFD60A) */
+#g .gcap.yel i { background: #1C1C1E; box-shadow: none; animation: none; }
+#g .gcap.aold i { background: #ffd27a; box-shadow: 0 0 12px rgba(255,210,122,.6); }   /* old alert data: amber dot, not «all fine» green */   /* yellow: calm, no pulse (spec #FFD60A) */
 @keyframes yDot { 50% { opacity: .3; } }
 body.yellow .aurora { filter: hue-rotate(0deg); } body.yellow #g { --gglow: rgba(255,210,31,.16); }
 #yband { position: fixed; top: 20px; right: 28px; z-index: 97; height: 44px; display: none; align-items: center; gap: 10px; padding: 0 20px 0 16px; border-radius: 22px;
@@ -1680,7 +1682,7 @@ function renderAir() {
     el.className = 'capsule alarm';
     const mins = a.since ? ` · ${dur(Date.now() / 1000 - a.since)}` : '';
     el.innerHTML = `<svg class="ic" viewBox="0 0 24 24"><path d="M12 3a7 7 0 0 0-7 7v6h14v-6a7 7 0 0 0-7-7z" fill="#fff"/><rect x="3" y="17" width="18" height="3" rx="1.5" fill="#fff"/></svg>
-      <span>${a.kind}${mins}<small> · ${a.threats ? esc(a.threats) : 'причина невідома'}${oldTxt ? ' · ⚠️ ' + oldTxt : ''}</small></span>`;
+      <span>${a.kind}${mins}<small> · ${a.threats ? esc(a.threats) : 'причина невідома'}${a.typical_text && !oldTxt ? ' · ' + esc(a.typical_text) : ''}${oldTxt ? ' · ⚠️ ' + oldTxt : ''}</small></span>`;
   } else if (clearMsg && Date.now() < clearUntil) {
     el.className = 'capsule calm clear';
     el.innerHTML = `<svg class="ic" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6z" fill="none" stroke="#7ef0b5" stroke-width="2"/><path d="m8.5 12 2.4 2.4 4.6-4.8" fill="none" stroke="#7ef0b5" stroke-width="2" stroke-linecap="round"/></svg><span>${esc(clearMsg)}</span>`;
@@ -3008,7 +3010,10 @@ const TINT = { day: ['#0f5a46', '#12407a', '#0b2a3a', 'rgba(52,224,138,.16)', '#
   church: ['#3b2a7a', '#6a4a12', '#14102a', 'rgba(167,139,250,.2)', '#b9a3ff'], morning: ['#8a5212', '#1a3f6e', '#2a1a08', 'rgba(255,190,110,.2)', '#ffb547'],
   evening: ['#3a2a7a', '#1a1f5e', '#100a2a', 'rgba(185,163,255,.18)', '#b9a3ff'], stale: ['#3a3f4a', '#24283a', '#14161c', 'rgba(255,255,255,.08)', '#8a8f99'] };
 let gTouchUntil = 0, gHintAt = 0, gSig = '', gState = '', gTicker = null, gTickSeen = '';
-const txt = id => (($(id) || {}).textContent || '').replace(/\s+/g, ' ').trim();
+// An element's text for a one-line tile: its <br> and <small> breaks become « · » (textContent glued them: «17:25≈ 2 год»)
+const txt = id => { const e = $(id); if (!e) return '';
+  const d = document.createElement('div'); d.innerHTML = e.innerHTML.replace(/<br\s*\/?>/gi, ' · ').replace(/<small\b/gi, ' · <small');
+  return (d.textContent || '').replace(/\s+/g, ' ').replace(/(\s*·\s*)+/g, ' · ').replace(/^ · | · $/g, '').trim(); };
 const gTimers = () => ((D && D.timers) || []).filter(t => t.state !== 'done');
 const nf = n => String(n).replace('.', ',');
 const gdeg = (t, plus) => { const r = Math.round(t); return (r < 0 ? '−' + -r : (plus && r > 0 ? '+' : '') + r) + '°'; };
@@ -3063,6 +3068,20 @@ function nightSum() {
   const ah = D.air && D.air.hist; if (ah && ah.count_24h) bits.push(`тривог за добу ${ah.count_24h}, ${String(ah.hours_24h).replace('.', ',')} год`);
   return 'Уночі ' + bits.join(' · ');
 }
+// Under the alert's big minutes, one quiet line: what flies at the city (with its ETA), how long alerts usually last
+// at this hour (30 days), or, over all of it, that the data is old. No source names.
+function gAirMore(a, now) {
+  const age = a.checked ? now - a.checked : 1e9;
+  if (a.known && age > 180) return `<div class="gsub gmore" style="color:#ffd27a">⚠️ ${a.checked ? `дані тривог застарілі · ${Math.max(1, Math.round(age / 60))} хв` : 'дані тривог ще не отримано'}</div>`;
+  const ib = a.inbound, bits = [];
+  if (ib && ib.km != null) {
+    const t = String(ib.type || '').toLowerCase();
+    const what = /fpv/.test(t) ? 'FPV-дрон' : /recon/.test(t) ? 'розвідник' : /drone|uav|shahed/.test(t) ? 'дрон' : /ballistic/.test(t) ? 'балістика' : /missile/.test(t) ? 'ракета' : /bomb|kab/.test(t) ? 'КАБ' : 'ціль';
+    bits.push(`На місто: ${what}${ib.count > 1 ? ' ×' + ib.count : ''} · ${Math.round(ib.km)} км${ib.eta_min != null ? ' · ≈' + Math.max(1, Math.round(ib.eta_min)) + ' хв' : ''}`);
+  }
+  if (a.typical_text) bits.push(esc(a.typical_text));
+  return bits.length ? `<div class="gsub gmore">${bits.join(' · ')}</div>` : '';
+}
 function gHero(st, now) {
   const p = D.power || {}, sm = D.smart || {};
   const clock = fTime.format(new Date());
@@ -3075,6 +3094,7 @@ function gHero(st, now) {
     const rd = sm.readiness && sm.readiness.hours ? ` · вистачить на ${dur(sm.readiness.hours * 3600)}` : '';
     return `<div class="gk">Будьте в укритті</div><div class="gbig" id="gAir">${a.since ? dur(now - a.since) : 'Тривога'}</div>
       <div class="gsub" style="font-size:24px">${esc(a.kind || 'Повітряна тривога')}${a.since ? ` з ${hm(a.since)}` : ''}${why ? ' · ' + esc(why) : ''}</div>
+      ${gAirMore(a, now)}
       <div class="gchips"><span class="gchip glass">${ico('batt', 20)}${Math.round(p.soc || 0)}%${rd}</span>${tmr}</div>`;
   }
   if (st === 'timer') {
@@ -3275,6 +3295,9 @@ function gCap(st) {
   if (yellow()) return yText();   // the first minute after an alert: «Відбій · тривала …»
   const cn = cnNow();
   if (cnRunning(cn)) return `⚡ Зарядити зараз · ${cn.status === 'confirmed' ? 'заряджається' : cn.status === 'active' ? 'бот виконує' : 'запит надіслано'} · ще ${dur(cnLeft(cn))}`;
+  // alert data older than 3 min: say so here, where the alert would be, instead of a calm line (the bot or sources may be down)
+  const a = D.air || {}, aAge = a.checked ? Date.now() / 1000 - a.checked : 1e9;
+  if (a.known && aAge > 180) return `⚠️ ${a.checked ? `Дані тривог застарілі · ${Math.max(1, Math.round(aAge / 60))} хв` : 'Дані тривог ще не отримано'}`;
   const g = p.grid === 'on' ? 'Мережа є' : 'Світла немає · живлення від батареї';
   const bw = p.battery_w || 0;
   return `${g} · ${bw < -40 ? 'батарея заряджається' : `батарея ${Math.round(p.soc || 0)}%`}`;
@@ -3308,7 +3331,7 @@ function renderGlance(force) {
   if (sig !== gSig || force) {
     gSig = sig; g.dataset.s = st; g.classList.toggle('solo', st === 'alert'); g.classList.toggle('rib', !!rib);
     g.classList.toggle('ring', st === 'timer' && gTimers().some(t => t.state === 'ring'));
-    setT($('gCap'), gCap(st)); $('gCap').parentNode.classList.toggle('clr', !!clearMsg && Date.now() < clearUntil); $('gCap').parentNode.classList.toggle('yel', st !== 'alert' && yellow()); ySync(); $('gHero').innerHTML = hero; $('gStack').innerHTML = tiles; gFit(); $('gRib').innerHTML = rib;
+    setT($('gCap'), gCap(st)); $('gCap').parentNode.classList.toggle('clr', !!clearMsg && Date.now() < clearUntil); $('gCap').parentNode.classList.toggle('yel', st !== 'alert' && yellow()); $('gCap').parentNode.classList.toggle('aold', /^⚠️ Дані тривог/.test($('gCap').textContent)); ySync(); $('gHero').innerHTML = hero; $('gStack').innerHTML = tiles; gFit(); $('gRib').innerHTML = rib;
     setTimeout(gFitCheck, 1500, sig);
     requestAnimationFrame(() => { const nw = document.querySelector('#gRib .now'), nm = nw && nw.querySelector('.nm'); if (!nm) return;   // the text steps down until it fits (never cut)
       const over = () => nm.scrollHeight > nw.clientHeight - 6; if (over()) { nw.classList.add('t1'); if (over()) nw.classList.add('t2'); } });
