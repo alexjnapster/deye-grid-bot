@@ -35,13 +35,13 @@ def test_help_never_ships(monkeypatch):
     assert shipped == [] and len(said) == 4
 
 
-def test_unknown_option_stops_before_anything(monkeypatch):
+def test_unknown_option_stops_before_anything(repo, monkeypatch):
     monkeypatch.setattr(release, "guard_main", lambda: pytest.fail("must stop before taking the lock"))
     with pytest.raises(SystemExit):
         release.ship(["--dryrun"])
 
 
-def test_hold_value_may_look_like_an_option(monkeypatch):
+def test_hold_value_may_look_like_an_option(repo, monkeypatch):    # a real repo: the release's test copy has no .git
     monkeypatch.setattr(release, "guard_main", lambda: (_ for _ in ()).throw(RuntimeError("got past the check")))
     with pytest.raises(RuntimeError):
         release.ship(["--hold", "-odd-name", "--no-pi"])
