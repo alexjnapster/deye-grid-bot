@@ -342,6 +342,8 @@ function render() {
        : g === 'on' && (d.runtime_learned || d.hours_left)
          ? `${soc >= 99.5 ? t.full + '<br>' : ''}${t.ifLost} <b>≈ ${dur(d.runtime_learned ? d.runtime_learned.seconds : d.hours_left * 3600)}</b>`
        : d.hours_left ? `${t.lasts} <b>≈ ${dur(d.hours_left * 3600)}</b>` : '');
+  const ce = d.charge && d.charge.eta;               // owner's pick 9: to the preset target at this pace (an estimate)
+  if (ce && ce.text && ce.basis !== 'unknown') $('bleft').innerHTML += `<div class="sub">${String(ce.text).replace(/[<>&]/g, '')}</div>`;
   $('load').textContent = d.load != null ? kw(d.load) : '—';
 
   const air = d.air_alert;

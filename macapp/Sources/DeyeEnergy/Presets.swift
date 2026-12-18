@@ -80,6 +80,7 @@ extension Store {
         else if e.safety?.standbyV != nil { parts.append("чекаю: інвертор в очікуванні") }
         else if let p = e.safety?.lastProblem { parts.append("остання проблема: \(p)") }
         if let s = e.safety { parts.append("пауза \(s.holdS) с, ≥ \(Int(s.minVolts)) В") }
+        if let t = e.eta { parts.append(t.replacingOccurrences(of: "🕒 ", with: "")) }
         return parts.isEmpty ? "Немає даних від бота" : parts.joined(separator: " · ")
     }
 }
