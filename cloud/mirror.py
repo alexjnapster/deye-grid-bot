@@ -567,7 +567,45 @@ def make_failover():
         log("failover unavailable:", e)
         return None
     host = (HERE / "web_host.txt").read_text().strip() if (HERE / "web_host.txt").exists() else None
-    return Failover(ssh_run=lambda cmd, t: ssh(cmd, timeout=t), web_host=host)
+    pi = pi_target()
+    return Failover(ssh_run=lambda cmd, t: ssh(cmd, timeout=t), web_host=host,
+                    peer=(lambda: pi_standby_ok(pi)) if pi else None,
+                    announce=(lambda leading: pi_announce(pi, leading)) if pi else None)
+
+
+# The Orange Pi is the first standby (orangepi/home/standby.py); the Mac's goes second.
+PI_CONF = HERE / "orangepi.txt"          # one line: its ssh target, e.g. oleksandr@192.168.86.216
+PI_BOT = "/opt/deye-home/bot"
+PI_FRESH = 90                            # the Pi's watcher writes its heartbeat every 5 s
+
+
+def pi_target() -> str:
+    try:
+        return PI_CONF.read_text().strip()
+    except OSError:
+        return ""
+
+
+def _pi(target: str, cmd: str, timeout: int = 15) -> subprocess.CompletedProcess:
+    return subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", target, cmd],
+                          capture_output=True, timeout=timeout)
+
+
+def pi_standby_ok(target: str, now=time.time) -> bool:
+    """The Pi's standby watcher runs (fresh heartbeat) and is not switched off: it goes first."""
+    r = _pi(target, f"cat {PI_BOT}/.cloud-mirror/pi-standby.json")
+    if r.returncode:
+        return False
+    try:
+        hb = json.loads(r.stdout)
+    except ValueError:
+        return False
+    return now() - float(hb.get("at") or 0) < PI_FRESH and hb.get("state") not in ("off", None)
+
+
+def pi_announce(target: str, leading: bool) -> None:
+    """While the Mac's standby bot runs, the Pi sees a fresh .mac-leading and waits."""
+    _pi(target, f"date +%s > {PI_BOT}/.mac-leading" if leading else f"rm -f {PI_BOT}/.mac-leading")
 
 
 def loop() -> None:

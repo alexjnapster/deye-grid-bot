@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
 """Forced command for the Orange Pi's SSH key on the server (authorized_keys: command="... stream-gate.py DIR").
 
-The Pi's key may run exactly one thing: the read-only down stream that `cloud/mirror.py stream` asks for,
-    cd DIR && exec /usr/bin/python3 cloud/snapshot.py --stream [--full | --since JSON]
-Anything else (a shell, --up, push, backup, scp) is refused. No shell is involved: the arguments are checked
-and handed to execv, so nothing in the request can run a second command.
+The Pi's key may run exactly three read-only things:
+  * the down stream that `cloud/mirror.py stream` asks for:
+        cd DIR && exec /usr/bin/python3 cloud/snapshot.py --stream [--full | --since JSON]
+  * cloud/failover.py's probe, byte for byte (is the server bot active, how old is its live.json)
+  * the standby's daily state copy: cd DIR && /usr/bin/python3 cloud/snapshot.py --state
+Anything else (a shell, --up, push, backup, scp) is refused. The stream's arguments are checked and handed to
+execv; the two fixed commands run as constants, so nothing in a request can run a second command.
 """
 from __future__ import annotations
 import json, os, shlex, sys
 
 PY = "/usr/bin/python3"
+# cloud/failover.py Failover.server_bot_alive(), exactly as it sends it (DIR is fixed there too)
+PROBE = ("systemctl is-active deye-grid-bot; "
+         "python3 -c 'import os,time;print(int(time.time()-os.path.getmtime(\"deye-grid-bot/live.json\")))'")
 
 
 def allowed(cmd: str, rdir: str) -> list[str] | None:
@@ -35,7 +41,14 @@ def allowed(cmd: str, rdir: str) -> list[str] | None:
 
 def main() -> int:
     rdir = sys.argv[1] if len(sys.argv) > 1 else "deye-grid-bot"
-    args = allowed(os.environ.get("SSH_ORIGINAL_COMMAND", ""), rdir)
+    cmd = os.environ.get("SSH_ORIGINAL_COMMAND", "")
+    os.chdir(os.path.expanduser("~"))
+    if cmd == PROBE:
+        os.execv("/bin/sh", ["/bin/sh", "-c", PROBE])
+    if cmd == f"cd {rdir} && {PY} cloud/snapshot.py --state":
+        os.chdir(rdir)
+        os.execv(PY, [PY, "cloud/snapshot.py", "--state"])
+    args = allowed(cmd, rdir)
     if args is None:
         print("orangepi-home key: only the data stream is allowed", file=sys.stderr)
         return 1

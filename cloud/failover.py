@@ -13,6 +13,10 @@ so the rules are built around never having two:
               when the standby bot sees Telegram's 409 Conflict twice (the server is polling
               again: the bot stops itself). Then a 10-minute pause before it may take over again.
 
+Several standbys (orangepi/home): `peer` says another standby is healthy and goes first (the Orange Pi, which
+stays up on the inverter's backup power); this one then never takes over. `announce(True/False)` tells that peer
+while this one leads, so the peer waits instead of starting a second copy.
+
 State: .cloud-mirror/failover.json  {"leading": bool, "since", "pid", "last_yield", "events": [...]}
 Turn off: create .no-failover in the bot folder.
 """
@@ -45,12 +49,14 @@ def tcp_ok(host: str, port: int = 443, timeout: float = 5) -> bool:
 
 class Failover:
     def __init__(self, ssh_run=None, web_host: str | None = None, python: str | None = None,
-                 now=time.time, tcp=tcp_ok):
+                 now=time.time, tcp=tcp_ok, peer=None, announce=None):
         self.ssh_run = ssh_run                    # callable(remote_cmd, timeout) -> CompletedProcess
         self.web_host = web_host
         self.python = python or str(BOT / ".venv" / "bin" / "python")
         self.now = now
         self.tcp = tcp
+        self.peer = peer                          # callable() -> bool: a standby that goes first is healthy
+        self.announce = announce                  # callable(leading: bool): tell that standby we lead / stopped
         self.proc: subprocess.Popen | None = None
         self.silent_since: float | None = None
         self.last_probe = 0.0
@@ -104,6 +110,19 @@ class Failover:
     def server_web_up(self) -> bool:
         return bool(self.web_host) and self.tcp(self.web_host, 443)
 
+    def peer_first(self) -> bool:
+        try:
+            return bool(self.peer and self.peer())
+        except Exception:
+            return False
+
+    def _announce(self, leading: bool) -> None:
+        if self.announce:
+            try:
+                self.announce(leading)
+            except Exception as e:
+                _log("announce:", e)
+
     # -- the bot process -----------------------------------------------------------------------------
     def _running(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
@@ -117,6 +136,7 @@ class Failover:
         self.st.update(leading=True, since=self.now(), pid=self.proc.pid)
         self._event("took over", why)
         self._save()
+        self._announce(True)
 
     def stop_bot(self, why: str) -> None:
         if self._running():
@@ -133,6 +153,7 @@ class Failover:
         self.silent_since = None
         self._event("stepped aside", why)
         self._save()
+        self._announce(False)
 
     # -- the one call mirror.py makes ----------------------------------------------------------------
     def tick(self, stream_online: bool) -> str:
@@ -151,6 +172,7 @@ class Failover:
                 if self.server_bot_alive():
                     self.stop_bot("the server bot is back")
                     return "standby"
+                self._announce(True)               # keep the peer's "someone leads" mark fresh
             return "leading"
         # standby: count how long the server has been silent
         if stream_online:
@@ -176,6 +198,8 @@ class Failover:
             # unless it stays down for another TAKEOVER_S
             if now - self.silent_since < 2 * TAKEOVER_S:
                 return "watching"
+        if self.peer_first():
+            return "peer standby"                 # the Pi covers it: never a second copy
         self.start_bot(f"server silent for {int(now - self.silent_since)} s"
                        + (" (unreachable)" if alive is None else " (bot down)"))
         return "leading"

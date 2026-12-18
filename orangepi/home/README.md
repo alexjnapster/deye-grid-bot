@@ -95,7 +95,35 @@ mv ~/Library/LaunchAgents.parked-20261218/com.deye-hubcast.plist ~/Library/Launc
 launchctl bootstrap gui/$UID ~/Library/LaunchAgents/com.deye-hubcast.plist
 ```
 
+## Telegram bot standby (set up 18 Dec 2026; watcher DISABLED until the Mac side is released)
+
+The server on Oracle stays the bot. The Pi is the **first standby**, the Mac the second. The Pi runs on the
+inverter's backup power, so it can cover a server outage while the home internet is up.
+
+- `/opt/deye-home/bot`: the released bot (v2026.12.18.1, same files `mirror.code_files()` sends the server), its
+  own `.env` (mode 600, folder 700) and the standby state (`state.json`, prefs... copied daily from the server).
+  venv `bot/.venv` = Debian's matplotlib/aiohttp/Pillow + python-telegram-bot 22.5 from pip.
+- `/opt/deye-home/standby.py` + `deye-home-standby.service`: cloud/failover.py's own rules (3 min of silence and
+  every check failing, the Pi reaching Telegram), then `bot.py` with `DEYE_FAILOVER=1`: alerts only,
+  `charge_mode=test`, never an inverter write, no peak shaving. Steps aside when the server bot is back or on
+  Telegram's 409. The bot runs inside that unit: `MemoryHigh=160M`, `MemoryMax=190M`, `OOMScoreAdjust=900`
+  (the server's bot uses ~190 MB resident on 64-bit; import alone on the Pi is 34 MB).
+- Order: the Pi writes a heartbeat (`bot/.cloud-mirror/pi-standby.json`); the Mac (cloud/failover.py `peer`,
+  wired in cloud/mirror.py when `cloud/orangepi.txt` exists) never takes over while it is fresh. If the Mac
+  leads (the Pi was down), it keeps `bot/.mac-leading` fresh on the Pi and the Pi only watches.
+- The server gate lets the Pi's key run failover's probe and `snapshot.py --state` too (both read only).
+
+**Turn on (after the release with cloud/failover.py + cloud/mirror.py from wt/orangepi-home is out):**
+```bash
+echo oleksandr@192.168.86.216 > ~/Developer/deye-grid-bot/cloud/orangepi.txt     # Mac: defer to the Pi
+ssh oleksandr@192.168.86.216 'sudo systemctl enable --now deye-home-standby && sleep 15 && tail -3 /opt/deye-home/logs/standby.log'
+```
+**Drill** (fake server and stand-in bot, nothing real touched): `ssh oleksandr@192.168.86.216 'python3 -I /opt/deye-home/standby.py --drill'`
+**Off:** `ssh oleksandr@192.168.86.216 'sudo systemctl disable --now deye-home-standby'` (or `touch /opt/deye-home/bot/.no-failover`)
+and `rm ~/Developer/deye-grid-bot/cloud/orangepi.txt` so the Mac stops deferring.
+**Bot code updates:** each release that changes bot code should refresh `/opt/deye-home/bot` (not automated yet).
+
 ## Remove the staging entirely
 ```bash
-ssh oleksandr@192.168.86.216 'sudo systemctl disable --now deye-home-hubcast deye-home-tv deye-home-mirror; sudo rm -f /etc/systemd/system/deye-home-*.service; sudo rm -rf /etc/systemd/system/deye-home-tv.service.d; sudo systemctl daemon-reload; sudo rm -rf /opt/deye-home'
+ssh oleksandr@192.168.86.216 'sudo systemctl disable --now deye-home-hubcast deye-home-tv deye-home-mirror deye-home-standby; sudo rm -f /etc/systemd/system/deye-home-*.service; sudo rm -rf /etc/systemd/system/deye-home-tv.service.d; sudo systemctl daemon-reload; sudo rm -rf /opt/deye-home'
 ```

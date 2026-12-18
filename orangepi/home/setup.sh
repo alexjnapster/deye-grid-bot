@@ -4,7 +4,8 @@
 #   * copies code + cloud/cloud.conf (server address); no .env, no *token*.txt (those go over at cutover)
 #   * the Pi's server key (~/.ssh/deye_orangepi) and the server's stream gate are set up once by hand: README.md
 #   * no --delete: never removes anything on the Pi
-#   * installs the systemd units; hubcast + TV stay DISABLED (the Mac runs them), deye-home-mirror is enabled
+#   * installs the systemd units; hubcast, TV and the bot standby stay DISABLED, deye-home-mirror is enabled
+#   * the standby's bot code + .env go over separately (README.md, "Telegram bot standby")
 #   * dry run by default; pass --apply to do it
 #
 #   bash orangepi/home/setup.sh                 # dry run
@@ -41,6 +42,7 @@ rsync -av $DRY --exclude '__pycache__/' --exclude '*.pyc' \
 rsync -av $DRY "$REPO/screens/luma-tv/tv-agent.py" "$REPO/screens/luma-tv/tv-connect.sh" "$PI:$DEST/luma-tv/"
 run "mkdir -p $DEST/cloud"
 rsync -av $DRY "$REPO/cloud/mirror.py" "$PI:$DEST/cloud/"
+rsync -av $DRY "$REPO/orangepi/home/standby.py" "$PI:$DEST/"     # the bot standby watcher (unit stays disabled)
 # cloud.conf (the server's address) comes from the Mac's live folder; the Pi's own key replaces KEY (unit env).
 LIVE_CONF="${LIVE_CONF:-$HOME/Developer/deye-grid-bot/cloud/cloud.conf}"
 if [ "$APPLY" = 1 ]; then scp -q "$LIVE_CONF" "$PI:$DEST/cloud/cloud.conf" && "${SSH[@]}" "chmod 600 $DEST/cloud/cloud.conf"
@@ -58,6 +60,6 @@ say "checks"
 run "$DEST/.venv/bin/python -c 'import pychromecast, httpx, zeroconf; print(\"imports ok\")';
      cd $DEST && timeout 60 $DEST/.venv/bin/python hubcast.py --list;
      python3 -I -c 'import ast,sys; ast.parse(open(\"$DEST/luma-tv/tv-agent.py\").read()); print(\"tv-agent parses\")';
-     systemctl is-enabled deye-home-hubcast deye-home-tv deye-home-mirror || true;
+     systemctl is-enabled deye-home-hubcast deye-home-tv deye-home-mirror deye-home-standby || true;
      systemctl show deye-collector -p NRestarts -p MemoryCurrent; free -m | sed -n 2p"
 say "done (apply=$APPLY). Cutover steps: orangepi/home/README.md"
