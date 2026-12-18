@@ -189,3 +189,43 @@ def test_bot_knobs_status_and_the_158_v_rule(server, tmp_path):
         assert b._applied_amps == 30 and not [c for c in calls if c[0] == "peak"]
         await b.deye.close()
     asyncio.run(go())
+
+
+# ---- owner's card 2026-12-18 02:19: fast return from 170 V, only up to the remembered level ------------------------
+def test_fast_return_at_172_v_uses_40_s_only_up_to_the_last_stable_level():
+    p = StepPolicy(None, hold_s=100)
+    p.last, p.last_stable = {K: 5}, {K: {"amps": 20, "at": T0}}
+    p.up_at = {K: T0}
+    _obs(p, 1, 172)
+    sent, times = _climb(p, 1, 900, 10, v=172, want=95)
+    gaps = [b - a for a, b in zip([1] + times, times)]
+    below = [g for s_, g in zip(sent, gaps) if s_ <= 20]            # 10, 15, 20: the way back
+    above = [g for s_, g in zip(sent, gaps) if s_ > 20]             # 25, 30, ...: the normal rule (172 V < 180 V)
+    assert sent[:3] == [10, 15, 20] and all(40 <= g < 100 for g in below)
+    assert above and all(g >= 100 for g in above)
+    assert all(b - a == 5 for a, b in zip([5] + sent, sent))
+
+
+def test_fast_return_floor_never_under_158_and_a_lower_level_never_overwrites_it():
+    p = StepPolicy(None, hold_s=100)
+    p.last, p.last_stable = {K: 10}, {K: {"amps": 40, "at": T0}}
+    p.up_at = {K: T0}
+    for i in range(1, 20):                                  # 10 A holds 6+ min at 172 V on the way back
+        _obs(p, i * 20, 172)
+    assert p.last_stable[K]["amps"] == 40                   # still the remembered level
+    _obs(p, 400, 165)                                       # 165 V: not a fast-return reading
+    assert p.hold_needed(K, 400 + T0)[2] is False
+
+
+def test_bot_fast_return_knob(server, tmp_path):
+    async def go():
+        b = _live_bot(server, tmp_path)
+        b.cfg.fast_return_min_volts = 150                    # never under the 158 V hold
+        r = _reading(200, soc=40, batt=-500, relay="Pull-in")
+        await b.safety_tick(Ctx(), r, 200, time.time(), time.time())
+        assert b.steps.fast_return_min_volts == 158
+        b.cfg.fast_return_min_volts = 170
+        await b.safety_tick(Ctx(), r, 200, time.time() + 1, time.time() + 1)
+        assert b.steps.fast_return_min_volts == 170
+        await b.deye.close()
+    asyncio.run(go())

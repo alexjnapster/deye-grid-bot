@@ -28,6 +28,7 @@ MIN_HZ, MAX_HZ = 47.5, 51.5
 # owner's card 2026-12-18 "Shorter hold + fast return": a strong grid earns a short hold, still +5 A per step
 FAST_HOLD_S = 40.0              # HOLD_FAST_SECONDS: the hold when every reading in it is >= FAST_MIN_VOLTS
 FAST_MIN_VOLTS = 180.0          # HOLD_FAST_MIN_VOLTS
+FAST_RETURN_MIN_VOLTS = 170.0   # owner's card 2026-12-18 02:19: on the way back to the last stable level, 40 s from 170 V
 MIN_FRESH = 2                   # a hold needs at least 2 fresh readings (Deye data can lag): never step on one
 STABLE_LEVEL_S = 300            # a level held this long counts as "last stable"
 FAST_RETURN_WINDOW_S = 30 * 60  # after a short drop, the way back to the last stable level (if it was this recent)
@@ -61,6 +62,7 @@ class StepPolicy:
         self.fast_hold_s = FAST_HOLD_S
         self.fast_min_volts = FAST_MIN_VOLTS
         self.fast_return = True                 # FAST_RETURN=on
+        self.fast_return_min_volts = FAST_RETURN_MIN_VOLTS
         self.readings: list[tuple[float, float]] = []   # (reading time, volts) of stable readings, last 30 min
         self.last_stable: dict[str, dict] = {}  # key -> {"amps", "at"}: the last level that held >= 5 min
         self._load()
@@ -136,6 +138,10 @@ class StepPolicy:
             for k, cur in self.last.items():
                 if cur and cur > START_A and self.stable_for(k, at) >= STABLE_LEVEL_S:
                     ls = self.last_stable.get(k)
+                    # never down-rate it just because a lower level held on the way back (only a failed hold does)
+                    fresh_ls = ls and at - ls["at"] <= FAST_RETURN_WINDOW_S
+                    if fresh_ls and cur < ls["amps"]:
+                        continue
                     if not ls or ls["amps"] != cur or at - ls["at"] > 60:
                         self.last_stable[k] = {"amps": cur, "at": at}
                         self._save()
@@ -150,7 +156,9 @@ class StepPolicy:
         # readings after the last step (the one it was decided on doesn't count again); only stable ones are kept, so
         # the first reading after a problem, or the very first reading after a start, does count
         win = [v for t, v in self.readings if t > up and t >= self.unstable_at and t <= at]
-        fast = bool(win) and all(v >= self.fast_min_volts for v in win)
+        # below the remembered stable level (fast return) a 170 V grid is enough; above it the normal 180 V
+        floor = self.fast_return_min_volts if self.fast_return_to(k, at) is not None else self.fast_min_volts
+        fast = bool(win) and all(v >= floor for v in win)
         return (min(self.fast_hold_s, self.hold_s) if fast else self.hold_s), len(win), fast
 
     def fast_return_to(self, key: str, at: float | None = None) -> int | None:
@@ -236,6 +244,7 @@ class StepPolicy:
                 "next_step_in_s": (int(max(0, need - self.stable_for(k, at))) if self.seen else None),
                 "hold_needed_s": int(need), "fast": fast, "fast_min_volts": self.fast_min_volts,
                 "fast_hold_s": int(self.fast_hold_s), "fresh_readings": fresh,
+                "fast_return_min_volts": self.fast_return_min_volts,
                 "last_stable": (self.last_stable.get(k) or {}).get("amps"),
                 "fast_return_to": self.fast_return_to(k, at),
                 "last_problem": self.unstable_why or None,

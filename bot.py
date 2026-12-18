@@ -172,6 +172,7 @@ class Config:
     hold_fast_seconds: float = 40.0    # owner's card 2026-12-18: the hold when every reading in it is >= hold_fast_min_volts
     hold_fast_min_volts: float = 180.0
     fast_return: str = "on"            # after a short drop, climb back to the last stable level with the fast hold
+    fast_return_min_volts: float = 170.0   # owner's card 02:19: on the way back, the 40 s hold from 170 V
     standby_alert_min: float = 5       # grid present but the inverter's relay open this long -> tell the owner
     reserve_soc: float = 30            # below this with the grid connected: an automatic "Charge now" (gentle pace)
     peak_safe: str = "off"             # owner 17:50: optional safe grid peak shaving (needs a watched test first)
@@ -291,6 +292,7 @@ class Config:
             hold_fast_seconds=float(os.getenv("HOLD_FAST_SECONDS", "40") or 40),
             hold_fast_min_volts=float(os.getenv("HOLD_FAST_MIN_VOLTS", "180") or 180),
             fast_return=(os.getenv("FAST_RETURN", "on") or "on").strip().lower(),
+            fast_return_min_volts=float(os.getenv("FAST_RETURN_MIN_VOLTS", "170") or 170),
             standby_alert_min=float(os.getenv("STANDBY_ALERT_MIN", "5") or 5),
             reserve_soc=float(os.getenv("RESERVE_SOC", "30") or 0),
             peak_safe=os.getenv("PEAK_SAFE", "off").strip().lower(),
@@ -2637,6 +2639,8 @@ class GridBot:
         self.steps.fast_hold_s = max(20.0, float(getattr(self.cfg, "hold_fast_seconds", 40) or 40))
         self.steps.fast_min_volts = max(self.steps.min_volts, float(getattr(self.cfg, "hold_fast_min_volts", 180) or 180))
         self.steps.fast_return = getattr(self.cfg, "fast_return", "on") != "off"
+        self.steps.fast_return_min_volts = max(self.steps.min_volts,
+                                               float(getattr(self.cfg, "fast_return_min_volts", 170) or 170))
         try:
             self.steps.observe(grid_on=self.state.grid == "on" and v > 100, relay_closed=bad is None, volts=v,
                                hz=r.number("GridFrequency"), alarm=bool(self.hold_reason()),
@@ -3260,8 +3264,10 @@ class GridBot:
                       f"else {int(st.get('hold_s') or 0)} s (always ≥ {st.get('min_volts', 158):g} V, 2 fresh readings at least)"
                       + (" · fast now" if st.get("fast") else "")))
         if st.get("fast_return_to"):
-            lines.append((f"↩️ Швидке повернення до {st['fast_return_to']} А (останній стабільний рівень)" if uk else
-                          f"↩️ Fast return to {st['fast_return_to']} A (the last stable level)"))
+            lines.append((f"↩️ Швидке повернення до {st['fast_return_to']} А (останній стабільний рівень): 40 с від "
+                          f"{st.get('fast_return_min_volts', 170):g} В" if uk else
+                          f"↩️ Fast return to {st['fast_return_to']} A (the last stable level): 40 s from "
+                          f"{st.get('fast_return_min_volts', 170):g} V"))
         hold = self.hold_live() if hasattr(self, "hold_live") else None
         why = (hold or {}).get("label") or st.get("last_problem") or (wait or {}).get("why")
         if why:
