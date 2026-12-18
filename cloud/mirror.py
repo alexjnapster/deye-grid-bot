@@ -24,7 +24,7 @@ Transport is plain SSH with your key (no open ports, no extra accounts). Offline
 retries; the files keep their last good content and their "written" time shows they are old.
 """
 from __future__ import annotations
-import hashlib, io, json, os, re, shlex, sqlite3, struct, subprocess, sys, tarfile, threading, time
+import hashlib, io, json, os, re, shlex, sqlite3, struct, subprocess, sys, tarfile, threading, time, urllib.parse
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -349,6 +349,26 @@ def fetch_backup(keep: int = 7) -> str:
 
 # ---------- cameras for the server page ----------
 
+def hubcast_base() -> str:
+    """Where hubcast answers: the first line of hubcast_url.txt (http(s)://host[:port], e.g. the Orange Pi after the
+    cutover; the same file cloud/watchdog.py and the menu bar's cameras read), else this Mac on .env HUB_PORT."""
+    try:
+        u = (BOT / "hubcast_url.txt").read_text().strip().splitlines()[0].strip().rstrip("/")
+        p = urllib.parse.urlparse(u)
+        if p.scheme in ("http", "https") and p.hostname and not p.path and not p.query:
+            return u
+    except (OSError, IndexError, ValueError):
+        pass
+    port = "8790"
+    try:
+        for line in (BOT / ".env").read_text().splitlines():
+            if line.startswith("HUB_PORT="):
+                port = line.split("=", 1)[1].strip() or port
+    except OSError:
+        pass
+    return f"http://127.0.0.1:{port}"
+
+
 class CamRelay:
     """While a screen looks at the server page (cams_wanted.json from the server is < 45 s old), take the latest
     frame per camera from hubcast on this Mac (home Wi-Fi) and send it up. Asking hubcast's /api/hub also keeps it
@@ -392,14 +412,7 @@ class CamRelay:
             key = (BOT / "hub_token.txt").read_text().strip()
         except OSError:
             return {}
-        port = "8790"
-        try:
-            for line in (BOT / ".env").read_text().splitlines():
-                if line.startswith("HUB_PORT="):
-                    port = line.split("=", 1)[1].strip() or port
-        except OSError:
-            pass
-        base = f"http://127.0.0.1:{port}"
+        base = hubcast_base()
         try:
             with urllib.request.urlopen(f"{base}/api/hub?k={key}", timeout=5) as r:
                 cams = json.loads(r.read()).get("cams") or []
