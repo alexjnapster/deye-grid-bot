@@ -55,10 +55,14 @@ def describe(api: AnkerSolixApi, sns: list[str], seen: dict[str, float]) -> list
     out = []
     for sn in sns:
         d = api.devices.get(sn) or {}
-        status = {k: v for k, v in (d.get("mqtt_data") or {}).items() if k in KEEP}
-        if status and status != seen.get(sn + ":last"):
+        raw = d.get("mqtt_data") or {}
+        status = {k: v for k, v in raw.items() if k in KEEP}
+        # "updated" = when the station last sent anything. The library stamps every message in last_update, so an
+        # idle station whose values never change (full, nothing plugged in) is not mistaken for an offline one.
+        stamp = (raw.get("last_update"), status)
+        if status and stamp != seen.get(sn + ":last"):
             seen[sn] = time.time()
-            seen[sn + ":last"] = status
+            seen[sn + ":last"] = stamp
         out.append({
             "sn": sn, "model": d.get("device_pn") or d.get("product_code") or "",
             "name": d.get("alias") or d.get("name") or sn,
