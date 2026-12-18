@@ -1,0 +1,7 @@
+[Unit]
+Description=Health snapshot to the SD card (orangepi/home/health-snapshot.sh)
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /opt/deye-home/health-snapshot.sh
+Nice=10

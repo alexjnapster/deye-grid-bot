@@ -56,6 +56,14 @@ rsync -av $DRY "$REPO/orangepi/home/systemd/" "$PI:$DEST/systemd/"
 run "sudo install -m 644 $DEST/systemd/deye-home-*.service /etc/systemd/system/ && sudo systemctl daemon-reload &&
      { [ -f ~/.ssh/deye_orangepi ] && sudo systemctl enable --now deye-home-mirror && sudo systemctl restart deye-home-mirror || echo 'no ~/.ssh/deye_orangepi yet: mirror not started'; }"
 
+say "system: ssh + logind never OOM-killed; health snapshot to the SD card every 5 min"
+rsync -av $DRY "$REPO/orangepi/home/system/" "$PI:$DEST/system/"
+rsync -av $DRY "$REPO/orangepi/home/health-snapshot.sh" "$PI:$DEST/"
+run "for d in ssh.service.d systemd-logind.service.d; do sudo install -d /etc/systemd/system/\$d &&
+       sudo install -m 644 $DEST/system/\$d/90-deye-keep.conf /etc/systemd/system/\$d/; done &&
+     sudo install -m 644 $DEST/systemd/deye-home-health.service $DEST/systemd/deye-home-health.timer /etc/systemd/system/ &&
+     sudo systemctl daemon-reload && sudo systemctl enable --now deye-home-health.timer"
+
 say "checks"
 run "$DEST/.venv/bin/python -c 'import pychromecast, httpx, zeroconf; print(\"imports ok\")';
      cd $DEST && timeout 60 $DEST/.venv/bin/python hubcast.py --list;
