@@ -228,3 +228,48 @@ def test_keepalive_never_passes_for_our_radio(monkeypatch):
     import time as _t
     t0 = _t.time(); m._wait(Media(), 0.3, old=1)
     assert _t.time() - t0 >= 0.29   # the silence's PLAYING never ends the wait early as if our load played
+
+
+def _sup(connected=True):
+    import hubcast
+    class Sock: is_connected = connected
+    class Cast:
+        socket_client = Sock()
+        quits = 0
+        disconnected = 0
+        def quit_app(self): Cast.quits += 1
+        def disconnect(self, timeout=0): Cast.disconnected += 1
+    s = hubcast.Supervisor.__new__(hubcast.Supervisor)
+    s.cast = Cast()
+    return s, Cast
+
+
+def test_a_socket_stuck_connecting_is_rebuilt_from_the_last_known_address():
+    """18 Dec 11:35: pychromecast sat "connecting…" for 20 min after a heartbeat timeout, waiting for mDNS."""
+    s, Cast = _sup(connected=False)
+    s._last_info = ("192.168.86.73", 8009, None, "Google Nest Hub", "Dining Room Display")
+    assert not s.stuck_check(1000) and not s.stuck_check(1100)       # under 2 min: wait for its own reconnect
+    assert s.stuck_check(1121) and s.cast is None and s._rebuild_from[0] == "192.168.86.73"
+    s2, _ = _sup(connected=True)
+    s2._last_info, s2._disc_since = ("h", 8009, None, "m", "n"), 1.0
+    assert not s2.stuck_check(5000) and s2._disc_since == 0.0          # connected: nothing, timer reset
+
+
+def test_b_no_relaunch_from_a_status_older_than_the_socket():
+    """18 Dec 11:52:39: a "no heartbeat" relaunch was decided on the status from before the socket dropped."""
+    s, Cast = _sup(connected=False)
+    class Cfg: cast_app = "01ECA33C"
+    class Hub: cfg = Cfg()
+    s.hub, s.rx, s.ours_since = Hub(), object(), 1.0
+    assert s.alive_check(10_000, "01ECA33C") is False and Cast.quits == 0
+
+
+def test_c_a_restart_reattaches_to_our_page_instead_of_recasting():
+    """18 Dec: after every caster restart the Hub fell to its home screen within seconds (server page assumed to be
+    the LAN page, so 'switching to it' quit our app)."""
+    import hubcast
+    src = (Path(hubcast.__file__)).read_text()
+    i = src.index("    def step(self) -> None:")
+    body = src[i:src.index("recheck_target(", i)]
+    assert 'self.cast_to = "server"' in body and "re-attached" in body
+    assert body.index('self.cast_to = "server"') < body.index("self.rx_at")   # decided before anything else acts

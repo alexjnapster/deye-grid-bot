@@ -3329,6 +3329,8 @@ class Supervisor:
         heartbeat) does nothing."""
         if app != self.hub.cfg.cast_app or self.rx is None or self.ours_since is None:
             return False
+        if not self.connected():   # a status from before the socket dropped is not the Hub's state now
+            return False
         if now - self.ours_since < 300 or now - getattr(self, "_alive_at", 0) < self.ALIVE_EVERY:
             return False
         if self.music is not None and self.music.playing.get("mode") == "group":
@@ -3396,14 +3398,20 @@ class Supervisor:
         import pychromecast
         from pychromecast.controllers.dashcast import DashCastController
         name = self.hub.cfg.name
-        if name:
+        last, self._rebuild_from = getattr(self, "_rebuild_from", None), None
+        if last:   # stuck reconnecting through mDNS: straight to the Hub's last known address (no discovery)
+            self._stop_browser()
+            casts, browser = [pychromecast.get_chromecast_from_host(last)], None
+            log.warning("Cast socket stuck: rebuilt from the last known address %s:%s", last[0], last[1])
+        elif name:
             casts, browser = pychromecast.get_listed_chromecasts(friendly_names=[name], timeout=15)
         else:
             casts, browser = pychromecast.get_chromecasts(timeout=15)
         # Keep discovery running while connected: the cast socket resolves the Hub
         # through the same zeroconf instance, so stopping it here breaks the connection.
-        self._stop_browser()
-        self.browser = browser
+        if browser is not None:
+            self._stop_browser()
+            self.browser = browser
 
         def model(c):
             return (getattr(getattr(c, "cast_info", None), "model_name", None) or getattr(c, "model_name", "") or "")
@@ -3449,16 +3457,55 @@ class Supervisor:
             self.cast.media_controller.register_status_listener(self)
         except Exception as e:
             log.info("status push unavailable (%s); checking every 5 s", e)
+        try:   # for a rebuild without discovery (see stuck_check)
+            ci = self.cast.cast_info
+            self._last_info = (ci.host, ci.port, ci.uuid, ci.model_name, ci.friendly_name) if ci.host else None
+        except Exception:
+            self._last_info = None
+        self._disc_since = 0.0
         log.info("Connected to %s (%s) at %s", fname(self.cast), model(self.cast), self._host())
         self.hub.cast_state.update(device=fname(self.cast), model=model(self.cast))
         return True
 
+    STUCK_AFTER = 120.0    # the cast socket "connecting…" this long → rebuild from the last known address
+
+    def connected(self) -> bool:
+        try:
+            return bool(self.cast is not None and self.cast.socket_client.is_connected)
+        except Exception:
+            return False
+
+    def stuck_check(self, now: float) -> bool:
+        """18 Dec 11:35: after a heartbeat timeout pychromecast stayed "connecting…" for 20 min, waiting for mDNS
+        to find the Hub again, while step() kept acting on its last status. After STUCK_AFTER s disconnected: drop
+        the cast and reconnect straight to the last known host:port (CastInfo kept from the last connect)."""
+        if self.connected():
+            self._disc_since = 0.0
+            return False
+        self._disc_since = getattr(self, "_disc_since", 0.0) or now
+        if now - self._disc_since < self.STUCK_AFTER or not getattr(self, "_last_info", None):
+            return False
+        old, self.cast = self.cast, None
+        threading.Thread(target=lambda: old.disconnect(timeout=5), daemon=True).start()   # never block on it
+        self._rebuild_from = self._last_info
+        self._disc_since = 0.0
+        return True
+
     def step(self) -> None:
         now = time.time()
+        if self.stuck_check(now):
+            return
         st = self.cast.status
         app = getattr(st, "app_id", None)
         disp = (getattr(st, "display_name", None) or "").lower()
         ours = self.ours_app(app)
+        if ours and getattr(self, "cast_to", None) is None and app == self.hub.cfg.cast_app and self.hub.cfg.cast_url:
+            # Our receiver already on screen from before a restart: it only ever shows the server page. Re-attach
+            # (the key hello follows below) instead of treating it as this Mac's page and re-casting: a release or
+            # restart used to drop the Hub to its home screen within seconds (18 Dec).
+            self.cast_to = "server"
+            self.ours_since = self.ours_since or now
+            log.info("Our page is already on the Hub: re-attached, no re-cast")
         if self.rx_at:   # our receiver was asked for: on screen within 30 s, else DashCast for the next 6 h
             if app == self.hub.cfg.cast_app:
                 self.rx_at = 0.0
