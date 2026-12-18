@@ -6495,7 +6495,10 @@ class GridBot:
             text = t["air_on"].format(k=airalert.kind_text(new.kinds, lang), p=html.escape(new.place))
             if new.threats:
                 text += "\n" + t["air_threat"].format(x=airalert.threat_text(new.threats, lang))
-            if new.threat_source == "neptun":   # NEPTUN's terms: a visible link next to its data, as short as allowed
+            ib = airalert.inbound_text(new.inbound, lang)   # the nearest track heading at the city, with its ETA
+            if ib:
+                text += "\n" + html.escape(ib)
+            if new.threat_source == "neptun" or ib:   # NEPTUN's terms: a visible link next to its data, as short as allowed
                 text += (f'\n<i><a href="{airalert.NEPTUN_LINK}">'
                          + airalert.NEPTUN_CREDIT[lang if lang in ("uk", "en") else "en"] + "</a></i>")
             if new.notes:
