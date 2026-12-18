@@ -3433,7 +3433,7 @@ if (GL) {
 }
 
 
-// ---- the doorbell (Starling): the card while a ring is < 90 s old and not dismissed; a soft ding-dong once ----
+// ---- the doorbell (Pi → server): the card while a ring is < 60 s old and not dismissed; a soft ding-dong once (none 00-06) ----
 let doorSeen = +(sessionStorage.getItem('doorSeen') || 0), doorShown = 0, doorSnap = null;
 function doorEl() {
   let el = $('door'); if (el) return el;
@@ -3448,10 +3448,10 @@ function doorDong() {   // two soft notes, quieter at night
 }
 function renderDoor() {
   const d = D && D.door, now = Date.now() / 1000;
-  const show = !!(d && d.at && d.at > doorSeen && now - d.at < 90);
+  const show = !!(d && d.at && d.at > doorSeen && now - d.at < 60);
   if (!show) { if (doorShown) { const el = $('door'); el && el.classList.remove('on'); doorShown = 0; hnavSync(); } return; }
   const el = doorEl();
-  if (doorShown !== d.at) { doorShown = d.at; doorSnap = null; el.classList.add('on'); doorDong(); beacon('door-show'); hnavSync();
+  if (doorShown !== d.at) { doorShown = d.at; doorSnap = null; el.classList.add('on'); if (!d.quiet) doorDong(); beacon('door-show'); hnavSync();
     const im = $('doorImg'); im.classList.remove('has'); im.style.backgroundImage = ''; }
   setT($('doorWhere'), d.name || 'Двері');
   const ago = Math.max(0, Math.round(now - d.at)); $('doorAgo').textContent = ago < 5 ? 'щойно' : ago < 60 ? `${ago} с тому` : '1 хв тому';

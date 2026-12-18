@@ -9215,6 +9215,11 @@ class GridBot:
                 pass
 
         app.add_error_handler(on_error)
+        try:   # the Nest doorbell card (door_card.py, fed by the Orange Pi); DOOR_CARDS=off turns it off
+            import door_card
+            self.door = door_card.install(self, app)
+        except Exception:
+            log.exception("door_card off")
         # every update is timed from the first handler group to the last: slow replies are logged with what was
         # tapped, and every 50 updates a median / 90% / max line (2026-12-18: there was no timing at all)
         from telegram import Update as _Upd

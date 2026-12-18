@@ -24,11 +24,12 @@ from pathlib import Path
 
 BOT = Path(__file__).resolve().parent.parent
 SHARED = ["live.json", "schedule.json", "stations.json", "cloud-health.json", "tuning_suggestion.json", "settings.json",
-          "stations_wanted.json"]   # a screen shows the stations: the Anker reader at home streams (anker_wanted.py)
+          "stations_wanted.json"]    # a screen shows the stations: the Anker reader at home streams (anker_wanted.py)
+SHARED.append("door_ring.json")   # the last ring + a small base64 thumbnail (door_card.py) for the Mac widget
 UP = {"church.json", "anker.json", "local.json", "peaks.json", "watchdog.json", "nightly.json", "livelan_status.json"}   # local.json: home Wi-Fi inverter reads (read only); peaks.json: their per-minute peak grid load (cloud/peaks.py); watchdog/nightly: Mac checks for the status page
 REQUEST = re.compile(r"^[a-z0-9_]+\.(request|dismiss)$")   # menu bar requests, any kind
-CAM_UP = re.compile(r"^cams/(cams\.json|[0-9]{1,2}\.jpg|door\.json|door\.jpg)$")   # camera frames from home for the server page
-PI_UP = re.compile(r"^(church\.json|cams/(cams\.json|[0-9]{1,2}\.jpg|door\.json|door\.jpg))$")   # --up-pi: the Orange Pi's key
+CAM_UP = re.compile(r"^cams/(cams\.json|[0-9]{1,2}\.jpg|door\.json|door\.jpg|door\.mp4|door_state\.json)$")   # camera frames from home for the server page
+PI_UP = re.compile(r"^(church\.json|cams/(cams\.json|[0-9]{1,2}\.jpg|door\.json|door\.jpg|door\.mp4|door_state\.json))$")   # --up-pi: the Orange Pi's key
 PI_UP_MAX = 8 * 1024 * 1024                                    # one --up-pi tar at most (a few JPEGs + JSON)
 PI_BACKUP_DIR = Path.home() / "deye-pi-backup"                 # --pi-backup: the Pi's encrypted bundles wait here
 PI_BACKUP_MAX, PI_BACKUP_KEEP = 64 * 1024 * 1024, 3            # cloud/server-drive-backup.sh moves them to Drive
@@ -54,6 +55,9 @@ def take_up(raw: bytes, only: "re.Pattern | None" = None) -> list[str]:
                     try:
                         json.loads(data)
                     except ValueError:
+                        continue
+                elif m.name.endswith(".mp4"):
+                    if data[4:8] != b"ftyp":                  # the doorbell's preview clip (MP4) only
                         continue
                 elif not data.startswith(b"\xff\xd8"):      # JPEG only
                     continue

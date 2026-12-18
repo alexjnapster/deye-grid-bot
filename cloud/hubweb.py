@@ -112,9 +112,11 @@ class RemoteCams:
 
 
 class RemoteDoor:
-    """Stands in for hubcast.Doorbell on the server: the Mac watches the doorbell on the home Wi-Fi and the mirror
-    sends cams/door.json + cams/door.jpg up the moment someone rings (only then)."""
-    SHOW = 90
+    """Stands in for hubcast.Doorbell on the server. The Orange Pi (orangepi/doorbell/pi_door.py) uploads
+    cams/door.json (+ door.jpg) the moment someone rings; only a ring shows the card (person / motion are for the
+    bot's log), for SHOW s, unless «Ігнорувати» in Telegram closed it (cams/door_dismiss.json from door_card.py).
+    quiet: 00:00-06:00 Kyiv, the page shows the card without the chime."""
+    SHOW = 60
 
     def __init__(self, cfg):
         self.cfg, self.wanted_until, self.on_ring = cfg, 0.0, None
@@ -132,17 +134,33 @@ class RemoteDoor:
         except OSError:
             return None
 
-    def info(self):
+    @staticmethod
+    def _ring() -> dict | None:
         d = _read_json(CAMS / "door.json", {})
-        at = d.get("at") or 0
+        if not isinstance(d, dict) or d.get("kind", "ring") != "ring":
+            return None
+        return d
+
+    def info(self):
+        d = self._ring()
+        at = (d or {}).get("at") or 0
         if not at or time.time() - at > self.SHOW:
             return None
-        return {"at": at, "name": str(d.get("name") or "Двері")[:40], "snap": d.get("snap")}
+        gone = _read_json(CAMS / "door_dismiss.json", {})
+        if d.get("id") and isinstance(gone, dict) and gone.get("id") == d.get("id"):
+            return None
+        try:
+            from zoneinfo import ZoneInfo
+            from datetime import datetime
+            quiet = datetime.fromtimestamp(at, ZoneInfo("Europe/Kyiv")).hour < 6
+        except Exception:
+            quiet = False
+        return {"at": at, "name": str(d.get("name") or "Двері")[:40], "snap": d.get("snap"), "quiet": quiet}
 
     def run(self) -> None:   # a new ring: wake the open screens at once
         while True:
             try:
-                at = (_read_json(CAMS / "door.json", {}).get("at") or 0)
+                at = ((self._ring() or {}).get("at") or 0)
                 if at != self._seen:
                     self._seen = at
                     if self.on_ring:
