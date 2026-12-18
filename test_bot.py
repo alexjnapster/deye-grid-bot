@@ -694,7 +694,9 @@ def test_real_mode_backup_confirm_and_restore(server, tmp_path):
         assert not (tmp_path / "charge_restore.request").exists()
         b.steps.connected = b.steps.seen = True
         for _ in range(20):                                       # each hold passes: one +5 A step per key
-            b.steps.t = (b.steps.t or time.time()) + b.steps.hold_s + 1
+            t = (b.steps.t or time.time()) + b.steps.hold_s + 1
+            for dt in (1, 0):                                     # 2026-12-18: each hold needs 2 fresh readings
+                b.steps.observe(grid_on=True, relay_closed=True, volts=200, hz=50, at=t - dt)
             await b.restore_climb_tick(ctx)
         mx = [bd["value"] for p, bd in MOCK["bodies"] if p == "/v1.0/order/battery/parameter/update"]
         gc = [bd["gridChargeAmpere"] for p, bd in MOCK["bodies"] if p == "/v1.0/strategy/dynamicControl"]

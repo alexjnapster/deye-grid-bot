@@ -129,11 +129,15 @@ struct LiveExt: Sendable {
     var orders: [OrderEntry] = []
     var hold: HoldState?          // F56 hold: the bot sends no charging commands until the alarm clears
     var safety: SafetyState?      // safeguards 2026-12-17 (Safety.swift)
+    var presets: PresetsState?    // 🎛 quick presets 2026-12-18 (Presets.swift)
+    var night: NightState?        // F56 cycles tonight + "inverter protection, not the bot"
 
     init() {}
     init(_ d: [String: Any]) {
         hold = HoldState(d["hold"])
         safety = SafetyState(d["safety"])
+        presets = PresetsState(d["presets"])
+        night = NightState(d["night"])
         chargeNow = ChargeNowState(d["charge_now"])
         gridPreset = GridPresetState(d["grid_preset"])
         orders = OrderEntry.list(d["orders"])

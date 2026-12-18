@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+
+import deye_client
 import logging
 
 log = logging.getLogger("deye-grid-bot")
@@ -126,7 +128,11 @@ class OrderLog:
                     args, kwargs = with_value(name, args, kwargs, new)
                     val = new
             try:
-                res = await attr(*args, **kwargs)
+                if policy is not None:            # the guarded wrapper: only with the step policy (deye_client.guarded)
+                    with deye_client.guarded():
+                        res = await attr(*args, **kwargs)
+                else:
+                    res = await attr(*args, **kwargs)
             except Exception as e:
                 _safe(sink, name, key, val, src, None, "failed", str(e))
                 raise

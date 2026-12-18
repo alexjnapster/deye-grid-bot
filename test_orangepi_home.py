@@ -142,3 +142,24 @@ def test_gate_allows_the_probe_and_state_copy_exactly():
     src = (HERE / "cloud/failover.py").read_text()
     assert gate.PROBE.split("; ")[0] in src and "deye-grid-bot/live.json" in gate.PROBE
     assert gate.allowed(gate.PROBE + "; id", R) is None        # anything else falls through to the stream check
+
+
+def test_a_hung_pi_never_blocks_the_mac(tmp_path, monkeypatch):
+    """2026-12-18: the Pi took SSH logins but never ran the command. The Mac must treat that as 'no Pi standby'."""
+    import subprocess as sp
+    def hang(*a, **k):
+        raise sp.TimeoutExpired(a[0] if a else "ssh", 12)
+    monkeypatch.setattr(mirror.subprocess, "run", hang)
+    assert mirror._pi("pi", "true").returncode == 124
+    assert mirror.pi_standby_ok("pi") is False
+    mirror.pi_announce("pi", True)                                   # no exception
+    fo, clock, started = _silent_failover(tmp_path, monkeypatch, peer=lambda: mirror.pi_standby_ok("pi"))
+    assert _run(fo, clock, 300)[-1] == "leading" and len(started) == 1
+
+
+def test_mac_takes_over_when_the_pi_heartbeat_is_stale(tmp_path, monkeypatch):
+    class R:
+        returncode, stdout = 0, b'{"at": 1000, "state": "standby"}'
+    monkeypatch.setattr(mirror, "_pi", lambda *a, **k: R())
+    fo, clock, started = _silent_failover(tmp_path, monkeypatch, peer=lambda: mirror.pi_standby_ok("pi"))
+    assert _run(fo, clock, 300)[-1] == "leading"                     # heartbeat from long ago: the Pi is not covering

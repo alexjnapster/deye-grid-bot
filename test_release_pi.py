@@ -122,3 +122,22 @@ def test_version_goes_in_before_the_page(pi, monkeypatch):
     release.deploy_pi({"hub.html"})
     s = scripts[0]
     assert s.index(".release/VERSION") < s.index(".release/hub.html")    # hubcast reloads the Hub once, on the new time
+
+
+def test_hung_pi_is_a_failure_not_a_crash(monkeypatch):
+    """2026.12.18.5: ssh to the Pi connected but never answered; the TimeoutExpired went past the rollback."""
+    def hang(*a, **k): raise subprocess.TimeoutExpired(a[0], k.get("timeout"))
+    monkeypatch.setattr(release.subprocess, "run", hang)
+    r = release.run(["ssh", "pi", "cat VERSION"], check=False, timeout=15, quiet=True)
+    assert r.returncode == 124 and "timed out" in r.stderr
+    with pytest.raises(SystemExit):
+        release.run(["ssh", "pi", "true"], timeout=15)
+
+
+def test_no_pi_flag_leaves_the_pi_alone(pi, monkeypatch):
+    src, box, st = pi
+    monkeypatch.setattr(release, "run", lambda *a, **k: pytest.fail("--no-pi must not run anything"))
+    monkeypatch.setattr(release, "NO_PI", True)
+    release.deploy_pi({"hubcast.py", "cloud/mirror.py"})
+    assert release.pi_host() == "" and (box / "VERSION").read_text() == "1.0\n" and not st["restarted"]
+    assert release.PI_CONF.exists()          # the file itself is untouched (it also decides the Mac's failover order)

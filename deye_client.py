@@ -246,6 +246,7 @@ class DeyeClient:
         """Grid charging on with this current. Off (amps 0) only with allow_off, i.e. when putting back
         the owner's own saved settings that had grid charge off. Anything else is raised to 5 A.
         Settings not sent keep their current values on the inverter."""
+        _require_guard("set_grid_charge")
         if amps <= 0 and not allow_off:
             amps = self.MIN_CHARGE_AMPS
         elif 0 < amps < self.MIN_CHARGE_AMPS:
@@ -257,6 +258,7 @@ class DeyeClient:
 
     async def set_peak_shaving(self, device_sn: str, watts: int | None) -> dict:
         """Limit power taken from the grid (grid peak shaving), or turn it off."""
+        _require_guard("set_peak_shaving")
         body = {"deviceSn": device_sn, "action": "on" if watts else "off"}
         if watts:
             body["power"] = int(watts)
@@ -280,6 +282,7 @@ class DeyeClient:
 
     async def set_battery_param(self, device_sn: str, param: str, value: int) -> dict:
         """param: MAX_CHARGE_CURRENT | MAX_DISCHARGE_CURRENT | GRID_CHARGE_AMPERE | BATT_LOW"""
+        _require_guard("set_battery_param")
         assert param in BATTERY_PARAMS
         if param in ("MAX_CHARGE_CURRENT", "GRID_CHARGE_AMPERE") and int(value) < self.MIN_CHARGE_AMPS:
             value = self.MIN_CHARGE_AMPS          # never 0 A: a zero charge limit stops charging altogether
@@ -363,3 +366,30 @@ def order_refused(path: str, body: dict) -> str | None:
     if path == "/order/battery/modeControl" and body.get("batteryModeType") != "GRID_CHARGE":
         return f"battery mode {body.get('batteryModeType')} is never changed"
     return None
+
+
+# ---- the guarded wrapper (owner 2026-12-17: every raise +5 A after a checked hold; peak only in safe mode) -----------
+# The charging writers below refuse unless the call comes through the bot's control_log.OrderLog with its
+# charge_safety.StepPolicy: that wrapper (and only that wrapper) enters guarded() around the call. A menu, a CLI or a
+# script holding a plain DeyeClient can no longer change the charge current or peak shaving.
+import contextlib as _contextlib
+import contextvars as _contextvars
+
+_GUARD: _contextvars.ContextVar[bool] = _contextvars.ContextVar("deye_charging_write_guard", default=False)
+GUARDED_WRITERS = ("set_battery_param", "set_grid_charge", "set_peak_shaving")
+
+
+@_contextlib.contextmanager
+def guarded():
+    """Only control_log.OrderLog (with the step policy) uses this. Tests use it to call a bare client."""
+    tok = _GUARD.set(True)
+    try:
+        yield
+    finally:
+        _GUARD.reset(tok)
+
+
+def _require_guard(method: str) -> None:
+    if not _GUARD.get():
+        raise DeyeError(f"refused: {method} goes only through the bot (its +5 A step rule and safe peak mode); "
+                        "use the bot's settings, ⚡ Charge now or «Restore my settings»")

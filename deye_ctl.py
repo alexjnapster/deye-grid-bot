@@ -31,16 +31,9 @@ os.chdir(HERE)
 sys.path.insert(0, str(HERE))
 
 from bot import Config, battery_info, grid_voltages  # noqa: E402
-from deye_client import (ENERGY_PATTERNS, ORDER_DONE, ORDER_FAILED, WORK_MODES,  # noqa: E402
-                         DeyeClient)
+from deye_client import ORDER_DONE, ORDER_FAILED, DeyeClient  # noqa: E402
 from history import History, day_start  # noqa: E402
 
-NUMBERS = {  # action -> (Deye battery param, min, max)
-    "max_charge": ("MAX_CHARGE_CURRENT", 0, 240),
-    "max_discharge": ("MAX_DISCHARGE_CURRENT", 0, 240),
-    "grid_charge_amps": ("GRID_CHARGE_AMPERE", 0, 240),
-    "batt_low": ("BATT_LOW", 5, 60),
-}
 
 
 def out(obj, code: int = 0):
@@ -137,35 +130,29 @@ def on_off(value: str) -> bool:
     return v == "on"
 
 
+# Owner 2026-12-17: the charge current and grid peak shaving are changed only by the bot (+5 A after a checked hold,
+# peak shaving only in its safe mode), and the battery's own settings are never changed. These refuse here with a
+# message saying where to do it instead; deye_client refuses them too (guard + allowlist).
+VIA_BOT = {
+    "max_charge": "Max A Charge змінює лише бот, кроками по 5 А: «Максимальний струм» у налаштуваннях бота, "
+                  "⚡ Зарядити зараз або «Повернути мої налаштування»",
+    "grid_charge_amps": "Струм заряду від мережі змінює лише бот, кроками по 5 А (налаштування бота / ⚡ Зарядити зараз)",
+    "peak_kw": "Peak shaving лише через безпечний режим бота (PEAK_SAFE, тест під наглядом: /peaktest)",
+}
+NEVER = ("max_discharge", "batt_low", "solar_sell", "tou", "work_mode", "energy_pattern")
+
+
 async def cmd_set(cfg: Config, action: str, value: str) -> dict:
+    if action in VIA_BOT:
+        raise ValueError(VIA_BOT[action])
+    if action in NEVER:
+        raise ValueError("Це налаштування інвертора/батареї бот і застосунок не змінюють (правило власника 2026-12-17); "
+                         "змініть його на інверторі або в застосунку Deye, якщо справді треба")
     deye = client(cfg)
     try:
         sn = await find_sn(cfg, deye)
-        if action in NUMBERS:
-            param, lo, hi = NUMBERS[action]
-            n = int(float(value))
-            if not lo <= n <= hi:
-                raise ValueError(f"value must be {lo}..{hi}")
-            res = await deye.set_battery_param(sn, param, n)
-        elif action == "grid_charge":
+        if action == "grid_charge":            # the only write left here (on the allowlist; the app asks first)
             res = await deye.set_battery_mode(sn, "GRID_CHARGE", on_off(value))
-        elif action == "solar_sell":
-            res = await deye.set_solar_sell(sn, on_off(value))
-        elif action == "tou":
-            res = await deye.set_tou_switch(sn, on_off(value))
-        elif action == "work_mode":
-            if value not in WORK_MODES:
-                raise ValueError(f"work mode must be one of {WORK_MODES}")
-            res = await deye.set_work_mode(sn, value)
-        elif action == "energy_pattern":
-            if value not in ENERGY_PATTERNS:
-                raise ValueError(f"energy pattern must be one of {ENERGY_PATTERNS}")
-            res = await deye.set_energy_pattern(sn, value)
-        elif action == "peak_kw":
-            kw = float(value)
-            if not 0 <= kw <= 20:
-                raise ValueError("kW must be 0..20")
-            res = await deye.set_peak_shaving(sn, int(kw * 1000) or None)
         else:
             raise ValueError(f"unknown action {action}")
         order = res.get("orderId")

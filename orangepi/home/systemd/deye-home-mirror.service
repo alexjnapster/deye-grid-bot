@@ -14,7 +14,7 @@ StandardOutput=append:/opt/deye-home/logs/mirror.log
 StandardError=append:/opt/deye-home/logs/mirror.log
 Restart=always
 RestartSec=20
-MemoryMax=80M
+MemoryMax=60M
 
 [Install]
 WantedBy=multi-user.target

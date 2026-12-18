@@ -31,6 +31,8 @@ def test_hold_is_a_third_of_the_band_pause_never_under_a_minute():
 
 def test_unknown_start_is_5a_and_climbs_5_10_15_with_holds(tmp_path):
     p = StepPolicy(tmp_path / "s.json", hold_s=200)
+    p.fast_min_volts = 1e9                   # the slow hold (the fast one: test_fast_climb.py)
+    p.fast_return = False
     t = 1000.0
     _obs(p, t)
     assert p.decide("MAX_CHARGE_CURRENT", 95, t) == ("clamp", 5, "start from 5 A")
@@ -51,6 +53,8 @@ def test_unknown_start_is_5a_and_climbs_5_10_15_with_holds(tmp_path):
 
 def test_one_reading_under_158_v_blocks_the_next_step(tmp_path):
     p = StepPolicy(None, hold_s=200)
+    p.fast_min_volts = 1e9                   # the slow hold (the fast one: test_fast_climb.py)
+    p.fast_return = False
     t = 1000.0
     _obs(p, t)
     p.sent("MAX_CHARGE_CURRENT", 5, t)
@@ -87,9 +91,13 @@ def test_decreases_go_out_at_once_also_in_standby(tmp_path):
 def test_restart_reloads_the_last_value_but_never_jumps(tmp_path):
     f = tmp_path / "steps.json"
     p = StepPolicy(f, hold_s=60)
+    p.fast_min_volts = 1e9                   # the slow hold (the fast one: test_fast_climb.py)
+    p.fast_return = False
     _obs(p, 1)
     p.sent("MAX_CHARGE_CURRENT", 40, 1)
     p2 = StepPolicy(f, hold_s=60)
+    p2.fast_min_volts = 1e9
+    p2.fast_return = False
     assert p2.last["MAX_CHARGE_CURRENT"] == 40
     _obs(p2, 10_000)
     assert p2.decide("MAX_CHARGE_CURRENT", 95, 10_000)[0] == "hold"           # a full hold after the start first
@@ -101,6 +109,8 @@ def test_random_walk_never_more_than_5a_above_the_previous_order_nor_without_a_s
     rnd = random.Random(17)
     for trial in range(40):
         p = StepPolicy(None, hold_s=rnd.choice([60, 100, 200]))
+        p.fast_min_volts = 1e9                   # slow holds here; test_fast_climb.py walks the fast ones
+        p.fast_return = False
         t, sent, last_bad = 0.0, [], 0.0
         for _ in range(400):
             t += rnd.choice([5, 30, 60, 120])
@@ -246,6 +256,8 @@ def test_refused_order_never_reaches_the_network():
     async def go():
         real = c._post
         c._post = post
+        g = deye_client.guarded()                 # past the charging guard: the allowlist must still refuse these
+        g.__enter__()
         for fn in (lambda: c.set_battery_param("SN", "MAX_DISCHARGE_CURRENT", 100),
                    lambda: c.set_battery_param("SN", "BATT_LOW", 10),
                    lambda: c.set_work_mode("SN", deye_client.WORK_MODES[0]),
@@ -254,6 +266,7 @@ def test_refused_order_never_reaches_the_network():
                    lambda: c.set_battery_mode("SN", "GEN_CHARGE", True)):
             with pytest.raises(deye_client.DeyeError, match="allowlist"):
                 await fn()
+        g.__exit__(None, None, None)
         assert posted == []
         c._post = real
         with pytest.raises(deye_client.DeyeError, match="allowlist"):   # also a raw post that skips _command

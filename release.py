@@ -8,6 +8,7 @@
     ./release.sh --dry-run       tests and the plan only, nothing shipped
     ./release.sh --hold macapp   leave a folder that another thread is still editing out of this release
     ./release.sh --restart-hub   also restart hubcast (after a .env change: camera names, settings)
+    ./release.sh --no-pi         leave the Orange Pi alone this time (no deploy, no status over ssh)
     ./release.sh status          which version every part runs right now
     ./release.sh rollback [VER]  ship the previous release (or VER) again, everywhere, in one step
     ./release.sh list            past releases
@@ -35,7 +36,7 @@ REL_DIR = BOT / ".release"            # what the Mac's Hub page server reads (hu
 BACKUPS = BOT / "releases"            # Mac-side copies of the installed widget and Hub page, last 8
 APP = Path.home() / "Applications/Deye Energy.app"
 UID = os.getuid()
-TESTS_FAST = ["test_bot.py", "test_features.py", "test_stations.py", "test_charge_now.py", "test_safeguards.py", "test_livelan.py", "test_tv_agent.py", "test_release_pi.py", "test_orangepi_home.py", "test_watchdog.py"]   # each run only if it exists
+TESTS_FAST = ["test_bot.py", "test_features.py", "test_stations.py", "test_charge_now.py", "test_safeguards.py", "test_livelan.py", "test_tv_agent.py", "test_release_pi.py", "test_orangepi_home.py", "test_watchdog.py", "test_charge_presets.py", "test_charging_rule.py"]   # each run only if it exists
 TV_PKGS = {"com.deye.tvdash": "tvapp/dom-energia.apk",
            "dev.luma.tv.local": "screens/luma-tv/luma-tv-local/dist/luma-tv.apk",
            "dev.luma.proj": "screens/luma-tv/projector-app/dist/luma-proj.apk"}
@@ -69,8 +70,14 @@ def die(msg: str) -> "None":
 
 
 def run(cmd, check=True, cwd=BOT, timeout=900, env=None, quiet=False) -> subprocess.CompletedProcess:
-    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env,
-                       shell=isinstance(cmd, str))
+    try:
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env,
+                           shell=isinstance(cmd, str))
+    except subprocess.TimeoutExpired as e:
+        # A hung step (2026.12.18.5: the Pi took SSH but never answered) must fail like any other, not crash the
+        # release between deploy steps with no rollback: check=False callers get exit code 124 and decide.
+        r = subprocess.CompletedProcess(cmd, 124, e.stdout if isinstance(e.stdout, str) else "",
+                                        f"timed out after {timeout} s")
     if check and r.returncode:
         out = (r.stdout + r.stderr).strip()
         die(f"{cmd if isinstance(cmd, str) else ' '.join(map(str, cmd))} failed:\n{out[-3000:]}")
@@ -244,7 +251,12 @@ def deploy_server(ver: str, bot_code_changed: bool) -> None:
     die(f"the server bot did not come back on {ver} within 4 min: {server_state()}  -> run ./release.sh rollback")
 
 
+NO_PI = False   # --no-pi: this run leaves the Orange Pi alone (deploy and status), cloud/orangepi.txt stays as it is
+
+
 def pi_host() -> str:
+    if NO_PI:
+        return ""
     try:
         return PI_CONF.read_text().strip()
     except OSError:
@@ -686,7 +698,9 @@ def status(quiet=False) -> dict:
 
 
 def main(argv: list[str]) -> None:
+    global NO_PI
     os.chdir(BOT)
+    NO_PI = "--no-pi" in argv
     cmd = argv[0] if argv and not argv[0].startswith("-") else "ship"
     if cmd == "status":
         status()

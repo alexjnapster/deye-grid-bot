@@ -561,6 +561,7 @@ def _steady(b, amps=None):
     (tests of the older ramp mechanics start from here)."""
     b.steps.connected = b.steps.seen = True
     b.steps.up_at, b.steps.unstable_at = {}, 0.0
+    b.steps.readings = [(1.0, 220.0), (2.0, 220.0)]   # 2026-12-18: a hold needs 2 fresh readings
     if amps is not None:
         b.steps.last = {"MAX_CHARGE_CURRENT": amps, "GRID_CHARGE_AMPS": amps}
 
@@ -651,8 +652,9 @@ def test_deye_commands_one_at_a_time_and_busy_is_retried():
         real_sleep = asyncio.sleep
         dc.asyncio.sleep = lambda s: real_sleep(min(s, 0.001))
         try:
-            await asyncio.gather(c.set_battery_param("SN", "MAX_CHARGE_CURRENT", 5), c.set_grid_charge("SN", 5),
-                                 c.set_peak_shaving("SN", 7000))
+            with dc.guarded():                            # as the bot's OrderLog calls it
+                await asyncio.gather(c.set_battery_param("SN", "MAX_CHARGE_CURRENT", 5), c.set_grid_charge("SN", 5),
+                                     c.set_peak_shaving("SN", 7000))
         finally:
             dc.asyncio.sleep = real_sleep
         assert max(seen) == 1 and len(seen) == 4          # never two at once; the busy one was sent again
@@ -1210,9 +1212,11 @@ def test_deye_client_floors_charge_orders(server):
             sent.append(body)
             return {}
         c._command = cmd
-        await c.set_battery_param("SN", "MAX_CHARGE_CURRENT", 0)
-        await c.set_grid_charge("SN", 0)
-        await c.set_grid_charge("SN", 0, allow_off=True)
+        import deye_client as dc
+        with dc.guarded():                                # as the bot's OrderLog calls it
+            await c.set_battery_param("SN", "MAX_CHARGE_CURRENT", 0)
+            await c.set_grid_charge("SN", 0)
+            await c.set_grid_charge("SN", 0, allow_off=True)
         await c.close()
     asyncio.run(go())
     assert sent[0]["value"] == 5 and sent[1]["gridChargeAmpere"] == 5 and sent[1]["gridChargeAction"] == "on"
