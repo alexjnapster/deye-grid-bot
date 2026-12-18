@@ -137,6 +137,16 @@ def c_server_page():
     return bool(d), f"https://{host} answers (v{d.get('release', '?')})"
 
 
+def c_miniapp():
+    host = token("cloud/web_host.txt")
+    url = f"https://app.{host}/healthz"
+    try:
+        with urllib.request.urlopen(url, timeout=12) as r:
+            return r.status == 200, f"{url} answers"
+    except Exception as e:
+        return False, f"{url}: {str(e)[:120]}"
+
+
 def c_widget():
     return sh("pgrep", "-x", "DeyeEnergy").returncode == 0, "Deye Energy is running"
 
@@ -159,6 +169,8 @@ def c_disk():
 CHECKS = [  # name, label (Ukrainian, for the owner), check, fix (None: report only), needs internet
     ("server_bot", "бот на сервері", c_server_bot, None, True),
     ("server_page", "сторінка екранів на сервері", c_server_page, lambda: ssh("sudo systemctl restart deye-hubweb"), True),
+    # the Mini App is the bot's own web server (behind Caddy): report only, never restart the bot from here
+    ("miniapp", "Mini App у Telegram", c_miniapp, None, True),
     ("mirror", "зв'язок Mac із сервером", c_mirror, lambda: kickstart("com.deye-cloud-mirror"), True),
     # hubcast / the TV agent elsewhere (the Orange Pi): checked and reported, restarted only when they run on this Mac
     ("hubcast", "показ на Nest Hub (hubcast)", c_hubcast, lambda: kickstart("com.deye-hubcast") if hubcast_local() else "runs elsewhere: not restarted", False),
