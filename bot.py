@@ -47,6 +47,7 @@ import settings
 from inbox import Inbox
 import control_log
 import charge_safety
+import grid_sense
 import charge_now as chargenow
 import charge_forecast
 import charge_presets
@@ -177,6 +178,11 @@ class Config:
     climb_rules: str = "on"            # owner's picks 2026-12-18 (climb_rules.py)
     charge_now_step_amps: int = 15     # owner 2026-12-18 03:03: Charge now climbs +15 A per stable hold (5 = off)
     local_holds: str = "on"            # LOCAL_HOLDS=off: holds count only Deye Cloud readings (~1 a minute)
+    # fast mode, owner 2026-12-18 12:01 «Do all that»; each part has its own switch (0 = off)
+    fast_hold_local_s: float = 20.0    # FAST_HOLD_LOCAL_S: 20 s holds on Wi-Fi readings all >= 175 V
+    fast_rules_min_v: float = 180.0    # FAST_RULES_MIN_V: trend / steadiness / sag / ceiling waits only under this
+    fast_recover_s: float = 600.0
+    fast_f56_keep: str = "on"          # FAST_F56_KEEP: no repeat order after F56 alone (relay closed all along)      # FAST_RECOVER_S: back within this from F56 / relay open: +15 A to the last good level
     sag_margin_volts: float = 2.0
     relay_floor_margin_volts: float = 5.0
     hold_max_swing_volts: float = 12.0
@@ -305,6 +311,10 @@ class Config:
             climb_rules=(os.getenv("CLIMB_RULES", "on") or "on").strip().lower(),
             charge_now_step_amps=int(os.getenv("CHARGE_NOW_STEP_AMPS", "15") or 15),
             local_holds=(os.getenv("LOCAL_HOLDS", "on") or "on").strip().lower(),
+            fast_hold_local_s=float(os.getenv("FAST_HOLD_LOCAL_S", "20") or 0),
+            fast_rules_min_v=float(os.getenv("FAST_RULES_MIN_V", "180") or 0),
+            fast_recover_s=float(os.getenv("FAST_RECOVER_S", "600") or 0),
+            fast_f56_keep=(os.getenv("FAST_F56_KEEP", "on") or "on").strip().lower(),
             sag_margin_volts=float(os.getenv("SAG_MARGIN_VOLTS", "2") or 2),
             relay_floor_margin_volts=float(os.getenv("RELAY_FLOOR_MARGIN_VOLTS", "5") or 5),
             hold_max_swing_volts=float(os.getenv("HOLD_MAX_SWING_VOLTS", "12") or 12),
@@ -1165,6 +1175,51 @@ class GridBot:
             return False
         return True
 
+    @property
+    def gsense(self) -> grid_sense.GridSense:
+        g = getattr(self, "_gsense", None)
+        if g is None:
+            g = self._gsense = grid_sense.GridSense()
+        return g
+
+    def local_grid_veto(self) -> str | None:
+        """A step up waits while the home Wi-Fi feed is live and says neither on nor off (e.g. 60 V, or volts without
+        watts). A Wi-Fi feed that stopped (the Mac asleep) vetoes nothing: the cloud alone decides then."""
+        now = time.time()
+        g = self.gsense
+        if g.stale(now) or g.current(now) != "unknown":
+            return None
+        return "мережа за Wi-Fi: стан невідомий" if self.cfg.lang == "uk" else "grid on the home Wi-Fi: state unknown"
+
+    async def local_grid_sense(self, context, at: float, vals: dict) -> bool:
+        """Tri-state grid from the home Wi-Fi (grid_sense.py). A confirmed "off" (0 V and 0 W, twice) sends the
+        existing outage 5 A order at once instead of after the cloud's next minute; a confirmed "on" only polls (the
+        cloud still has to confirm before any step above 5 A). Disagreeing with the cloud for 3 min: logged, the
+        cloud wins. Returns True when it acted."""
+        now = time.time()
+        ch = self.gsense.feed(at, vals.get("GridVoltageL1L2"), vals.get("TotalGridPower"))
+        gap = self.gsense.disagreement(self.state.grid, now)
+        if gap >= grid_sense.DISAGREE_S and not getattr(self, "_gs_told", False):
+            self._gs_told = True
+            log.warning("Home Wi-Fi says the grid is %s, the cloud %s, for %d min: going by the cloud",
+                        self.gsense.current(now), self.state.grid, gap // 60)
+        elif gap == 0:
+            self._gs_told = False
+        if ch == "off" and self.state.grid == "on":
+            log.info("Home Wi-Fi: grid off confirmed (0 V, 0 W twice)")
+            if (self.cfg.charge_mode == "on" and self.ramp and not self.outage_keeps_max()
+                    and self._applied_amps is not None and int(self._applied_amps) > self.ramp.amps_for(0)):
+                self.ramp.grid_lost(0.0)                 # the same outage order the cloud's "off" would send
+                await self.apply_charge(context, Decision(0, self.ramp.amps_for(0), "outage", 0.0))
+            await self.poll(context)
+            return True
+        if ch == "on" and self.state.grid == "off":
+            log.info("Home Wi-Fi: grid on confirmed (%.0f V): polling the cloud to confirm",
+                     float(vals.get("GridVoltageL1L2") or 0))
+            await self.poll(context)
+            return True
+        return False
+
     async def local_tick(self, context) -> None:
         """Every 10 s: if the home Wi-Fi shows the grid changed, poll now instead of waiting a minute. While the
         charge is climbing, the Wi-Fi reading also counts for the hold, and a hold that is done polls at once (at
@@ -1174,6 +1229,11 @@ class GridBot:
             return
         self._local_seen = loc[0]
         now = time.time()
+        try:
+            if await self.local_grid_sense(context, loc[0], loc[1]):
+                return
+        except Exception as e:
+            log.debug("grid sense: %s", e)
         if self.cfg.charge_mode == "on" and getattr(self.cfg, "local_holds", "on") != "off":
             if self.local_hold_reading(loc[0], loc[1], now):
                 wait = getattr(self, "_step_wait", None)
@@ -2019,6 +2079,8 @@ class GridBot:
                 # the grid is there (voltage present) but the inverter cut itself off: restart two 5 A steps
                 # lower than before the trip (user's choice 2026-12-13), not from 5 A
                 r_ = self.ramp
+                if getattr(self, "_hold", None):
+                    self._hold["trip"] = True               # the relay opened during this hold (fast mode part 4)
                 if not getattr(self, "_tripped", False):
                     self._tripped = True
                     r_.level = 0            # owner 2026-12-17: every off-grid event starts again from 5 A
@@ -2813,7 +2875,12 @@ class GridBot:
     def _end_hold(self, at: float, why: str) -> None:
         h, self._hold = self._hold, None
         mins = max(0, int((at - h["since"]) / 60))
-        self._applied_amps = None                            # normal rules resume: the next reading resends its value
+        # fast mode part 4 (owner 2026-12-18): F56 alone with the relay closed all along and nothing held: the level
+        # on the inverter is still the one we sent, so no repeat order (FAST_F56_KEEP=off: resend as before)
+        keep = (getattr(self.cfg, "fast_f56_keep", "on") == "on" and not h.get("trip")
+                and not h.get("held_orders") and getattr(self, "_grid_bad", None) != "relay")
+        if not keep:
+            self._applied_amps = None                        # normal rules resume: the next reading resends its value
         self._limit_applied = False
         g = getattr(self, "_gl", None)
         if g is not None:
@@ -2865,6 +2932,49 @@ class GridBot:
         except Exception as e:
             log.warning("Could not migrate settings_override.json: %s", e)
 
+    def self_check(self) -> dict:
+        """One line after each start (2026-12-18): what the charging state came back as, so a restart's effect is
+        visible in the log (the step policy, the fast return after a restart, the 5 A hold, the home Wi-Fi feed)."""
+        st = self.steps.live() if hasattr(self.steps, "live") else {}
+        loc = self.local_values()
+        try:
+            low_hold = bool(self.presets.load().get("low_soc_hold"))
+        except Exception:
+            low_hold = None
+        return {"mode": self.cfg.charge_mode, "step_a": st.get("step_a"), "last_sent": st.get("amps"),
+                "restart_return_to": (getattr(self.steps, "_restart", None) or {}).get("held"),
+                "fast_min_v": st.get("fast_min_volts"), "low_soc_hold": low_hold,
+                "local_holds": getattr(self.cfg, "local_holds", None),
+                "wifi_age_s": round(time.time() - loc[0], 1) if loc else None}
+
+    STUCK_CLIMB_S = 600
+
+    async def stuck_climb_check(self, context, have: int, want: int, why: str) -> None:
+        """Watchdog (2026-12-18): the grid is on, the inverter is in the grid, the bot wants more and no step came for
+        10 min. Always one log line with the policy's view; the owner gets one note per stuck level only when it is
+        not a known reason (the voltage rules, standby, an alarm): no fresh readings counted, i.e. the data stalled."""
+        now = time.time()
+        st = getattr(self, "_stuck", None)
+        if not st or st.get("have") != have:
+            self._stuck = {"have": have, "since": now, "logged": False, "told": False}
+            return
+        if now - st["since"] < self.STUCK_CLIMB_S or not self._connected() or self.hold_reason():
+            return
+        live = self.steps.live() if hasattr(self.steps, "live") else {}
+        fresh = (live.get("fresh_readings") if isinstance(live, dict) else None)
+        if not st["logged"]:
+            st["logged"] = True
+            log.warning("Climb stuck at %s A for %d min (wants %s A): %s; fresh readings %s, stable %s s of %s s",
+                        have, (now - st["since"]) // 60, want, why, fresh, live.get("stable_s"), live.get("hold_needed_s"))
+        if not st["told"] and fresh is not None and fresh < charge_safety.MIN_FRESH and why.startswith("holding"):
+            st["told"] = True
+            uk = self.cfg.lang == "uk"
+            await self.notify_owners(context, (
+                f"⏸ <b>Заряд стоїть на {have} А</b> вже {int((now - st['since']) // 60)} хв\n"
+                "Свіжих даних від інвертора немає, тому кроку вгору не буде. Перевірте звʼязок інвертора." if uk else
+                f"⏸ <b>Charging stuck at {have} A</b> for {int((now - st['since']) // 60)} min\n"
+                "No fresh inverter data, so no step up. Check the inverter's connection."), kind=None)
+
     def _connected(self) -> bool:
         return self.state.grid == "on" and getattr(self, "_grid_bad", None) is None
 
@@ -2891,6 +3001,9 @@ class GridBot:
         self.steps.fast_min_volts = max(self.steps.min_volts, float(getattr(self.cfg, "hold_fast_min_volts", 175) or 175))
         self.steps.fast_return = getattr(self.cfg, "fast_return", "on") != "off"
         self.steps.step_a = self.charge_now_step()     # +15 A only while Charge now is active, else +5 A
+        self.steps.fm_hold_s = float(getattr(self.cfg, "fast_hold_local_s", 20) or 0)
+        self.steps.fm_rules_volts = float(getattr(self.cfg, "fast_rules_min_v", 180) or 0)
+        self.steps.fm_recover_s = float(getattr(self.cfg, "fast_recover_s", 600) or 0)
         self.steps.fast_return_min_volts = max(self.steps.min_volts,
                                                float(getattr(self.cfg, "fast_return_min_volts", 170) or 170))
         c, ru = self.cfg, self.steps.rules
@@ -4114,11 +4227,17 @@ class GridBot:
             if d or (want - have >= 10 and at - self._applied_at >= 300):
                 await self.apply_charge(context, Decision(self.ramp.level, want, reason or "limit_up", v))
             return
+        veto = self.local_grid_veto()
+        if veto:                                       # the home Wi-Fi sees something odd on the AC side: hold
+            self._step_wait = {"at": time.time(), "why": veto, "want": want, "have": have}
+            return
         verdict, new, why = self.steps.decide("MAX_CHARGE_CURRENT", want, at if at > 1e9 else None)
         if verdict == "hold":
             self._step_wait = {"at": time.time(), "why": why, "want": want, "have": have}
+            await self.stuck_climb_check(context, have, want, why)
             return
         self._step_wait = None
+        self._stuck = None
         await self.apply_charge(context, Decision(self.ramp.level, int(new), reason or "limit_up", v))
 
     def _seed_climb_rules(self) -> None:
@@ -8588,6 +8707,10 @@ class GridBot:
         if self.cfg.healthcheck_url:
             app.job_queue.run_repeating(self.ping_watchdog, interval=60, first=30)
         log.info("Bot started, polling Deye every %ss", self.cfg.poll_seconds)
+        try:
+            log.info("Self-check: %s", self.self_check())
+        except Exception as e:
+            log.warning("Self-check failed: %s", e)
         app.run_polling(allowed_updates=Update.ALL_TYPES, bootstrap_retries=-1, drop_pending_updates=False)
 
 

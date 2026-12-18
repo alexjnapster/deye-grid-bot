@@ -24,6 +24,7 @@ def _obs(p, at, v=200.0, relay=True, grid=True, alarm=False):
 
 def _policy(amps=20, at=0):
     p = StepPolicy(None, hold_s=100)
+    p.fm_rules_volts = 0        # these tests check the rules themselves: fast mode's skip above 180 V is off here
     _obs(p, at)
     p.sent(K, amps, T0 + at)
     return p
