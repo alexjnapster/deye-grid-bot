@@ -9,6 +9,9 @@ struct PresetsState: Equatable, Sendable {
     var capLabel: String?
     var capText: String?
     var capEnds: Date?
+    var capAmps: Int?           // the cap in amps; nil for a kW cap
+    var capManual = false       // cap.manual: the «Ліміт заряду» amps cap (MaxAPresets.swift)
+    var amps: AmpsCap?          // "amps": {choices, max, manual, ends}; missing on older bots
     var targetSoc: Double?
     var lowSocHold = false
 
@@ -18,9 +21,12 @@ struct PresetsState: Equatable, Sendable {
             capLabel = c["label"] as? String
             let v = num(c["value"]) ?? 0
             capText = (c["unit"] as? String) == "kw" ? String(format: "%g кВт", v) : "\(Int(v)) А"
+            if (c["unit"] as? String) != "kw", v > 0 { capAmps = Int(v) }
+            capManual = (c["manual"] as? Bool) ?? false
             capEnds = num(c["ends"]).map { Date(timeIntervalSince1970: $0) }
         }
         targetSoc = num((d["target"] as? [String: Any])?["soc"])
+        amps = AmpsCap(d["amps"])
         lowSocHold = (d["low_soc_hold"] as? Bool) ?? false
     }
 }
