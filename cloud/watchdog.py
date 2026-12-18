@@ -12,6 +12,13 @@ way (restart that one part, at most once per 10 min). Telegram hears about it on
 one message per problem, nothing on recovery, nothing for things that fixed themselves. The server's own
 health check (cloud/health.py) keeps restarting a stuck bot; this one never touches the bot or the inverter.
 Its last view is in watchdog.json (the status page shows it).
+
+Two places (2026-12-18, the Mac is being freed): WATCHDOG_ROLE=pi runs it on the Orange Pi (deye-home-watchdog.timer,
+every 2 min): the home parts there (hubcast, cameras, the Pi's mirror stream, the bot standby, the TV agent when it
+runs there, the Pi's memory and disk) plus the server bot and server page; fixes are `sudo systemctl restart` of
+that one deye-home unit. Telegram uses the standby bot's .env (WATCHDOG_ENV). On the Mac (the default role) it then
+keeps only what is still the Mac's (widget, the C22 go2rtc, the Mac mirror, disk) and watches the Pi's watchdog
+heartbeat instead of the parts the Pi covers, so nothing is reported twice.
 """
 from __future__ import annotations
 import json, os, plistlib, shutil, socket, subprocess, sys, time, urllib.parse, urllib.request
@@ -22,6 +29,7 @@ STATE = BOT / "watchdog.json"
 LABEL = "com.deye-watchdog"
 PLIST = Path.home() / f"Library/LaunchAgents/{LABEL}.plist"
 UID = os.getuid()
+ROLE = "pi" if os.environ.get("WATCHDOG_ROLE") == "pi" else "mac"
 FIX_GAP = 600          # one fix per part per 10 min
 NO_FIX_ALERT = 8       # a part we can't fix ourselves: tell the owner after 8 failed rounds (~16 min)
 
@@ -156,6 +164,92 @@ def c_disk():
     return free > 3, f"{free:.1f} GB free on the Mac"
 
 
+def restart_unit(unit: str) -> str:
+    """The Pi: restart one deye-home unit (oleksandr has passwordless sudo there)."""
+    r = sh("sudo", "-n", "systemctl", "restart", unit)
+    return "restarted " + unit if r.returncode == 0 else f"restart {unit} failed: {(r.stderr or r.stdout).strip()[:120]}"
+
+
+def unit_active(unit: str) -> bool:
+    return sh("systemctl", "is-active", unit).stdout.strip() == "active"
+
+
+def file_age(p: Path) -> float:
+    try:
+        return time.time() - p.stat().st_mtime
+    except OSError:
+        return 1e9
+
+
+def c_pi_standby():
+    """The Telegram bot standby on the Pi writes its heartbeat every ~30 s (orangepi/home/standby.py)."""
+    hb = read_json(BOT / "bot/.cloud-mirror/pi-standby.json")
+    age = time.time() - float(hb.get("at") or 0)
+    return age < 300, f"bot standby {hb.get('state', '?')}, heartbeat {int(age)} s old"
+
+
+def c_pi_memory():
+    try:
+        avail = int(next(l.split()[1] for l in open("/proc/meminfo") if l.startswith("MemAvailable:"))) / 1024
+    except (OSError, StopIteration, ValueError):
+        return False, "cannot read /proc/meminfo"
+    free = shutil.disk_usage(str(BOT)).free / 2**30
+    return avail > 60 and free > 1, f"{avail:.0f} MB memory available, {free:.1f} GB disk free on the Pi"
+
+
+def pi_target() -> str:
+    """user@host of the Orange Pi (cloud/orangepi.txt), or ''."""
+    w = (token("cloud/orangepi.txt").splitlines() or [""])[0].strip()
+    return w if "@" in w and all(ch.isalnum() or ch in "@.-_" for ch in w) else ""
+
+
+def c_pi_watchdog():
+    """The Mac's view of the Pi: its watchdog ran in the last 10 min and saw no part failing for long."""
+    pi = pi_target()
+    r = sh("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-o", "ServerAliveInterval=4", "-o",
+           "ServerAliveCountMax=2", pi, "cat /opt/deye-home/watchdog.json", timeout=20)
+    st = json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else {}
+    age = time.time() - float(st.get("checked") or 0)
+    if age > 600:
+        return False, f"the Pi's watchdog silent for {int(age // 60)} min" + ("" if st else " (Pi not reachable)")
+    bad = [n for n, p in (st.get("parts") or {}).items() if p.get("ok") is False and p.get("fails", 0) >= 3]
+    return True, "Pi watchdog ran %d s ago%s" % (age, f"; failing there: {', '.join(bad)}" if bad else "")
+
+
+def c_go2rtc_c22():
+    """The Mac's go2rtc that holds the Xiaomi C22 login (the Pi can't relay that camera to Apple Home)."""
+    d = get_json("http://127.0.0.1:1984/api/streams", timeout=6)
+    return "c22" in d, "go2rtc answers" + (" with the C22 stream" if "c22" in d else ", but without the C22 stream")
+
+
+CHECKS_PI = [
+    ("server_bot", "бот на сервері", c_server_bot, None, True),
+    ("server_page", "сторінка екранів на сервері", c_server_page, None, True),
+    ("mirror", "зв'язок Orange Pi із сервером", c_mirror, lambda: restart_unit("deye-home-mirror"), True),
+    ("hubcast", "показ на Nest Hub (hubcast)", c_hubcast, lambda: restart_unit("deye-home-hubcast"), False),
+    ("cameras", "камери", c_cameras, lambda: restart_unit("deye-home-hubcast"), False),
+    ("standby", "запасний бот на Orange Pi", c_pi_standby, lambda: restart_unit("deye-home-standby"), False),
+    ("pi", "пам'ять і диск Orange Pi", c_pi_memory, None, False),
+]
+
+
+def checks() -> list:
+    """What this machine watches. The Pi: CHECKS_PI (+ the TV agent when its unit is enabled there). The Mac: all of
+    CHECKS while nothing runs on the Pi; once hubcast runs on the Pi, the Pi's watchdog covers the server and the
+    home parts there, and the Mac keeps its own parts and watches the Pi's watchdog instead."""
+    if ROLE == "pi":
+        tv = [("tv_agent", "агент телевізора", lambda: (unit_active("deye-home-tv"), "TV agent unit"),
+               lambda: restart_unit("deye-home-tv"), False)] if sh("systemctl", "is-enabled", "deye-home-tv").stdout.strip() == "enabled" else []
+        return CHECKS_PI + tv
+    if hubcast_local() or not pi_target():
+        return CHECKS
+    mine = [c for c in CHECKS if c[0] in ("mirror", "widget", "disk") or (c[0] == "tv_agent" and tv_agent_where() == "mac")]
+    extra = [("pi_watchdog", "сторожовий таймер на Orange Pi", c_pi_watchdog, None, False)]
+    if (Path.home() / "Library/LaunchAgents/com.deye-go2rtc.plist").exists():
+        extra.append(("go2rtc", "камера C22 (go2rtc на Mac)", c_go2rtc_c22, lambda: kickstart("com.deye-go2rtc"), False))
+    return mine + extra
+
+
 CHECKS = [  # name, label (Ukrainian, for the owner), check, fix (None: report only), needs internet
     ("server_bot", "бот на сервері", c_server_bot, None, True),
     ("server_page", "сторінка екранів на сервері", c_server_page, lambda: ssh("sudo systemctl restart deye-hubweb"), True),
@@ -171,7 +265,8 @@ CHECKS = [  # name, label (Ukrainian, for the owner), check, fix (None: report o
 
 def telegram(text: str) -> bool:
     try:
-        e = dict(l.split("=", 1) for l in (BOT / ".env").read_text().splitlines() if "=" in l and not l.startswith("#"))
+        env = Path(os.environ.get("WATCHDOG_ENV") or BOT / ".env")     # the Pi: the standby bot's .env
+        e = dict(l.split("=", 1) for l in env.read_text().splitlines() if "=" in l and not l.startswith("#"))
         tok = e.get("TELEGRAM_BOT_TOKEN", "").strip().strip("'\"")
         chat = e.get("ALLOWED_CHAT_IDS", "").strip().strip("'\"").split(",")[0].strip()
         if not (tok and chat):
@@ -188,10 +283,12 @@ def round_() -> dict:
     st = read_json(STATE)
     parts = st.get("parts", {})
     net = online()
-    for name, label, check, fix, needs_net in CHECKS:
+    active = checks()
+    parts = {n: p for n, p in parts.items() if n in {c[0] for c in active}}   # a part another machine took over
+    for name, label, check, fix, needs_net in active:
         p = parts.setdefault(name, {"fails": 0, "fixed_at": 0, "alerted": False})
         if needs_net and not net:
-            p.update(ok=None, detail="no internet on the Mac: not checked", at=now)
+            p.update(ok=None, detail=f"no internet on the {'Pi' if ROLE == 'pi' else 'Mac'}: not checked", at=now)
             continue
         try:
             good, detail = check()
@@ -207,10 +304,10 @@ def round_() -> dict:
             p["action"], p["fixed_at"] = fix(), now
             continue
         if not p["alerted"] and p["fails"] >= (5 if fix else NO_FIX_ALERT):
-            p["alerted"] = telegram(f"⚠️ Не вдалося полагодити: {label}.\n{detail}"
+            p["alerted"] = telegram(f"⚠️ Не вдалося полагодити: {label}" + (" (Orange Pi)" if ROLE == "pi" else "") + f".\n{detail}"
                                     + (f"\nСпробував: {p.get('action')}" if fix and p.get("action") else "")
                                     + "\nПеревірка: ./release.sh status")
-    st = {"checked": now, "online": net, "parts": parts}
+    st = {"checked": now, "online": net, "role": ROLE, "parts": parts}
     tmp = STATE.with_suffix(".tmp")
     tmp.write_text(json.dumps(st, ensure_ascii=False, indent=1))
     os.replace(tmp, STATE)
@@ -218,6 +315,8 @@ def round_() -> dict:
 
 
 def install() -> None:
+    if ROLE == "pi":
+        raise SystemExit("on the Pi: orangepi/home/setup.sh installs deye-home-watchdog.timer")
     PLIST.parent.mkdir(parents=True, exist_ok=True)
     PLIST.write_bytes(plistlib.dumps({
         "Label": LABEL, "ProgramArguments": ["/usr/bin/python3", "-I", str(Path(__file__).resolve())],

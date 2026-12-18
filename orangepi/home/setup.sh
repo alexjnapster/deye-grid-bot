@@ -41,7 +41,7 @@ rsync -av $DRY --exclude '__pycache__/' --exclude '*.pyc' \
   "$PI:$DEST/"
 rsync -av $DRY "$REPO/screens/luma-tv/tv-agent.py" "$REPO/screens/luma-tv/tv-connect.sh" "$PI:$DEST/luma-tv/"
 run "mkdir -p $DEST/cloud"
-rsync -av $DRY "$REPO/cloud/mirror.py" "$PI:$DEST/cloud/"
+rsync -av $DRY "$REPO/cloud/mirror.py" "$REPO/cloud/watchdog.py" "$PI:$DEST/cloud/"
 rsync -av $DRY "$REPO/orangepi/home/standby.py" "$PI:$DEST/"     # the bot standby watcher (unit stays disabled)
 # cloud.conf (the server's address) comes from the Mac's live folder; the Pi's own key replaces KEY (unit env).
 LIVE_CONF="${LIVE_CONF:-$HOME/Developer/deye-grid-bot/cloud/cloud.conf}"
@@ -72,6 +72,10 @@ else echo "no age public key in ~/.config/deye-backup/backup.conf: copy recipien
 run "command -v age >/dev/null || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq age;
      sudo install -m 644 $DEST/systemd/deye-home-backup.service $DEST/systemd/deye-home-backup.timer /etc/systemd/system/ &&
      sudo systemctl daemon-reload && sudo systemctl enable --now deye-home-backup.timer"
+say "watchdog (WATCHDOG_ROLE=pi, every 2 min): only once hubcast runs here (the Mac then hands those checks over)"
+run "sudo install -m 644 $DEST/systemd/deye-home-watchdog.service $DEST/systemd/deye-home-watchdog.timer /etc/systemd/system/ &&
+     sudo systemctl daemon-reload &&
+     if systemctl is-enabled -q deye-home-hubcast; then sudo systemctl enable --now deye-home-watchdog.timer; else echo 'hubcast not on the Pi: watchdog timer left off'; fi"
 
 say "checks"
 run "$DEST/.venv/bin/python -c 'import pychromecast, httpx, zeroconf; print(\"imports ok\")';

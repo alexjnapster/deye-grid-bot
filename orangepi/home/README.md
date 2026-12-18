@@ -153,3 +153,11 @@ it through the gate: `snapshot.py --pi-backup` keeps only an age file (64 MB cap
 the local copy and keeps 30. No Drive login on the Pi. `DRY=1 bash /opt/deye-home/pi-backup.sh` lists what goes in.
 Restore: decrypt on the Mac like the other backups (`age -d -i identity`), then `tar -xzf`; files are under
 `deye-pi/state/opt/deye-home` and `deye-pi/system/...` (paths from /).
+## Watchdog on the Pi (added 18 Dec 2026)
+
+`cloud/watchdog.py` with `WATCHDOG_ROLE=pi` (deye-home-watchdog.timer, every 2 min; setup.sh enables it only when
+hubcast runs on the Pi) checks the server bot and page, the Pi's mirror stream, hubcast, the cameras, the bot
+standby and the Pi's memory/disk; a fix is `sudo systemctl restart` of that one deye-home unit; Telegram (same
+throttling as on the Mac) uses the standby bot's .env. The Mac's watchdog, once hubcast is on the Pi and
+cloud/orangepi.txt exists, keeps only its own parts (mirror, widget, disk, TV agent while it is on the Mac, the C22
+go2rtc) and checks the Pi's watchdog heartbeat (`/opt/deye-home/watchdog.json` younger than 10 min) instead.
