@@ -25,7 +25,7 @@ case "$cmd" in
     need; git -C "$WT/$name" merge --no-edit main;;
   done)
     need
-    [[ -z "$(git -C "$WT/$name" status --porcelain)" ]] || { echo "$WT/$name has uncommitted changes: commit them first"; exit 1; }
+    [[ -z "$(git -C "$WT/$name" status --porcelain | grep -v " \.venv$")" ]] || { echo "$WT/$name has uncommitted changes: commit them first"; exit 1; }
     [[ "$(git branch --show-current)" == main ]] || { echo "the main folder is not on main"; exit 1; }
     git merge --no-ff --no-edit "wt/$name"
     git worktree remove "$WT/$name" && git branch -d "wt/$name"
