@@ -64,6 +64,18 @@ log = logging.getLogger("hubcast")
 DASHCAST_APP = "84912283"
 DMR_APP = "CC1AD845"   # Google's Default Media Receiver
 RX_NS = "urn:x-cast:dev.deye.hub"   # our receiver's message channel: hubcast sends it the page key
+KEEPALIVE_ID = "hub-keepalive"   # the receiver's own silent track (HUB_KEEPAWAKE): never "someone playing"
+# That track, built in memory: one MPEG-2.5 Layer III frame of digital silence (8 kHz mono, 8 kbps, 576 samples, no
+# bit reservoir) 1669 times = 120.2 s, 120 KB. In code, not a file, so it ships wherever hubcast.py goes (the cloud
+# page server that serves the receiver page, the Orange Pi, the Mac) with no release or mirror change.
+SILENCE_MP3 = bytes.fromhex("ffe318c4c40000034800000000" + "55" * 40 + "4c414d45342e31" + "55" * 12) * 1669
+
+
+def real_media(ms: Any) -> bool:
+    """A media status that is someone's real media, not our keep-awake silence."""
+    return getattr(ms, "content_id", None) != KEEPALIVE_ID
+
+
 IDLE_APPS = {None, "", "E8C28D3C"}  # nothing / Backdrop (the ambient home screen)
 IDLE_NAMES = {"backdrop", "ambient", "photo frame", "home screen"}
 
@@ -295,7 +307,7 @@ class Music:
             ps = getattr(st, "player_state", None)
             if ps == "BUFFERING" and self.seen_buf is None:   # after our load, buffering is ours
                 self.seen_buf = int((time.time() - t0) * 1000)
-            if ps == "PLAYING" and getattr(st, "media_session_id", None) != old:
+            if ps == "PLAYING" and getattr(st, "media_session_id", None) != old and real_media(st):
                 return ps
             time.sleep(0.05)
         return ps
@@ -335,7 +347,8 @@ class Music:
         for n in names:
             d = self.devs.get(n)
             try:
-                if d is not None and getattr(d.media_controller.status, "player_state", None) in ("PLAYING", "BUFFERING", "PAUSED"):
+                ms = d.media_controller.status if d is not None else None
+                if ms is not None and real_media(ms) and getattr(ms, "player_state", None) in ("PLAYING", "BUFFERING", "PAUSED"):
                     out.append(n)
             except Exception:
                 pass
@@ -374,6 +387,8 @@ class Music:
             return
         ms = self._media(name, dev).status
         ps, why = getattr(ms, "player_state", None), getattr(ms, "idle_reason", None)
+        if not real_media(ms):   # the receiver's keep-awake silence came back: our radio is gone
+            ps, why = "IDLE", "CANCELLED"
         if ps == "PLAYING":
             if self.phase.get("phase") != "playing":
                 self.phase = dict(self.phase, phase="playing", err="")
@@ -573,7 +588,7 @@ class Music:
         t = self.devs.get(self.playing.get("target", ""))
         if t is not None:
             ms = self._media(self.playing.get("target", ""), t).status
-            md = getattr(ms, "media_metadata", None) or {}
+            md = (getattr(ms, "media_metadata", None) or {}) if real_media(ms) else {}   # never «Дім · панель» as a song
             now = dict(self.playing, state=getattr(ms, "player_state", "UNKNOWN"), title=md.get("title") or "",
                        artist=md.get("artist") or md.get("subtitle") or "", song=self.song)
             now.pop("url", None)
@@ -893,6 +908,9 @@ class Cfg:
         # Our own Cast receiver (Cast Developer Console app id; the page is <HUB_CAST_URL host>/cast/receiver.html and lets
         # the Hub's touch screen through). Empty: DashCast as before. A launch that fails falls back to DashCast for 6 h.
         self.cast_app = g("HUB_CAST_APP_ID", "").strip().upper()
+        # R&D 2026-12-18, off unless HUB_KEEPAWAKE=1: the receiver plays a muted, truly silent track (cast/silence.mp3)
+        # so the Hub does not lay its photo frame over an idle app. Real radio replaces it; the Hub volume is untouched.
+        self.keepawake = g("HUB_KEEPAWAKE", "0").strip() == "1"
         # The id the Hub reports while it leads a speaker group running our app (the group session's copy of it):
         # that is our dashboard too, never something to step aside for or relaunch over. More ids: comma-separated.
         self.cast_group_apps = {x.strip().upper() for x in g("HUB_CAST_GROUP_APP_IDS", "531A4F84").split(",") if x.strip()}
@@ -2024,6 +2042,31 @@ class _TimedErrors(dict):
         return v if v and time.time() - self.at.get(k, 0.0) < within else None
 
 
+def health_line() -> str:
+    """Threads, open files, now/peak RSS of this process and the camera ffmpegs (ru_maxrss is bytes on macOS,
+    KiB on Linux: the Orange Pi logged "peak RSS 0.1 MB" before 2026-12-18)."""
+    import resource, sys
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1048576 if sys.platform == "darwin" else 1024)
+    now, fds = None, None
+    try:
+        now = int(next(l.split()[1] for l in open("/proc/self/status") if l.startswith("VmRSS:"))) / 1024
+        fds = len(os.listdir("/proc/self/fd"))
+    except (OSError, StopIteration, ValueError):
+        pass
+    kids = sh_count_children()
+    return "threads %d, fds %s, RSS %s MB (peak %.0f), ffmpeg %s" % (
+        threading.active_count(), fds if fds is not None else "?", "%.0f" % now if now else "?", peak, kids)
+
+
+def sh_count_children() -> str:
+    try:
+        me = str(os.getpid())
+        n = sum(1 for d in os.listdir("/proc") if d.isdigit() and open(f"/proc/{d}/stat").read().split(") ")[-1].split()[1] == me)
+        return str(n)
+    except OSError:
+        return "?"
+
+
 class Cameras:
     """Camera pictures on request, per camera (2026-12-18, owner: "frames, not streams, until you click the camera").
 
@@ -2200,8 +2243,8 @@ class Cameras:
             why: Dict[str, str] = {}
             rurl, lst = self._relay(url, why)
             rfd, wfd = os.pipe()
-            cmd = [self.ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp",
-                   "-timeout", "10000000", "-skip_frame", "nokey", "-i", rurl, "-an",
+            cmd = [self.ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-filter_threads", "1", "-rtsp_transport", "tcp",
+                   "-timeout", "10000000", "-threads", "1", "-skip_frame", "nokey", "-i", rurl, "-an",
                    "-map", "0:v", "-vf", "fps=1,scale='min(720,iw)':-2", "-c:v", "mjpeg", "-q:v", "5", "-f", "image2pipe", "pipe:1",
                    "-map", "0:v", "-vf", "fps=1,scale=32:18,format=gray", "-f", "rawvideo", f"pipe:{wfd}"]
             p = None
@@ -2935,6 +2978,8 @@ def make_handler(hub: Hub, key: str):
             if u.path == "/radio/stations.json":
                 f = HERE / "radio" / "stations.json"
                 return self._send(200, f.read_bytes() if f.is_file() else b"[]", "application/json; charset=utf-8")
+            if u.path == "/cast/silence.mp3":   # the keep-awake track (public: 120 s of digital silence, 8 kbps)
+                return self._send(200, SILENCE_MP3, "audio/mpeg", {"Cache-Control": "public, max-age=86400"})
             if u.path == "/cast/receiver.html":   # our Cast receiver: the page only, its key comes in a Cast message
                 raw, gz = hub.page()
                 return self._send(200, raw, "text/html; charset=utf-8", {"Cache-Control": "no-cache"}, gz=gz)
@@ -3075,7 +3120,7 @@ class Supervisor:
         try:  # what was just played, for a quiet «Щойно грало» line on the page
             md = getattr(status, "media_metadata", None) or {}
             title = md.get("title") or md.get("songName")
-            if title and self.cast and not self.ours_app(getattr(self.cast.status, "app_id", None)):
+            if title and real_media(status) and self.cast and not self.ours_app(getattr(self.cast.status, "app_id", None)):
                 self.hub.cast_state["played"] = {"title": str(title)[:80],
                                                  "artist": str(md.get("artist") or md.get("albumArtist") or "")[:60],
                                                  "at": time.time()}
@@ -3172,7 +3217,7 @@ class Supervisor:
         """Hand our receiver the page key (in a Cast message: never in the address the console stores)."""
         try:
             k = (parse_qs(urlparse(self.hub.cfg.cast_url).query).get("k") or [""])[0]   # the server page's own key
-            self.rx.send_message({"k": k})
+            self.rx.send_message({"k": k, "keepawake": 1 if self.hub.cfg.keepawake else 0})
             if self.music is not None and self.music.page_msg and self.music.page_msg.get("audio"):
                 self.rx.send_message(self.music.page_msg)   # the fallback radio, on the Hub's own speaker again
         except Exception as e:
@@ -3269,10 +3314,12 @@ class Supervisor:
                 if r.status_code != 200:
                     return None, 0.0
                 j = r.json()
+                self._alive_h = j.get("h")
                 return (float(j["age"]) if j.get("age") is not None else None), float(j.get("up") or 0)
             except Exception:
                 return None, 0.0
         at = _ALIVE.get("at")
+        self._alive_h = _ALIVE.get("h")
         return (time.time() - at if at else None), time.time() - _STARTED
 
     def alive_check(self, now: float, app: Any) -> bool:
@@ -3287,7 +3334,10 @@ class Supervisor:
         if self.music is not None and self.music.playing.get("mode") == "group":
             return False
         self._alive_at = now
+        self._alive_h = None
         age, up = self.alive_age()
+        if self.hidden_check(now, age):
+            return True
         stale = age > self.ALIVE_STALE if age is not None else (up > 900 and now - self.ours_since > 900)
         if up <= 0 or not stale or now - getattr(self, "_alive_fix", 0) < self.ALIVE_GAP:
             return False
@@ -3298,6 +3348,40 @@ class Supervisor:
         self.ours_since = None
         self.hold_until = now + 4
         self.last_cast = 0.0   # our own reopen: not limited by the 2-minute rule
+        return True
+
+    HIDDEN_AFTER = 2       # heartbeats in a row (a minute apart) that say "hidden" while the Hub runs our app
+    HIDDEN_GAP = 180       # at most one such relaunch per 3 min
+    HIDDEN_DOUBT = 3       # hidden again within 2 min of each of 3 relaunches in a row: the flag is not to be trusted
+
+    def hidden_check(self, now: float, age: Optional[float]) -> bool:
+        """The Hub's photo frame (ambient) drawn over our running app (2026-12-18, on the Orange Pi): Cast status
+        still says our app, the page beats on time, but its document is hidden (h=1). Closing our app makes the Hub
+        fall back to its home screen and the normal re-cast brings the dashboard back on top. Only while we want
+        the cast, never during our radio group; if every relaunch is hidden again at once, stop trusting the flag
+        (30 min)."""
+        if age is None or age > 150 or getattr(self, "_alive_h", None) != 1:
+            self._hidden_n = 0
+            if getattr(self, "_alive_h", None) == 0 and getattr(self, "_hidden_fix", 0):
+                self._hidden_doubt = 0
+            return False
+        self._hidden_n = getattr(self, "_hidden_n", 0) + 1
+        if self._hidden_n < self.HIDDEN_AFTER or now - getattr(self, "_hidden_fix", 0) < self.HIDDEN_GAP:
+            return False
+        if now < getattr(self, "_hidden_pause", 0) or not self.hub.want_cast():
+            return False
+        if now - getattr(self, "_hidden_fix", 0) < self.HIDDEN_GAP + 180:
+            self._hidden_doubt = getattr(self, "_hidden_doubt", 0) + 1
+            if self._hidden_doubt >= self.HIDDEN_DOUBT:
+                self._hidden_pause, self._hidden_doubt = now + 1800, 0
+                log.warning("Our page says hidden right after every relaunch: not acting on it for 30 min")
+                return False
+        self._hidden_fix, self._hidden_n = now, 0
+        log.warning("The Hub's photo frame covers our running page (heartbeat says hidden): relaunching it")
+        self.cast.quit_app()
+        self.ours_since = None
+        self.hold_until = now + 4
+        self.last_cast = 0.0
         return True
 
     def _stop_browser(self) -> None:
@@ -3393,7 +3477,7 @@ class Supervisor:
             self.key_at = now
             try:
                 k = (parse_qs(urlparse(self.hub.cfg.cast_url).query).get("k") or [""])[0]
-                self.rx.send_message({"k": k})
+                self.rx.send_message({"k": k, "keepawake": 1 if self.hub.cfg.keepawake else 0})
             except Exception as e:
                 log.info("receiver hello not sent (%s)", e)
         idle = app in IDLE_APPS or disp in IDLE_NAMES
@@ -3592,12 +3676,10 @@ def main() -> None:
     threading.Thread(target=hub.door.run, daemon=True, name="door").start()
     threading.Thread(target=hub.watch, daemon=True, name="watch").start()
 
-    def heartbeat() -> None:  # one line every 30 min: memory and threads, to spot leaks
-        import resource
+    def heartbeat() -> None:  # one line every 30 min: memory, threads, open files, to spot leaks
         while True:
             time.sleep(1800)
-            rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1048576
-            log.info("alive: threads %d, peak RSS %.1f MB", threading.active_count(), rss)
+            log.info("alive: %s", health_line())
     threading.Thread(target=heartbeat, daemon=True, name="heartbeat").start()
     log.info("Hub page on http://%s:%s/?k=… (mode %s, %d camera(s))", lan_ip(None), cfg.port, cfg.mode,
              len(cfg.cameras))

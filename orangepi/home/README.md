@@ -127,3 +127,45 @@ and `rm ~/Developer/deye-grid-bot/cloud/orangepi.txt` so the Mac stops deferring
 ```bash
 ssh oleksandr@192.168.86.216 'sudo systemctl disable --now deye-home-hubcast deye-home-tv deye-home-mirror deye-home-standby; sudo rm -f /etc/systemd/system/deye-home-*.service; sudo rm -rf /etc/systemd/system/deye-home-tv.service.d; sudo systemctl daemon-reload; sudo rm -rf /opt/deye-home'
 ```
+
+## The Pi's upload (church.json + camera frames), added 18 Dec 2026
+
+With hubcast on the Pi, church.json (the bot's morning brief) and the camera frames / doorbell for the server page
+are made on the Pi. The Pi's mirror (`stream` mode, `PiUp`) sends them through the one upload its key may run:
+`cd deye-grid-bot && /usr/bin/python3 cloud/snapshot.py --up-pi` (tar on stdin, at most 8 MB; snapshot.py keeps only
+`church.json` and `cams/*`). Install order: server first, then the Pi.
+1. Release (snapshot.py with `--up-pi` reaches the server).
+2. On the server: back up and replace the gate:
+   `cp ~/.ssh/deye-stream-gate.py ~/.ssh/deye-stream-gate.py.bak-$(date +%Y%m%d-%H%M)` then copy
+   `orangepi/home/stream-gate.py` over it (mode 700).
+3. The Pi's mirror (cloud/mirror.py from the release) starts sending; log line `up-pi failed` means the gate is old.
+   `DEYE_PI_UP=0` in the unit turns it off.
+The Mac's mirror keeps sending frames it fetches from the Pi's hubcast too (harmless duplicates) until its own
+CamRelay is retired.
+
+## Nightly backup of the Pi (added 18 Dec 2026)
+
+`pi-backup.sh` (deye-home-backup.timer, 03:30) packs /opt/deye-home (no venvs/logs; sqlite as consistent copies), the
+deye units and drop-ins, the hardening and apt/sudoers rules, the Pi's server key and the collector/AirConnect config,
+encrypts it ON THE PI with age to the same PUBLIC key as the Mac/server backups (`backup-recipient.txt`), and sends
+it through the gate: `snapshot.py --pi-backup` keeps only an age file (64 MB cap) in the server's ~/deye-pi-backup
+(newest 3). The server's Drive backup (03:45) uploads those to `gdrive:DeyeBackup/pi`, checks Drive's MD5, deletes
+the local copy and keeps 30. No Drive login on the Pi. `DRY=1 bash /opt/deye-home/pi-backup.sh` lists what goes in.
+Restore: decrypt on the Mac like the other backups (`age -d -i identity`), then `tar -xzf`; files are under
+`deye-pi/state/opt/deye-home` and `deye-pi/system/...` (paths from /).
+## Watchdog on the Pi (added 18 Dec 2026)
+
+`cloud/watchdog.py` with `WATCHDOG_ROLE=pi` (deye-home-watchdog.timer, every 2 min; setup.sh enables it only when
+hubcast runs on the Pi) checks the server bot and page, the Pi's mirror stream, hubcast, the cameras, the bot
+standby and the Pi's memory/disk; a fix is `sudo systemctl restart` of that one deye-home unit; Telegram (same
+throttling as on the Mac) uses the standby bot's .env. The Mac's watchdog, once hubcast is on the Pi and
+cloud/orangepi.txt exists, keeps only its own parts (mirror, widget, disk, TV agent while it is on the Mac, the C22
+go2rtc) and checks the Pi's watchdog heartbeat (`/opt/deye-home/watchdog.json` younger than 10 min) instead.
+## Fewer SD-card writes (added 18 Dec 2026)
+
+The stream rewrote `history.db` (0.5 MB, about once a minute) and `live.json` (every ~10 s) in /opt/deye-home:
+19 MB/h, ~450 MB a day on the SD card. deye-home-mirror now has `RuntimeDirectory=deye-home` and
+`DEYE_VOLATILE_DIR=/run/deye-home`: those two and `cloud-health.json` are written there, and /opt/deye-home holds a
+symlink to each. After a reboot the links dangle for the few seconds until the stream resends the files (hubcast
+already copes with a missing file). If another program ever writes one of these files on the Pi (for example a local
+live feed), take its name out of `mirror.VOLATILE` first, or the two will keep replacing each other's file.

@@ -126,3 +126,16 @@ def test_mirror_asks_cameras_without_a_picture(tmp_path, monkeypatch):
     r = mirror.CamRelay(); r.due(1001.0)
     assert r.collect(1001.0) == {}
     assert "http://127.0.0.1:8790/cam/0.jpg?k=k&live=1" in asked and "http://127.0.0.1:8790/cam/1.jpg?k=k" in asked
+
+
+def test_hub_tile_stream_uses_one_decoder_and_one_filter_thread():
+    """Pi bench 18 Dec: with keyframes only, one decoder and one filter thread took a tile from 42 to 33 MB."""
+    src = (Path(__file__).parent / "hubcast.py").read_text()
+    i = src.index("    def stream(self, i: int, url: str) -> None:")
+    body = src[i:src.index("    def run(self)", i)]
+    assert '"-threads", "1", "-skip_frame", "nokey"' in body and '"-filter_threads", "1"' in body
+
+
+def test_health_line_reads_this_process():
+    line = hubcast.health_line()
+    assert line.startswith("threads ") and "ffmpeg" in line

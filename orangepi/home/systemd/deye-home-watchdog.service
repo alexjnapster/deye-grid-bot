@@ -1,0 +1,15 @@
+[Unit]
+Description=Home watchdog on the Orange Pi (cloud/watchdog.py, WATCHDOG_ROLE=pi): hubcast, cameras, mirror, standby, server
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=oleksandr
+WorkingDirectory=/opt/deye-home
+Environment=WATCHDOG_ROLE=pi
+Environment=WATCHDOG_ENV=/opt/deye-home/bot/.env
+ExecStart=/usr/bin/python3 -I /opt/deye-home/cloud/watchdog.py
+StandardOutput=append:/opt/deye-home/logs/watchdog.log
+StandardError=append:/opt/deye-home/logs/watchdog.log
+MemoryMax=40M
+TimeoutStartSec=110
