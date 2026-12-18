@@ -178,6 +178,11 @@ class Config:
     climb_rules: str = "on"            # owner's picks 2026-12-18 (climb_rules.py)
     charge_now_step_amps: int = 15     # owner 2026-12-18 03:03: Charge now climbs +15 A per stable hold (5 = off)
     local_holds: str = "on"            # LOCAL_HOLDS=off: holds count only Deye Cloud readings (~1 a minute)
+    # fast mode, owner 2026-12-18 12:01 «Do all that»; each part has its own switch (0 = off)
+    fast_hold_local_s: float = 20.0    # FAST_HOLD_LOCAL_S: 20 s holds on Wi-Fi readings all >= 175 V
+    fast_rules_min_v: float = 150.0    # FAST_RULES_MIN_V: trend / steadiness / sag / ceiling waits only under this (owner 12:01 «Local rules to 150»)
+    fast_recover_s: float = 600.0
+    fast_f56_keep: str = "on"          # FAST_F56_KEEP: no repeat order after F56 alone (relay closed all along)      # FAST_RECOVER_S: back within this from F56 / relay open: +15 A to the last good level
     sag_margin_volts: float = 2.0
     relay_floor_margin_volts: float = 5.0
     hold_max_swing_volts: float = 12.0
@@ -306,6 +311,10 @@ class Config:
             climb_rules=(os.getenv("CLIMB_RULES", "on") or "on").strip().lower(),
             charge_now_step_amps=int(os.getenv("CHARGE_NOW_STEP_AMPS", "15") or 15),
             local_holds=(os.getenv("LOCAL_HOLDS", "on") or "on").strip().lower(),
+            fast_hold_local_s=float(os.getenv("FAST_HOLD_LOCAL_S", "20") or 0),
+            fast_rules_min_v=float(os.getenv("FAST_RULES_MIN_V", "150") or 0),
+            fast_recover_s=float(os.getenv("FAST_RECOVER_S", "600") or 0),
+            fast_f56_keep=(os.getenv("FAST_F56_KEEP", "on") or "on").strip().lower(),
             sag_margin_volts=float(os.getenv("SAG_MARGIN_VOLTS", "2") or 2),
             relay_floor_margin_volts=float(os.getenv("RELAY_FLOOR_MARGIN_VOLTS", "5") or 5),
             hold_max_swing_volts=float(os.getenv("HOLD_MAX_SWING_VOLTS", "12") or 12),
@@ -2070,6 +2079,8 @@ class GridBot:
                 # the grid is there (voltage present) but the inverter cut itself off: restart two 5 A steps
                 # lower than before the trip (user's choice 2026-12-13), not from 5 A
                 r_ = self.ramp
+                if getattr(self, "_hold", None):
+                    self._hold["trip"] = True               # the relay opened during this hold (fast mode part 4)
                 if not getattr(self, "_tripped", False):
                     self._tripped = True
                     r_.level = 0            # owner 2026-12-17: every off-grid event starts again from 5 A
@@ -2864,7 +2875,12 @@ class GridBot:
     def _end_hold(self, at: float, why: str) -> None:
         h, self._hold = self._hold, None
         mins = max(0, int((at - h["since"]) / 60))
-        self._applied_amps = None                            # normal rules resume: the next reading resends its value
+        # fast mode part 4 (owner 2026-12-18): F56 alone with the relay closed all along and nothing held: the level
+        # on the inverter is still the one we sent, so no repeat order (FAST_F56_KEEP=off: resend as before)
+        keep = (getattr(self.cfg, "fast_f56_keep", "on") == "on" and not h.get("trip")
+                and not h.get("held_orders") and getattr(self, "_grid_bad", None) != "relay")
+        if not keep:
+            self._applied_amps = None                        # normal rules resume: the next reading resends its value
         self._limit_applied = False
         g = getattr(self, "_gl", None)
         if g is not None:
@@ -2985,6 +3001,9 @@ class GridBot:
         self.steps.fast_min_volts = max(self.steps.min_volts, float(getattr(self.cfg, "hold_fast_min_volts", 175) or 175))
         self.steps.fast_return = getattr(self.cfg, "fast_return", "on") != "off"
         self.steps.step_a = self.charge_now_step()     # +15 A only while Charge now is active, else +5 A
+        self.steps.fm_hold_s = float(getattr(self.cfg, "fast_hold_local_s", 20) or 0)
+        self.steps.fm_rules_volts = float(getattr(self.cfg, "fast_rules_min_v", 150) or 0)
+        self.steps.fm_recover_s = float(getattr(self.cfg, "fast_recover_s", 600) or 0)
         self.steps.fast_return_min_volts = max(self.steps.min_volts,
                                                float(getattr(self.cfg, "fast_return_min_volts", 170) or 170))
         c, ru = self.cfg, self.steps.rules

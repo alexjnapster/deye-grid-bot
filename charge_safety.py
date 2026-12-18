@@ -35,7 +35,11 @@ FAST_RETURN_MIN_VOLTS = 170.0   # owner's card 2026-12-18 02:19: on the way back
 MIN_FRESH = 2                   # a hold needs at least 2 fresh readings (Deye data can lag): never step on one
 STABLE_LEVEL_S = 300            # a level held this long counts as "last stable"
 LOCAL_SETTLE_S = 15             # home Wi-Fi readings this soon after a step don't count for its hold
-RESTART_GAP_S = 5 * 60          # a restart counts as "the grid stayed on" only if the bot was gone at most this long
+RESTART_GAP_S = 5 * 60
+FM_HOLD_S = 20.0
+FM_RULES_VOLTS = 150.0
+FM_RECOVER_S = 600.0
+FM_RECOVER_CLIMB_S = 30 * 60          # a restart counts as "the grid stayed on" only if the bot was gone at most this long
 FAST_RETURN_WINDOW_S = 30 * 60  # after a short drop, the way back to the last stable level (if it was this recent)
 
 
@@ -69,6 +73,12 @@ class StepPolicy:
         self.fast_return = True                 # FAST_RETURN=on
         self.fast_return_min_volts = FAST_RETURN_MIN_VOLTS
         self.rules_on = True                    # CLIMB_RULES=on
+        # fast mode (owner 2026-12-18 12:01 «Do all that»), each part its own switch (0 = off):
+        self.fm_hold_s = FM_HOLD_S              # FAST_HOLD_LOCAL_S: hold when Wi-Fi readings are in it and all >= 175 V
+        self.fm_rules_volts = FM_RULES_VOLTS    # FAST_RULES_MIN_V: the extra waits only when a reading is under this
+        self.fm_recover_s = FM_RECOVER_S        # FAST_RECOVER_S: back from F56 / relay open this fast -> +15 A steps
+        self.drop_at: float | None = None       # when F56 / relay open began with the grid still there
+        self.recover_until = 0.0                # +15 A steps back to the last good level until then
         # owner 2026-12-18 03:03 «charge now need to have not 5A jumps but quickly climb by 15A»: the ONE exception to
         # +5 A. The bot sets this to CHARGE_NOW_STEP_AMPS (15) only while a Charge-now request is active; else 5.
         self.step_a = STEP_A
@@ -136,6 +146,15 @@ class StepPolicy:
         self.t = max(self.t, at)
         self.seen = True
         self.connected = bool(grid_on and relay_closed)
+        if grid_on and (not relay_closed or alarm):
+            if self.drop_at is None:
+                self.drop_at = at
+        elif grid_on and relay_closed and self.drop_at is not None:
+            if self.fm_recover_s and at - self.drop_at <= self.fm_recover_s:
+                self.recover_until = at + FM_RECOVER_CLIMB_S
+            self.drop_at = None
+        elif not grid_on:
+            self.drop_at, self.recover_until = None, 0.0          # a real outage: the normal 5 A climb
         if self._restart is not None:
             self._after_restart(at)
         if self.connected and at - self.conn_at >= 60:
@@ -229,9 +248,12 @@ class StepPolicy:
         floor = self.fast_return_min_volts if self.fast_return_to(k, at) is not None else self.fast_min_volts
         fast = bool(win) and all(v >= floor for v in win)
         cur = self.last.get(k)
-        if fast and cur is not None and self.rules.slow_near_ceiling(cur + STEP_A, at):
+        strong = self.fm_rules_volts and bool(win) and all(v >= self.fm_rules_volts for v in win)
+        if fast and cur is not None and not strong and self.rules.slow_near_ceiling(cur + STEP_A, at):
             fast = False                            # 3: within 10 A of this hour's ceiling: the slow hold
         need = min(self.fast_hold_s, self.hold_s) if fast else self.hold_s
+        if fast and self.fm_hold_s and any(self.sources.get(t) == "local" for t, _ in self.window(k, at)):
+            need = min(need, self.fm_hold_s)        # fast mode: Wi-Fi readings every few seconds, all >= 175 V
         if self.rules.last_down_at > up:            # 19: after a step down, 3 min steady first
             need = max(need, self.rules.post_down_s)
         return need, len(win), fast
@@ -311,14 +333,19 @@ class StepPolicy:
         step = self.step_a if self.step_a in (STEP_A, CHARGE_NOW_STEP_A) else STEP_A   # never anything else
         nxt = min(want, last + step)
         back = self.fast_return_to(k, at)
+        if back is not None and last < back and self.fm_recover_s and at <= self.recover_until:
+            step = max(step, CHARGE_NOW_STEP_A)     # fast mode: back from a short F56 / relay drop in +15 A steps
+            nxt = min(want, last + step)
         if back is not None and last < back:
             nxt = min(nxt, back)                    # a +15 A step never overshoots the level it is returning to
+        win_all = self.window(k, at)
+        strong = self.fm_rules_volts and bool(win_all) and all(v >= self.fm_rules_volts for _, v in win_all)
         if self.rules_on:
             win = self.window(k, at)
             recent = [x for x in win if x[0] >= at - need - 30] or win[-MIN_FRESH:]
             if len(recent) < MIN_FRESH:
                 recent = win[-MIN_FRESH:]
-            why = self.rules.block(last, nxt, recent, at)      # the hold itself: its last `need` seconds
+            why = self.rules.block(last, nxt, recent, at, strong=bool(strong))   # the hold: its last `need` s
             if why:
                 return "hold", None, why
         h = self.held.get(k)
@@ -362,6 +389,8 @@ class StepPolicy:
                 "fast_return_min_volts": self.fast_return_min_volts,
                 "last_stable": (self.last_stable.get(k) or {}).get("amps"),
                 "fast_return_to": self.fast_return_to(k, at),
+                "fast_mode": {"hold_s": self.fm_hold_s, "rules_min_v": self.fm_rules_volts,
+                              "recover_s": self.fm_recover_s, "recovering": at <= self.recover_until},
                 "fresh_sources": sorted({self.sources.get(t, "cloud") for t, _ in self.window(k, at)}),
                 "rules": self.rules.live(at) if self.rules_on else None,
                 "last_problem": self.unstable_why or None,

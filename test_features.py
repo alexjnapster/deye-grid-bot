@@ -992,6 +992,7 @@ def test_inverter_trip_goes_to_5a_once_then_climbs_5a_with_holds(server, tmp_pat
             finally:
                 bot.time.time = real
 
+        b.cfg.fast_recover_s = 0                           # the +5 A climb; fast mode's +15 A return: test_fast_mode.py
         b.state.grid = "on"
         await poll(162)
         assert sent == [5]                                 # first reading after a start: 5 A, never more

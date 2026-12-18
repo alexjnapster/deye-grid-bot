@@ -295,8 +295,10 @@ class ClimbRules:
         return None
 
     # ---- the gate before a step up ------------------------------------------------------------------------------
-    def block(self, cur: int, nxt: int, window: list[tuple[float, float]], at: float) -> str | None:
-        """Why the +5 A step from `cur` to `nxt` must wait, or None. `window`: the hold's fresh (time, volts)."""
+    def block(self, cur: int, nxt: int, window: list[tuple[float, float]], at: float, strong: bool = False) -> str | None:
+        """Why the +5 A step from `cur` to `nxt` must wait, or None. `window`: the hold's fresh (time, volts).
+        strong (fast mode, owner 2026-12-18: every reading >= 180 V): the steadiness, sag-forecast and trend waits are
+        skipped (the relay-floor forecast too: it is a sag forecast); the cap and the cool-down stay."""
         c = self.cap(at)
         if c and nxt > c[0]:
             return f"{c[1]}: до {c[0]} А ще {int((c[2] - at) // 60) + 1} хв"
@@ -306,16 +308,16 @@ class ClimbRules:
         if window:
             low = min(v for _, v in window)
             swing = max(v for _, v in window) - low
-            if swing >= self.max_swing:
+            if swing >= self.max_swing and not strong:
                 return f"напруга гуляє {swing:.0f} В (треба < {self.max_swing:g} В)"
             pred = self.predict(low, nxt - cur, at)
-            if pred < self.min_volts + self.sag_margin:
+            if pred < self.min_volts + self.sag_margin and not strong:
                 return f"чекаю: прогноз {pred:.0f} В після +{nxt - cur} А"
             rf = self.relay_floor(at)
-            if rf and pred < rf + self.relay_margin:
+            if rf and pred < rf + self.relay_margin and not strong:
                 return f"чекаю: прогноз {pred:.0f} В після +{nxt - cur} А, реле інвертора ~{rf:.0f} В"
             s = self.slope(window)
-            if s is not None and s < self.trend_limit:
+            if s is not None and s < self.trend_limit and not strong:
                 return f"напруга падає {abs(s):.1f} В/хв"
         return None
 
