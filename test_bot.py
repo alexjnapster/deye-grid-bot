@@ -1119,6 +1119,85 @@ def test_air_backup_sources_and_failover(server, tmp_path):
     asyncio.run(go())
 
 
+# ---- air alerts: restart memory, announcing across a source switch, the real end time (2026-12-18) ---------------
+def _air_bot(server, tmp_path, seq):
+    import airalert
+    cfg = make_cfg(server, tmp_path)
+    cfg.air_alerts, cfg.alerts_token, cfg.air_default_on = True, "tok", True
+    b = bot.GridBot(cfg)
+    b.state.chats.add(1)
+    async def fake_fetch(now):
+        return seq.pop(0)
+    b.air.fetch = fake_fetch
+    sent = []
+    async def send_message(chat, text, **kw):
+        sent.append(text)
+    ctx = Ctx()
+    ctx.bot.send_message = send_message
+    return b, ctx, sent, airalert
+
+
+def test_air_restart_during_an_alert_neither_repeats_nor_loses_the_all_clear(server, tmp_path):
+    import airalert
+    now = time.time()
+    path = tmp_path / "air_state.json"
+    path.write_text(json.dumps({"active": True, "level": "red", "since": now - 1800, "place": "м. Дніпро",
+                                "kinds": ["air_raid"], "threats": [], "source": "alerts.in.ua", "checked": now - 60}))
+
+    async def go():
+        seq = [airalert.AirState(active=True, level="red", since=now - 1800, place="м. Дніпро", checked=now,
+                                 source="alerts.in.ua", kinds=["air_raid"]),
+               airalert.AirState(checked=now, source="alerts.in.ua", ended=now - 1800 + 3600)]
+        b, ctx, sent, _ = _air_bot(server, tmp_path, seq)
+        assert b.air.state_path == path and b.air.state.active   # the bot passes the path; the alert is restored
+        await b.check_air(ctx)
+        assert sent == [], "a restart during an alert does not repeat «тривога»"
+        await b.check_air(ctx)
+        assert len(sent) == 1 and "Відбій" in sent[0] and "1 год" in sent[0], sent
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_air_source_switch_announces_real_changes_only(server, tmp_path):
+    async def go():
+        import airalert
+        now = time.time()
+        on = dict(active=True, level="red", since=now - 600, place="м. Дніпро", kinds=["air_raid"], checked=now)
+        seq = [airalert.AirState(**on, source="alerts.in.ua"),          # told: тривога
+               airalert.AirState(checked=now, source="ubilling"),       # a blip to the backup: quiet
+               airalert.AirState(checked=now, source="ubilling"),       # still the backup's quiet view
+               airalert.AirState(checked=now, source="alerts.in.ua"),   # main is back, really over: the all-clear
+               airalert.AirState(**dict(on, place="Дніпропетровська область"), source="ubilling"),   # blip, on: quiet
+               airalert.AirState(checked=now, source="alerts.in.ua"),   # back, off: nothing was told, nothing to say
+               # alerts.in.ua is suspect (the backup disagrees): the backup's alert is announced
+               airalert.AirState(**dict(on, place="Дніпропетровська область"), source="ubilling",
+                                 error=airalert.MISMATCH_UK)]
+        b, ctx, sent, _ = _air_bot(server, tmp_path, seq)
+        for n in range(7):
+            await b.check_air(ctx)
+        assert len(sent) == 3, sent
+        assert "Відбій" not in sent[0] and "Відбій" in sent[1] and "Дніпропетровська область" in sent[2]
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_air_all_clear_uses_the_real_end_not_the_grace(server, tmp_path):
+    async def go():
+        import airalert
+        now = time.time()
+        seq = [airalert.AirState(active=True, level="red", since=now - 1500, place="м. Дніпро", checked=now,
+                                 source="alerts.in.ua", kinds=["air_raid"]),
+               airalert.AirState(checked=now, source="alerts.in.ua", ended=now - 1500 + 1200)]   # ended 5 min ago
+        b, ctx, sent, _ = _air_bot(server, tmp_path, seq)
+        await b.check_air(ctx)
+        await b.check_air(ctx)
+        assert "Тривала 20 хв" in sent[-1], sent[-1]
+        log = json.loads((tmp_path / "air_log.json").read_text())
+        assert abs(log[-1]["end"] - (now - 300)) < 1
+        await b.deye.close()
+    asyncio.run(go())
+
+
 def test_weather_forecast_and_risks():
     import weather
     from zoneinfo import ZoneInfo

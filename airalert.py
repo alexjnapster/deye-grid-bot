@@ -158,6 +158,9 @@ class AirState:
     areas: list[dict] = field(default_factory=list)       # each active record for us: {title, type, level, kind, since, uid}
     threat_items: list[dict] = field(default_factory=list)  # {type, level, since, text (source_message)}
     notes: str = ""                      # the alert's notes («За повідомленням голови ОВА»)
+    # when a red alert really ended: the moment the source first said so, before the END_GRACE_S hold.
+    # Set only on the check that reports the end; the all-clear's time and duration use it.
+    ended: float | None = None
     updated: float | None = None         # newest updated_at of our records
     history: dict | None = None          # month history summary, see history_summary()
 
@@ -552,7 +555,7 @@ class AirAlerts:
         if self._end_seen is None:
             self._end_seen = now
         if now - self._end_seen >= self.end_grace_s:
-            self._end_seen = None
+            st.ended, self._end_seen = self._end_seen, None
             return st
         held = AirState(active=True, place=prev.place, since=prev.since, kinds=list(prev.kinds),
                         threats=list(prev.threats), level=prev.level or "red", checked=now, source=st.source,

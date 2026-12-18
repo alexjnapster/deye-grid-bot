@@ -28,7 +28,7 @@ import os
 import sys
 import statistics
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace as dc_replace
 from datetime import datetime, timedelta
 from datetime import time as dtime
 from pathlib import Path
@@ -1005,7 +1005,10 @@ class GridBot:
         self._precharge_offered: set[float] = set()
         self._prev_live = None
         air = (airalert.AirAlerts(cfg.alerts_token, cfg.air_oblast_uid, cfg.air_place, cfg.ua_alarm_key,
-                                  cfg.ua_alarm_regions, cfg.air_free_source, cfg.tz) if cfg.air_alerts else None)
+                                  cfg.ua_alarm_regions, cfg.air_free_source, cfg.tz,
+                                  # a restart during an alert neither repeats «тривога» nor loses the all-clear
+                                  state_path=Path(cfg.state_file).with_name("air_state.json"))
+               if cfg.air_alerts else None)
         self.air = air if air and air.sources else None
         self.neptun = (airalert.Neptun(airalert.OBLASTS.get(cfg.air_oblast_uid, ""), cfg.weather_lat, cfg.weather_lon,
                                        cfg.neptun_seconds)
@@ -6349,13 +6352,22 @@ class GridBot:
             if new.active and not new.threats and v.types:
                 new.threats, new.threat_source = list(v.types), "neptun"
         self.air.state = new
+        said = getattr(self, "_air_said", old.active)     # what Telegram was last told: on or off
+        # the main source, or a backup that took over because the main one is suspect (airalert.AirSuspect)
+        trusted = new.source == (self.air.sources or [new.source])[0] or bool(new.error)
         if old.source and new.source != old.source:
-            # a backup source took over (or the main one is back): sources differ in detail,
-            # so don't announce the difference as a new alert or an all-clear
+            # a backup source took over (or the main one is back): sources differ in detail, so a difference
+            # alone is not news. Announce only a real change from what Telegram was told, from a trusted source.
             log.info("Air alerts now from %s (was %s)", new.source, old.source)
-            if new.active != old.active:
-                self.write_live()
-            return
+            if not trusted or new.active == said:
+                if new.active != old.active:
+                    self.write_live()
+                return
+        if trusted and old.active != said:
+            # a backup's silent view sits in between: announce against what Telegram was told, so an alert that
+            # was never announced gets no all-clear, and an announced one gets its all-clear with its own start
+            old = (getattr(self, "_air_said_state", None) or dc_replace(old, active=True)) if said \
+                else dc_replace(old, active=False, level=None, warn=None)
         t, lang = self.t, self.cfg.lang
         silent = self.cfg.air_silent
         if new.active and not old.active:
@@ -6406,12 +6418,13 @@ class GridBot:
             self._air_down, self._yellow_told = None, False
         if old.active and not new.active and old.checked:
             self._air_told = set()
+            end = new.ended or time.time()                # the real end, not the end of the flicker grace
             if old.since:
                 path = self.cfg.state_file.with_name("air_log.json")
                 lg = safeio.read_json(path, []) or []
-                lg.append({"start": old.since, "end": time.time(), "threats": list(old.threats), "kinds": list(old.kinds)})
+                lg.append({"start": old.since, "end": end, "threats": list(old.threats), "kinds": list(old.kinds)})
                 safeio.write_json(path, lg[-400:])
-            dur = fmt_duration(time.time() - old.since, t) if old.since else ""
+            dur = fmt_duration(end - old.since, t) if old.since else ""
             if new.warn:
                 # red went down to yellow: not an all-clear (that comes only when the alert really ends)
                 self._air_down = {"since": old.since or time.time(), "place": old.place}
@@ -6424,6 +6437,9 @@ class GridBot:
             else:
                 off = t["air_off"].format(p=html.escape(old.place), d=dur)
                 await self.broadcast(context, off, important=not silent, silent=silent, only=self.air_subscribers())
+        if trusted or new.active != old.active:           # a backup's quiet view is not what Telegram was told
+            self._air_said = new.active
+            self._air_said_state = new if new.active else None
         if new.active != old.active or bool(new.warn) != bool(old.warn):
             self.write_live()
             await self.update_dashboards(context, force=True)
