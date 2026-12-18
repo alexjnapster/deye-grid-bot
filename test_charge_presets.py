@@ -345,13 +345,14 @@ def test_manual_cap_needs_a_confirm_in_telegram_and_works_from_the_widget(server
         b._cache = (time.time(), _reading(190, soc=40, batt=-1000, relay="Pull-in"))
         menu = [x.callback_data for row in b.presets_kb().inline_keyboard for x in row]
         assert "cp:more:amps" in menu
+        await b.on_preset(U("cp:amode:manual"), None)                 # 🎚 the Вручну view (the a-keys)
         sub = [x.callback_data for row in b.presets_kb("more:amps").inline_keyboard for x in row]
-        assert sub[:8] == [f"cp:a{n}" for n in cp.AMP_CHOICES] and "cp:amax" in sub
+        assert sub[2:10] == [f"cp:a{n}" for n in cp.AMP_CHOICES] and "cp:amax" in sub
         assert "Зараз <b>20 А</b>" in b.presets_title("amps")
         u = U("cp:a40")
         await b.on_preset(u, None)
         assert b.presets.load()["cap"] is None                          # nothing yet: a confirm card
-        assert "Ліміт заряду 40 А" in u.callback_query.edited[0] and "+5 А" in u.callback_query.edited[0]
+        assert "Вручну 40 А" in u.callback_query.edited[0] and "триматиму" in u.callback_query.edited[0]
         datas = [x.callback_data for row in u.callback_query.kb[0].inline_keyboard for x in row]
         assert datas == ["cp:ok:a40", "cp:more:amps"]
         u = U("cp:ok:a40", 999)                                        # not an owner
@@ -372,3 +373,197 @@ def test_manual_cap_needs_a_confirm_in_telegram_and_works_from_the_widget(server
         assert res[0] == "failed"
         await b.deye.close()
     asyncio.run(go())
+
+
+# ---- 🎚 Авто / Вручну toggle on the climb API (owner 2026-12-18 «same for telegram bot») ------------------------
+class _Q:
+    def __init__(self, data):
+        self.data, self.answered, self.edited, self.kb = data, [], [], []
+        self.message = None
+
+    async def answer(self, *a, **k):
+        self.answered.append((a, k))
+
+    async def edit_message_text(self, text, **k):
+        self.edited.append(text)
+        self.kb.append(k.get("reply_markup"))
+
+
+class _U:
+    def __init__(self, data, uid=1):
+        self.callback_query = _Q(data)
+        self.effective_user = type("X", (), {"id": uid})()
+
+
+def _rows(kb):
+    return [[(x.text, x.callback_data) for x in row] for row in kb.inline_keyboard]
+
+
+def test_amps_submenu_has_the_toggle_9_values_auto_and_back(server, tmp_path):
+    b = _live_bot(server, tmp_path)
+    b._applied_amps = 20
+    b._cache = (time.time(), _reading(190, soc=40, batt=-1000, relay="Pull-in"))
+    for view, pre in (("auto", "u"), ("manual", "a")):
+        b._amode = view
+        rows = _rows(b.presets_kb("more:amps"))
+        assert [d for _t, d in rows[0]] == ["cp:amode:auto", "cp:amode:manual"]
+        assert rows[0][0 if view == "auto" else 1][0].startswith("● ")          # the toggle shows the view
+        assert [d for _t, d in rows[1] + rows[2]] == [f"cp:{pre}{n}" for n in cp.AMP_CHOICES]
+        assert rows[3] == [("⚡ Макс · 95 А", f"cp:{pre}95")]
+        assert [d for _t, d in rows[4]] == ["cp:amax"] and rows[5] == [("← Назад", "cp:menu")]
+        assert len(rows) == 6 and sum(len(r) for r in rows[1:4]) == 9
+        datas = [d for r in rows for _t, d in r]
+        assert all(len(d.encode()) <= 64 for d in datas)
+        assert all(len(t) <= 16 for r in rows if len(r) > 1 for t, _d in r), rows   # full-width rows may be longer
+        assert not [d for d in datas if "jump" in d]                                  # climb only, never a jump
+    b._amode = None
+    assert b.amps_view() == "auto"                                                    # default: the mode in force
+    asyncio.run(b.deye.close())
+
+
+def test_amps_tap_only_confirms_and_owner_ok_sets_u_or_a_per_toggle(server, tmp_path):
+    async def go():
+        b = _live_bot(server, tmp_path)
+        b._applied_amps = 20
+        b._cache = (time.time(), _reading(190, soc=40, batt=-1000, relay="Pull-in"))
+        before = b.presets.load()
+        u = _U("cp:u40")
+        await b.on_preset(u, None)
+        assert b.presets.load() == before and b.presets.climb_target() is None      # a tap: only the card
+        card = u.callback_query.edited[0]
+        assert card.startswith("🎚 <b>Авто · швидко до 40 А</b>\nЗараз <b>20 А</b>") and "+15 А" in card
+        assert "Діє до " in card and "F56" in card and "<i>" in card
+        assert [x.callback_data for x in u.callback_query.kb[0].inline_keyboard[0]] == ["cp:ok:u40", "cp:more:amps"]
+        await b.on_preset(_U("cp:ok:u40", 999), None)                                  # not an owner
+        assert b.presets.climb_target() is None and b.presets.load()["cap"] is None
+        u = _U("cp:ok:u40")
+        await b.on_preset(u, None)
+        c = b.presets.climb_target()
+        assert c["climb_target_a"] == 40 and c["climb_mode"] == "auto" and b.presets.load()["cap"] is None
+        assert [x.callback_data for x in u.callback_query.kb[0].inline_keyboard[-1]] == ["cp:undo", "cp:menu", "cp:status"]
+        main = [x.text for row in b.presets_kb().inline_keyboard for x in row]
+        assert "🎚 Авто ↑ 40 А" in main
+        assert "Авто · ↑ 20 → 40 А" in b.presets_title("amps")
+        assert "🎚 Авто · ↑ 20 → 40 А" in b.preset_status_text()
+        await b.on_preset(_U("cp:amode:manual"), None)                                 # the toggle: a view only
+        assert b.presets.climb_target()["climb_mode"] == "auto"
+        u = _U("cp:a40")
+        await b.on_preset(u, None)
+        assert b.presets.climb_target()["climb_mode"] == "auto"                        # still only the card
+        assert u.callback_query.edited[0].startswith("✋ <b>Вручну 40 А</b>")
+        await b.on_preset(_U("cp:ok:a40"), None)
+        c = b.presets.climb_target()
+        assert c["climb_target_a"] == 40 and c["climb_mode"] == "manual" and b.presets.load()["cap"]["value"] == 40
+        assert b.presets.toggle_state() == "manual" and b.amps_view() == "manual"
+        assert "✋ Вручну · 40 А" in b.preset_status_text()
+        assert "✋ Вручну 40 А" in [x.text for row in b.presets_kb().inline_keyboard for x in row]
+        sub = _rows(b.presets_kb("more:amps"))
+        assert ("● 40 А", "cp:a40") in sub[2] and sub[4][0][0] == "🎚 Авто (зняти)"
+        await b.on_preset(_U("cp:amax"), None)
+        assert b.presets.climb_target()["climb_mode"] == "manual"
+        await b.on_preset(_U("cp:ok:amax"), None)
+        assert b.presets.climb_target() is None and b.presets.load()["cap"] is None
+        assert "🎚 Макс. струм" in [x.text for row in b.presets_kb().inline_keyboard for x in row]
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_amps_words_and_maxa_open_confirm_cards(server, tmp_path):
+    assert bot.GridBot.amps_word("макс 40") == "u40" and bot.GridBot.amps_word("вручну 40") == "a40"
+    assert bot.GridBot.amps_word("макс авто") == "amax" and bot.GridBot.amps_word("Max 95 A") == "u95"
+    assert bot.GridBot.amps_word("макс 42") is None and bot.GridBot.amps_word("ліміт 40") is None
+    assert cp.match_words("ліміт 40") == "a40"                                      # still the manual cap
+
+    class M:
+        def __init__(self):
+            self.sent = []
+
+        async def reply_html(self, text, **k):
+            self.sent.append((text, k.get("reply_markup")))
+
+    class Upd:
+        def __init__(self):
+            self.effective_user = type("X", (), {"id": 1})()
+            self.effective_chat = type("C", (), {"id": 1})()
+            self.effective_message = M()
+
+    async def go():
+        b = _live_bot(server, tmp_path)
+        b._applied_amps = 20
+        for args, head in ((["40"], "🎚 <b>Авто · швидко до 40 А</b>"), (["вручну", "40"], "✋ <b>Вручну 40 А</b>"),
+                           (["auto"], "🎚 <b>Авто</b>"), ([], "<b>🎚 Макс. струм</b>")):
+            u = Upd()
+            await b.cmd_maxa(u, type("Ctx", (), {"args": args})())
+            assert u.effective_message.sent[0][0].startswith(head), (args, u.effective_message.sent)
+        assert b.presets.climb_target() is None and b.presets.load()["cap"] is None   # nothing applied
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_widget_bodies_go_through_apply_request(server, tmp_path):
+    async def go():
+        b = _live_bot(server, tmp_path)
+        res = await b._h_preset(None, '{"preset": "start_a", "amps": 60, "source": "widget", "id": "w1"}')
+        c = b.presets.climb_target()
+        assert res == ("applied", None) and c["climb_target_a"] == 60 and c["climb_mode"] == "auto"
+        res = await b._h_preset(None, '{"preset": "fixed_a", "amps": 40, "source": "widget"}')
+        c = b.presets.climb_target()
+        assert res == ("applied", None) and c["climb_target_a"] == 40 and c["climb_mode"] == "manual"
+        assert b.presets.load()["cap"]["value"] == 40
+        res = await b._h_preset(None, '{"preset": "cap_clear", "source": "widget"}')
+        assert res == ("applied", None) and b.presets.climb_target() is None and b.presets.load()["cap"] is None
+        for body in ('{"preset": "start_a", "amps": 7}', '{"preset": "fixed_a", "amps": 7}'):
+            res = await b._h_preset(None, body)
+            assert res[0] == "failed" and b.presets.climb_target() is None
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_amp_keys_never_bypass_the_step_policy(server, tmp_path):
+    """Every u{N} / a{N} / amax in turn, then steer: never more than StepPolicy's largest step (+15 A) at a time."""
+    import charge_safety
+    async def go():
+        b = _live_bot(server, tmp_path)
+        calls = []
+        _fakes(b, calls)
+        ctx = Ctx()
+        _steady(b, 20)
+        b._applied_amps, b._applied_at = 20, time.time() - 3600
+        b.ramp.level = len(b.ramp.bands)
+        r = _reading(220, soc=40, batt=-1000, load=300, relay="Pull-in")
+        for key in cp.UP_KEYS + cp.AMP_KEYS + ("amax",):
+            for _ in range(2):
+                prev = b._applied_amps
+                b.preset_apply(key)
+                _steady(b, prev)
+                b._applied_at = time.time() - 3600
+                await b.steer_charge(ctx, None, r, 220, time.time())
+                assert b._applied_amps - prev <= charge_safety.CHARGE_NOW_STEP_A, (key, prev, b._applied_amps)
+        assert not [c for c in calls if c[0] == "peak"]
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_print_the_amps_screens(server, tmp_path, capsys):
+    """Renders the 🎚 screens once, for the report (pytest -s shows them)."""
+    async def go():
+        b = _live_bot(server, tmp_path)
+        b._applied_amps = 25
+        b._cache = (time.time(), _reading(205, soc=40, batt=-1300, relay="Pull-in"))
+        out = []
+        for view in ("auto", "manual"):
+            b._amode = view
+            out.append(b.presets_title("amps"))
+            out += [" | ".join(t for t, _d in row) for row in _rows(b.presets_kb("more:amps"))]
+        b._amode = None
+        for key in ("u40", "a40", "amax"):
+            out.append(b.amps_confirm(key)[0])
+        b.presets.apply_amp_key("u40", "telegram")
+        out.append(b.presets_title("amps"))
+        out.append(" ; ".join(t for row in _rows(b.presets_kb()) for t, _d in row))
+        out.append(b.preset_status_text())
+        await b.deye.close()
+        return out
+    out = asyncio.run(go())
+    with capsys.disabled():
+        print("\n\n".join(out))

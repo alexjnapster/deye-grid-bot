@@ -73,6 +73,9 @@ def test_presets_menu_has_two_levels_and_reaches_every_preset(server, tmp_path):
         assert sub[-1] == "cp:menu"                                          # ← Назад
         reach |= {d[3:] for d in sub}
         assert "<b>" in b.presets_title(name)
+    b._amode = "manual"                                                    # 🎚 «✋ Вручну» on the same screen: the a-keys
+    reach |= {x.callback_data[3:] for row in b.presets_kb("more:amps").inline_keyboard for x in row}
+    b._amode = None
     # every preset one tap away at most (the 🎚 values between the buttons are for the widget, /maxa N and «макс N»)
     assert {p.key for p in cp.PRESETS if p.key not in cp.AMP_KEYS} | {f"a{n}" for n in cp.AMP_CHOICES} <= reach
     labels = [x.text for row in kb.inline_keyboard for x in row]
