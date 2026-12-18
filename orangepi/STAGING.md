@@ -190,3 +190,6 @@ Staged by `orangepi/home/setup.sh --apply` (repeatable). `deye-home-hubcast` and
 (discovery only, nothing cast). Cutover, the data-feed decision for hubcast, and rollback are in
 [`home/README.md`](home/README.md). The Pi pulls the Hub's data from the server itself (`deye-home-mirror`, own key limited to the read-only
 stream). livelan, go2rtc, the watchdog, nightly and the full mirror stay on the Mac.
+Telegram bot standby (18 Dec): the released bot + its `.env` are in `/opt/deye-home/bot`; the watcher
+`deye-home-standby` is installed but DISABLED until the Mac-side "defer to the Pi" change is released
+(see home/README.md, "Telegram bot standby"). The Oracle server stays the bot.

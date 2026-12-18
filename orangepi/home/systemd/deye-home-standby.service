@@ -1,0 +1,25 @@
+[Unit]
+Description=Standby for the server's Telegram bot (first standby; alerts only, never inverter writes)
+After=network-online.target deye-home-mirror.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=oleksandr
+WorkingDirectory=/opt/deye-home/bot
+Environment=DEYE_CLOUD_KEY=/home/oleksandr/.ssh/deye_orangepi
+Environment=MPLBACKEND=Agg
+ExecStart=/usr/bin/python3 -I /opt/deye-home/standby.py
+StandardOutput=append:/opt/deye-home/logs/standby.log
+StandardError=append:/opt/deye-home/logs/standby.log
+Restart=always
+RestartSec=30
+# The standby bot runs inside this unit: the server bot uses ~190 MB on 64-bit; 32-bit is smaller. Squeeze it
+# before it can starve the inverter collector, and let the kernel kill it first if memory still runs out.
+MemoryHigh=160M
+MemoryMax=190M
+OOMScoreAdjust=900
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target

@@ -58,3 +58,87 @@ class _Dead:
 class _NoThread:
     def start(self):
         pass
+
+
+# ---------------------------------------------------------------------- standby order: Pi first, Mac second ----
+import failover  # noqa: E402
+
+_sp = importlib.util.spec_from_file_location("standby", HERE / "orangepi/home/standby.py")
+standby = importlib.util.module_from_spec(_sp); _sp.loader.exec_module(standby)
+
+
+def _silent_failover(tmp_path, monkeypatch, **kw):
+    monkeypatch.setattr(failover, "STATE", tmp_path / ".cloud-mirror")
+    monkeypatch.setattr(failover, "FILE", tmp_path / ".cloud-mirror/failover.json")
+    monkeypatch.setattr(failover, "OFF", tmp_path / ".no-failover")
+    clock = [1_000_000.0]
+    fo = failover.Failover(ssh_run=lambda c, t: (_ for _ in ()).throw(OSError("down")), web_host="x.invalid",
+                           now=lambda: clock[0], tcp=lambda h, p=443: h == "api.telegram.org", **kw)
+    fo.st = {"leading": False, "events": []}
+    started = []
+    monkeypatch.setattr(fo, "start_bot", lambda why: started.append(why) or fo.st.update(leading=True))
+    monkeypatch.setattr(fo, "_running", lambda: bool(fo.st.get("leading")))
+    return fo, clock, started
+
+
+def _run(fo, clock, seconds):
+    seen = []
+    for _ in range(seconds // 5):
+        seen.append(fo.tick(False)); clock[0] += 5
+    return seen
+
+
+def test_mac_never_takes_over_while_the_pi_standby_is_healthy(tmp_path, monkeypatch):
+    fo, clock, started = _silent_failover(tmp_path, monkeypatch, peer=lambda: True)
+    seen = _run(fo, clock, 600)
+    assert "peer standby" in seen and "leading" not in seen and not started
+
+
+def test_mac_takes_over_when_the_pi_is_gone(tmp_path, monkeypatch):
+    for peer in (lambda: False, lambda: (_ for _ in ()).throw(OSError("pi unreachable")), None):
+        fo, clock, started = _silent_failover(tmp_path, monkeypatch, peer=peer)
+        assert _run(fo, clock, 300)[-1] == "leading" and len(started) == 1
+
+
+def test_mac_announces_while_it_leads(tmp_path, monkeypatch):
+    said = []
+    fo, clock, _ = _silent_failover(tmp_path, monkeypatch, peer=lambda: False, announce=said.append)
+    fo.st["leading"] = True
+    _run(fo, clock, 65)
+    assert said and all(x is True for x in said)
+
+
+def test_pi_waits_while_the_mac_leads(tmp_path):
+    class FO:
+        st, silent_since = {"leading": False}, 123.0
+        def _running(self): return False
+        def tick(self, online): raise AssertionError("must not tick")
+    fo = FO()
+    assert standby.step(fo, 1000.0, False, mac=True) == "mac leading" and fo.silent_since is None
+    flag = tmp_path / ".mac-leading"
+    flag.write_text("1000")
+    assert standby.mac_leading(1050, flag) and not standby.mac_leading(1000 + standby.MAC_FRESH + 1, flag)
+
+
+def test_pi_stream_status(tmp_path):
+    st = tmp_path / "status.json"
+    st.write_text('{"ok": 1000}')
+    assert standby.stream_online(1100, st) and not standby.stream_online(1000 + standby.STALL + 1, st)
+    assert not standby.stream_online(1000, tmp_path / "missing.json")
+
+
+def test_mac_reads_the_pi_heartbeat(monkeypatch):
+    class R:
+        def __init__(self, rc, out): self.returncode, self.stdout = rc, out
+    for out, rc, now, want in ((b'{"at": 1000, "state": "standby"}', 0, 1030, True),
+                               (b'{"at": 1000, "state": "standby"}', 0, 1000 + mirror.PI_FRESH + 1, False),
+                               (b'{"at": 1000, "state": "off"}', 0, 1010, False),
+                               (b"", 255, 1010, False), (b"garbage", 0, 1010, False)):
+        monkeypatch.setattr(mirror, "_pi", lambda t, c, timeout=15, o=out, r=rc: R(r, o))
+        assert mirror.pi_standby_ok("pi", now=lambda n=now: n) is want
+
+
+def test_gate_allows_the_probe_and_state_copy_exactly():
+    src = (HERE / "cloud/failover.py").read_text()
+    assert gate.PROBE.split("; ")[0] in src and "deye-grid-bot/live.json" in gate.PROBE
+    assert gate.allowed(gate.PROBE + "; id", R) is None        # anything else falls through to the stream check
