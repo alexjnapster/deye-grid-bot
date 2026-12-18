@@ -156,7 +156,12 @@ final class GlanceRow extends FrameLayout implements Hub.Listener {
             air.label.setText(on&&!lasting.isEmpty()?"уже "+lasting:"Тривога");air.fitLabel();
             air.dot.progress(1f);
             boolean neptun="neptun".equals(a.optString("threat_source",""))&&!why.isEmpty();
-            String near=on?nearby(a.optJSONArray("nearby")):"";
+            // What flies at the city beats what is merely near: «Шахеди ×2 · 60 км · ≈ 21 хв до міста».
+            String in=inbound(a.optJSONObject("inbound"));
+            String near=on?(!in.isEmpty()?in:nearby(a.optJSONArray("nearby"))):"";
+            // Alert data older than 3 min never reads as «усе спокійно» (the bot or both sources may be down).
+            double chk=a.optDouble("checked",0);long airAge=chk>0?now-(long)chk:-1;
+            String airOld=airAge>=180?"дані тривог застарілі · "+dur(airAge):"";
             // alerts.in.ua yellow level (a threat nearby, no alert here): calm true yellow #FFD60A, no pulse, no sound.
             boolean yel=!on&&"yellow".equals(a.optString("level",""));
             if(yel){
@@ -175,9 +180,13 @@ final class GlanceRow extends FrameLayout implements Hub.Listener {
                   :"Тривоги немає"+"\u001F"+"Усе спокійно",
                 on&&(neptun||!near.isEmpty())
                   // NEPTUN's credit lives in Settings → About Luma (the owner asked for it off the alert itself).
-                  ?join(ago,near)
+                  ?join(ago,near,airOld)
                   :join(ago,a.optString("place","").replace(" область"," обл."),!on&&!lasting.isEmpty()?"без тривоги "+lasting:""));
         } else {air.label.setText("Тривога");air.dot.progress(1f);air.set("siren","—","немає даних",ink(0x66),false,"Тривога","Немає даних про тривоги");}
+        if(a!=null&&a.optBoolean("known",false)&&!a.optBoolean("active")&&!"yellow".equals(a.optString("level",""))){
+            double chk=a.optDouble("checked",0);long airAge=chk>0?now-(long)chk:-1;
+            if(airAge>=180)air.set("siren","—","дані застарілі",ink(0x99),false,"Тривога"+"\u001F"+"Дані тривог застарілі · "+dur(airAge),join(ago,"оновлено "+dur(airAge)+" тому"));
+        }
         // The next church service or meeting.
         JSONObject ev=null;JSONArray items=ch==null?null:ch.optJSONArray("items");
         if(items!=null)for(int i=0;i<items.length();i++){JSONObject e=items.optJSONObject(i);if(e!=null&&e.optDouble("end",e.optDouble("start",0)+5400)>now){ev=e;break;}}
@@ -217,6 +226,19 @@ final class GlanceRow extends FrameLayout implements Hub.Listener {
         "tactic_aircraft_activity","тактична авіація","air_defense","робота ППО","recon_drones","розвідувальні БпЛА"};
         for(int i=0;i<k.length;i+=2)SHORT.put(k[i],k[i+1]);}
     /** The closest track near Dnipro: «Поруч: шахед · 25 км · → пн-зх». Empty when there is none. */
+    /** The nearest track heading at the city (live.json air_alert.inbound), else "". */
+    static String inbound(JSONObject ib){
+        if(ib==null||ib.isNull("km"))return "";
+        String t=ib.optString("type","").toLowerCase(Locale.ROOT);
+        String what=t.contains("fpv")?"FPV-дрон":t.contains("drone")?"дрон":t.contains("ballistic")?"балістика":t.contains("missile")?"ракета":t.contains("bomb")?"КАБ":"ціль";
+        int cnt=ib.optInt("count",1);
+        StringBuilder b=new StringBuilder("На місто: ").append(what);
+        if(cnt>1)b.append(" ×").append(cnt);
+        b.append(" · ").append(Math.round(ib.optDouble("km"))).append(" км");
+        if(!ib.isNull("eta_min")&&ib.optDouble("eta_min",-1)>=0)b.append(" · ≈ ").append(Math.round(ib.optDouble("eta_min"))).append(" хв до міста");
+        return b.toString();
+    }
+
     static String nearby(JSONArray list){
         if(list==null||list.length()==0)return "";JSONObject n=list.optJSONObject(0);if(n==null)return "";
         String t=n.optString("type","").toLowerCase(Locale.ROOT);
