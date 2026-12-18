@@ -34,6 +34,19 @@ class DeyeAuthError(DeyeError):
     pass
 
 
+class DeyeUpstreamError(DeyeError):
+    """Deye Cloud itself is down or overloaded ("Service Currently Unavailable", HTTP 5xx). Not our fault and not a
+    wrong login: the bot keeps polling at a gentle pace and does not alarm owners for it."""
+
+
+UPSTREAM_RE = re.compile(r"service\s+(currently\s+)?unavailable|temporarily unavailable|bad gateway|gateway time-?out|"
+                         r"system (is )?busy|server busy|too many requests", re.IGNORECASE)
+
+
+def upstream(msg: str | None, status: int | None = None) -> bool:
+    return bool(status and (status >= 500 or status == 429)) or bool(msg and UPSTREAM_RE.search(str(msg)))
+
+
 @dataclass
 class Reading:
     """One snapshot of the inverter, as Deye Cloud reports it."""
@@ -113,6 +126,8 @@ class DeyeClient:
         data = _json(r)
         token = data.get("accessToken")
         if not data.get("success", False) or not token:
+            if upstream(data.get("msg"), r.status_code):          # Deye is down, the password is fine
+                raise DeyeUpstreamError(f"Deye login: {data.get('msg') or r.status_code}")
             raise DeyeAuthError(f"Deye login failed: {data.get('msg') or data.get('code') or r.status_code}")
         token = str(token).strip()
         if token.lower().startswith("bearer "):
@@ -149,7 +164,8 @@ class DeyeClient:
             if _retry and "token" in msg.lower():
                 await self.authenticate(force=True)
                 return await self._post(path, body, _retry=False, method=method)
-            raise DeyeError(f"Deye {path} error: {msg or data.get('code') or r.status_code}")
+            err = DeyeUpstreamError if upstream(msg, r.status_code) else DeyeError
+            raise err(f"Deye {path} error: {msg or data.get('code') or r.status_code}")
         return data
 
     # ---- control commands: one at a time --------------------------------------
@@ -331,7 +347,8 @@ def _json(r: httpx.Response) -> dict:
     try:
         data = r.json()
     except ValueError:
-        raise DeyeError(f"Deye returned HTTP {r.status_code} without JSON")
+        err = DeyeUpstreamError if upstream(r.text[:300] if hasattr(r, "text") else None, r.status_code) else DeyeError
+        raise err(f"Deye returned HTTP {r.status_code} without JSON")
     if not isinstance(data, dict):
         raise DeyeError("Deye returned an unexpected response")
     return data
