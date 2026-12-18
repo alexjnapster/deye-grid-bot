@@ -310,6 +310,7 @@ body.night #night { display: flex; }
 #night .t { font-size: 190px; font-weight: 300; letter-spacing: -.06em; line-height: .9; }
 #night .row { display: flex; gap: 22px; white-space: nowrap; font-size: 22px; font-weight: 550; color: var(--ink2); align-items: center; }
 #night .row b { color: var(--ink); font-weight: 700; }
+#nRow2 .nwarn { color: rgba(255,190,90,.78); } #nRow2 .nwarn::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: rgba(255,190,90,.8); margin: 0 10px 2px 0; vertical-align: middle; }
 #night .alarm { color: #ff8a8a; font-weight: 700; }
 
 .fade { transition: opacity .5s; } .fade.out { opacity: 0; }
@@ -642,6 +643,9 @@ body.lite .trow.in, body.lite .trow.out, body.lite .tset .disp.bump, body.lite .
 .tnone { flex: 1; display: flex; align-items: center; justify-content: center; gap: 10px; border-radius: 20px; color: var(--ink2); font-size: 17px; font-weight: 600;
   box-shadow: inset 0 0 0 1px rgba(255,255,255,.08); background: rgba(255,255,255,.025); }
 .tnone .ic { width: 22px; height: 22px; stroke: var(--ink2); fill: none; stroke-width: 1.8; }
+.tnone.rec { flex-direction: column; gap: 16px; } .tnone.rec > span { display: flex; align-items: center; gap: 10px; }
+.trec { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; width: 78%; }
+.trec .tb { flex-direction: column; gap: 2px; height: 64px; } .trec .tb b { font-size: 17px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .trec .tb small { font-size: 13px; color: var(--ink3); font-weight: 600; }
 @keyframes ringP { 50% { opacity: 1; } } .trow.ring { position: relative; } .trow.ring::after { content: ''; position: absolute; inset: 0; border-radius: inherit; background: rgba(255,120,130,.16); opacity: 0; pointer-events: none; animation: ringP 1.2s ease-in-out infinite; }
 body.lite .trow.ring, body.lite .trow.ring::after, body.lite .trow.last .left { animation: none; }
 #tchip { position: fixed; left: 50%; bottom: 10px; transform: translate(-50%, 140%); z-index: 25; padding: 9px 18px; border-radius: 22px; font-size: 18px; font-weight: 700;
@@ -695,6 +699,8 @@ body.lite .vstage .ly { transition: none; } body.lite .vcap .dot, body.lite .vst
 .vsongs { margin-top: 12px; font-size: 15.5px; color: var(--ink2); line-height: 1.4; padding: 12px 16px; border-radius: 18px; background: rgba(255,255,255,.04); } .vsongs b { color: var(--ink); }
 .vwx { display: flex; gap: 30px; align-items: center; } .vwx .big { font-size: 96px; font-weight: 760; letter-spacing: -.05em; }
 .vwx .sub { font-size: 22px; color: var(--ink2); line-height: 1.4; }
+.vwx .aq { font-size: 18px; } .vwx .aq0 { color: #7ef0b5; } .vwx .aq1 { color: #ffd36b; } .vwx .aq2 { color: #ff8a7a; }
+#view .vh span.stale { color: #ffbe5a; }
 .vhrs { display: flex; justify-content: space-between; margin-top: 16px; padding: 12px 14px; border-radius: 22px; background: linear-gradient(180deg, rgba(255,255,255,.07), rgba(255,255,255,.03)); box-shadow: inset 0 1px 0 rgba(255,255,255,.12), inset 0 0 0 1px rgba(255,255,255,.06); } .vhrs div { display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 17px; color: var(--ink2); font-weight: 600; }
 .vhrs div b { font-size: 24px; color: var(--ink); }
 .vdays { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); grid-auto-flow: column; gap: 10px; margin-top: 14px; }
@@ -719,6 +725,7 @@ body.lite #vin.fresh * { animation: none !important; }
 .vdays div b { color: var(--ink); font-size: 22px; display: block; }
 .vpw > svg { width: 100%; height: 300px; overflow: visible; } .vpw > svg.sh { height: 214px; }
 .vpw { position: relative; } .vpw > svg.hid { display: none; }
+.vpw > .yl { position: absolute; left: 6px; transform: translateY(-50%); font-style: normal; font-size: 12px; font-weight: 650; color: rgba(126,240,181,.5); pointer-events: none; z-index: 1; }   /* battery % scale (batch 7) */
 .vsafe { display: none; gap: 6px; margin-top: 8px; flex-wrap: nowrap; overflow: hidden; } .vsafe.on { display: flex; }
 .vsafe span { flex: none; height: 32px; padding: 0 12px; border-radius: 16px; display: flex; align-items: center; font-size: 14px; font-weight: 680; white-space: nowrap;
   color: #cfe0ff; background: rgba(138,180,255,.12); box-shadow: inset 0 0 0 1px rgba(138,180,255,.22); }
@@ -755,6 +762,7 @@ body.lite #vin.fresh * { animation: none !important; }
   box-shadow: inset 0 1px 0 rgba(255,255,255,.12), inset 0 0 0 1px rgba(255,255,255,.05); font-size: 12.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--ink2); font-weight: 700; }
 .vpw .row div b { display: block; margin-top: 4px; font-size: 28px; letter-spacing: -.02em; text-transform: none; color: var(--ink); font-weight: 760; font-variant-numeric: tabular-nums; }
 .vpw .row div:first-child b { color: #7ef0b5; }
+.vpw .row em.bh { font-style: normal; color: var(--ink3); text-transform: none; letter-spacing: 0; } .vpw .row em.bh.warn { color: #ffbe5a; }
 #vin.fresh .vpw .row > div { animation: rise .55s var(--spring) both; } #vin.fresh .vpw .row > div:nth-child(2) { animation-delay: .05s; } #vin.fresh .vpw .row > div:nth-child(3) { animation-delay: .1s; } #vin.fresh .vpw .row > div:nth-child(4) { animation-delay: .15s; }
 #vin.fresh .vpw > svg { animation: fadeIn .7s var(--ease) both; } @keyframes fadeIn { from { opacity: 0; } }
 .spans { display: none; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
@@ -855,6 +863,8 @@ body.gl:not(.night) #g.solo { grid-template-columns: minmax(0,1fr) 0; column-gap
 #g .gcap.clr { color: #b9f5d0; box-shadow: inset 0 0 0 1px rgba(52,224,138,.55), 0 0 18px rgba(52,224,138,.3); } .gcap.clr i { background: var(--green); box-shadow: 0 0 14px var(--green); }
 .gcap i { width: 9px; height: 9px; border-radius: 50%; background: var(--gdot, var(--green)); box-shadow: 0 0 14px var(--gdot, var(--green)); flex: none; }
 .gt .sp { flex: 1; }
+.gage { font-size: 15px; font-weight: 650; color: #ffbe5a; white-space: nowrap; } .gage:empty { display: none; }
+.gage::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #ffbe5a; margin: 0 8px 1px 0; vertical-align: middle; }
 .gclk { font-size: 17px; font-weight: 640; color: var(--ink2); font-variant-numeric: tabular-nums; letter-spacing: -.01em; white-space: nowrap; }
 /* the hero */
 .gh { position: relative; overflow: hidden; border-radius: 30px; padding: 26px 30px 26px; display: flex; flex-direction: column; justify-content: space-between; min-height: 0; }
@@ -1671,6 +1681,17 @@ function bar(el, spans, isToday) {
   const off = spans.reduce((s, [a, b]) => s + (b - a), 0);
   return off ? `без світла ${String(Math.round(off / 6) / 10).replace('.', ',')} год` : 'без відключень';
 }
+// minutes since the weather was fetched (null when the Mac did not say); «N хв/год тому»
+const wxAge = w => w && w.at ? Math.max(0, Math.round((Date.now() / 1000 - w.at) / 60)) : null;
+const agoText = m => m < 60 ? `${m} хв тому` : `${Math.round(m / 60)} год тому`;
+// the battery's measured capacity next to its %, from the bot's health check (was only on the TV): amber when it fades
+const bhTag = () => { const b = D.smart && D.smart.battery_health; if (!b || !b.ready || !b.capacity_kwh) return '';
+  return ` <em class="bh${b.status && b.status !== 'ok' ? ' warn' : ''}" title="${esc(b.text || '')}">· ${String(Math.round(b.capacity_kwh * 10) / 10).replace('.', ',')} кВт·год</em>`; };
+const cutSub = () => { const q = D.schedule && D.schedule.queue ? `черга ${D.schedule.queue}` : '', m = cutIn();
+  return m != null && m < 24 * 60 ? `через ${dur(m * 60)}${q ? ' · ' + q : ''}` : q || txt('offToday'); };
+// minutes until the next scheduled cut (today, else tomorrow); null when none is known
+function cutIn() { const s = D.schedule || {}, [h, mi] = fTime.format(new Date()).split(':').map(Number), n = h * 60 + mi;
+  const a = (s.today || []).find(([x]) => x > n); if (a) return a[0] - n; const b = (s.tomorrow || [])[0]; return b ? 1440 - n + b[0] : null; }
 const hhmm = m => m >= 1440 ? '24:00' : `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 function plainNext(s) {
   if (!s.today) return '';
@@ -1844,14 +1865,18 @@ function renderNight() {
   const bits = [];
   bits.push(`<span>${p.grid === 'off' ? 'Світла немає' : 'Світло є'}</span>`);
   if (p.soc != null) bits.push(`<span>Батарея <b>${Math.round(p.soc)}%</b>${p.grid === 'off' && leftHours(p) ? ` · ≈ ${hrs(leftHours(p))}` : ''}</span>`);
-  if (a.active) bits.push(`<span class="alarm">${a.kind}</span>`);
-  $('nRow').innerHTML = bits.join('<span class="faint">·</span>');
+  if (a.active) bits.push(`<span class="alarm">${a.kind}${a.since ? ' · ' + dur(Date.now() / 1000 - a.since) : ''}</span>`);
+  { const h = bits.join('<span class="faint">·</span>'); if ($('nRow').innerHTML !== h) $('nRow').innerHTML = h; }
   // During an alert at night: the same chips as the band, dimmed, plus NEPTUN's credit when it supplied them.
   const l = a.active ? threatList(a) : [], near = a.active ? nearLine(a) : '';
   const nt = (l.length ? chipHtml(l) : '') + (near ? `<span class="tchip unk">${near}</span>` : '') +
     '';
   if ($('nThr').innerHTML !== nt) $('nThr').innerHTML = nt;
-  setT($('nRow2'), '');
+  // one quiet line under it (batch 7): a charging problem first (the battery may not last the night), else when the light
+  // goes or comes back by the schedule. Hidden during an alert: its threats take that place.
+  const hd = holdNow(), ck = chk(), pr = hd ? (hd.text || `⏸ Утримую зарядку · ${hd.label}`).replace(/^⏸\s*/, '') : ck ? chkShort(ck) : '';
+  const n2 = a.active ? '' : pr ? `<span class="nwarn">${esc(pr)}</span>` : (s ? plainNext(s) : '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+  if ($('nRow2').innerHTML !== n2) $('nRow2').innerHTML = n2;
 }
 
 // Smart focus: only one card is highlighted, the one that matters in the next hour (an alert band always wins).
@@ -2119,8 +2144,10 @@ function drawView(kind, refresh) {
   }
   if (kind === 'weather') {
     const w = D.weather; if (!w) return closeView();
-    v.innerHTML = `<div class="vh"><b>Погода · ${esc(w.place || '')}</b><span>${WMO[w.code] || ''}</span></div>
-      <div class="vwx">${icon(w.code, w.day, 110)}<div class="big">${deg(w.temp)}</div><div class="sub">відчувається ${deg(w.feels)}<br>вітер ${Math.round(w.wind || 0)} м/с · вологість ${Math.round(w.humidity || 0)}%</div></div>
+    // batch 7: how fresh the forecast is and whose models (the condition word is already the big icon), gusts and air quality
+    const wAge = wxAge(w), aq = w.air && w.air.aqi != null ? w.air : null;
+    v.innerHTML = `<div class="vh"><b>Погода · ${esc(w.place || '')}</b><span class="${wAge > 90 ? 'stale' : ''}">${w.models ? esc(String(w.models).replace(/\s*\([^)]*\)/g, '')) + ' · ' : ''}${wAge == null ? (WMO[w.code] || '') : wAge < 2 ? 'щойно' : agoText(wAge)}</span></div>
+      <div class="vwx">${icon(w.code, w.day, 110)}<div class="big">${deg(w.temp)}</div><div class="sub">відчувається ${deg(w.feels)}<br>вітер ${Math.round(w.wind || 0)} м/с${w.gusts != null && w.gusts >= (w.wind || 0) + 3 ? `, пориви ${Math.round(w.gusts)}` : ''} · вологість ${Math.round(w.humidity || 0)}%${aq ? `<br><span class="aq aq${aq.aqi <= 50 ? 0 : aq.aqi <= 100 ? 1 : 2}">повітря: ${esc(aq.label || '')} · AQI ${Math.round(aq.aqi)}</span>` : ''}</div></div>
       <div class="vhrs">${(w.hours || []).slice(0, 8).map(h => `<div>${h.t}${icon(h.code, h.day, 46)}<b>${deg(h.temp)}</b></div>`).join('')}</div>
       ${(w.days || []).length >= 2 ? `<div class="vdays">${(w.days || []).slice(0, 7).map((d, i) => `<div class="${i === 0 ? 'today' : ''}"><span>${i === 0 ? 'Сьогодні' : cap(fWdS.format(new Date(d.date + 'T12:00')))}</span>${icon(d.code, true, 40)}<b>${deg(d.max)}</b><small>${deg(d.min)}</small><em>${d.pop >= 20 ? d.pop + '%' : ''}</em><i class="rng"><s style="${wRange(w.days, d)}"></s></i></div>`).join('')}</div>` : ''}`;
     return;
@@ -2138,8 +2165,8 @@ function drawView(kind, refresh) {
     const rd = D.smart && D.smart.readiness;
     if (!pkOk()) pwMode = 'bat'; const pk = pwMode !== 'bat';
     v.innerHTML = `<div class="vh"><b>${pk ? pkTitle() : fpts.length ? 'Батарея · 18 год і прогноз' : 'Енергія · 24 год'}</b>${holdNow() ? `<span class="chk" title="${esc(holdNow().text || '')}">⏸ Утримую зарядку · ${esc(holdNow().label || '')}</span>` : chk() || houseOff() ? `<span class="chk" title="${esc((chk() || houseOff()).text || '')}">${esc(chk() ? chkShort(chk()) : 'Будинок вимкнено · лише інвертор ~' + Math.round(houseOff().idle_w || 0) + ' Вт')}</span>` : `<span style="font-size:15px"><b style="color:#7ef0b5;font-size:10px;vertical-align:2px">●</b> батарея, % &nbsp; <b style="color:#9cc3ff;font-size:10px;vertical-align:2px">●</b> дім, кВт (до ${(mx / 1000).toFixed(1).replace('.', ',')})</span>`}</div>
-      <div class="vpw">${pwPill()}${pk ? peaksSvg() : ''}<svg class="sh${pk ? ' hid' : ''}" viewBox="0 0 1000 300" preserveAspectRatio="none">${offs}<polygon points="${load.trim().split(' ')[0].split(',')[0]},290 ${load} ${load.trim().split(' ').pop().split(',')[0]},290" fill="rgba(156,195,255,.10)"/><polyline points="${load}" fill="none" stroke="#9cc3ff" stroke-width="2" opacity=".85"/>${[0, .25, .5, .75, 1].map(f => { const t = t0 + f * span; return `<text x="${(f * 1000).toFixed(0)}" y="298" text-anchor="${f === 0 ? 'start' : f === 1 ? 'end' : 'middle'}" fill="rgba(255,255,255,.45)" font-size="15" font-weight="600">${hm(t)}</text>`; }).join('')}<polyline points="${soc}" fill="none" stroke="#7ef0b5" stroke-width="3.5"/>${fOff}${nowLine}${fsoc ? `<polyline points="${fsoc}" fill="none" stroke="#7ef0b5" stroke-width="3" stroke-dasharray="2 7" stroke-linecap="round" opacity=".9"/>` : ''}</svg>${cnHtml()}${safeHtml()}
-      <div class="row"><div>Батарея<b>${p.soc != null ? Math.round(p.soc) + '%' : '—'}</b></div>
+      <div class="vpw">${pwPill()}${pk ? peaksSvg() : ''}${pk ? '' : '<i class="yl" style="top:21px">100%</i><i class="yl" style="top:114px">50%</i>'}<svg class="sh${pk ? ' hid' : ''}" viewBox="0 0 1000 300" preserveAspectRatio="none">${offs}<line x1="0" x2="1000" y1="30" y2="30" stroke="rgba(126,240,181,.13)" stroke-dasharray="2 7" vector-effect="non-scaling-stroke"/><line x1="0" x2="1000" y1="160" y2="160" stroke="rgba(126,240,181,.10)" stroke-dasharray="2 7" vector-effect="non-scaling-stroke"/><polygon points="${load.trim().split(' ')[0].split(',')[0]},290 ${load} ${load.trim().split(' ').pop().split(',')[0]},290" fill="rgba(156,195,255,.10)"/><polyline points="${load}" fill="none" stroke="#9cc3ff" stroke-width="2" opacity=".85"/>${[0, .25, .5, .75, 1].map(f => { const t = t0 + f * span; return `<text x="${(f * 1000).toFixed(0)}" y="298" text-anchor="${f === 0 ? 'start' : f === 1 ? 'end' : 'middle'}" fill="rgba(255,255,255,.45)" font-size="15" font-weight="600">${hm(t)}</text>`; }).join('')}<polyline points="${soc}" fill="none" stroke="#7ef0b5" stroke-width="3.5"/>${fOff}${nowLine}${fsoc ? `<polyline points="${fsoc}" fill="none" stroke="#7ef0b5" stroke-width="3" stroke-dasharray="2 7" stroke-linecap="round" opacity=".9"/>` : ''}</svg>${cnHtml()}${safeHtml()}
+      <div class="row"><div>Батарея${bhTag()}<b>${p.soc != null ? Math.round(p.soc) + '%' : '—'}</b></div>
       <div>${p.grid === 'off' ? 'Вистачить на' : 'Якщо зникне'}<b>${p.grid === 'off' && leftHours(p) ? '≈ ' + hrs(leftHours(p)) : learnedH() ? '≈ ' + hrs(learnedH()) : rd && rd.hours ? '≈ ' + hrs(rd.hours) : leftHours(p) ? '≈ ' + hrs(leftHours(p)) : '—'}</b></div>
       ${fc && fc.min != null ? `<div>Мінімум за прогнозом<b>${Math.round(fc.min)}%</b></div>` : `<div>Дім зараз<b>${kw(p.load_w)}</b></div>`}<div>Сьогодні<b>${p.today_use != null ? String(p.today_use).replace('.', ',') + ' кВт·год' : '—'}</b></div></div></div>`;
   }
@@ -2239,7 +2266,9 @@ function render() {
 let lastOK = 0, fails = 0, loadTimer = 0, etag = '', sseAt = 0;
 const TEST = /[?&]test=1/.test(location.search);
 let pageV = 0;
+let dAt = 0;   // when the last data arrived here: with power.age_s, how old the numbers on screen really are
 function apply(d) {
+  dAt = Date.now();
   if (d.page_v && pageV && d.page_v !== pageV && !TEST) {   // hub.html was updated
     if (CASTRX) { document.body.classList.remove('ready'); beacon('swap'); streamClose(); setTimeout(() => location.reload(), 700); }   // our receiver: a soft fade, the app stays on screen
     else location.reload();
@@ -2457,8 +2486,11 @@ const T_PRESETS = [[60, '1 хв'], [180, '3 хв'], [300, '5 хв'], [600, '10 �
 let tSet = 300, tSkew = 0;
 const tLeft = t => Math.max(0, t.state === 'run' ? t.ends - (Date.now() / 1000 + tSkew) : t.state === 'pause' ? t.left : 0);
 const tfmt = s => { s = Math.ceil(s); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0'); };
+// the last few timers started here (batch 7): the empty list offers them back as one-tap buttons
+const tRecent = () => { try { return JSON.parse(localStorage.getItem('trec') || '[]').filter(x => Array.isArray(x) && x[0] > 0).slice(0, 4); } catch (e) { return []; } };
 async function tAct(a) {
   beacon('t-' + a.op);
+  if (a.op === 'add' && a.sec > 0) try { localStorage.setItem('trec', JSON.stringify([[a.sec, String(a.name || '')]].concat(tRecent().filter(x => x[0] !== a.sec || x[1] !== a.name)).slice(0, 4))); } catch (e) {}
   try {
     const r = await fetch(`/api/timers?k=${encodeURIComponent(K)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(a) });
     const j = await r.json(); if (D) { D.timers = j.timers || []; drawTimers(); }
@@ -2514,7 +2546,8 @@ function drawTimers() {
     list.innerHTML = ts.map(t => `<div class="trow ${t.state}" data-id="${t.id}"><svg class="rg" viewBox="0 0 52 52"><circle class="bg" cx="26" cy="26" r="22"/><circle class="fg" cx="26" cy="26" r="22"/></svg><b>${esc(t.name)}</b><span class="left"></span>
       ${t.state === 'ring' ? `<div class="tb go" data-act="ack" data-id="${t.id}">Готово</div>` :
         `<div class="tb" data-act="restart" data-id="${t.id}" aria-label="З початку">${ico('reset', 22)}</div><div class="tb" data-act="plus" data-id="${t.id}">+1 хв</div><div class="tb" data-act="${t.state === 'run' ? 'pause' : 'resume'}" data-id="${t.id}">${ico(t.state === 'run' ? 'pause' : 'play', 24)}</div><div class="tb" data-act="cancel" data-id="${t.id}">${ico('x', 24)}</div>`}</div>`).join('')
-      || `<div class="tnone">${ico('timer', 22)}Таймерів немає</div>`;
+      || (tRecent().length ? `<div class="tnone rec"><span>${ico('timer', 22)}Таймерів немає · нещодавні</span><div class="trec">${tRecent().map(([sec, n]) => `<div class="tb" data-act="tpre" data-sec="${sec}" data-name="${esc(n)}">${(l => `<b>${esc(l)}</b>${l !== tfmt(sec) ? `<small>${tfmt(sec)}</small>` : ''}`)(n.replace(/^Таймер\s+/, '') || tfmt(sec))}</div>`).join('')}</div></div>`
+        : `<div class="tnone">${ico('timer', 22)}Таймерів немає</div>`);
     if (!first) list.querySelectorAll('.trow').forEach(r => { if (!seen.has(r.dataset.id)) r.classList.add('in'); });
   }
   ts.forEach(t => { const r = list.querySelector(`[data-id="${t.id}"]`); if (!r) return; const l = tLeft(t);
@@ -2926,8 +2959,9 @@ function gTiles(st, now) {
   if (st === 'outage') {
     out.push(tile('Дім споживає', 'bolt', kw(p.load_w), D.smart && D.smart.appliance_hint && D.smart.appliance_hint.kind !== 'go' ? D.smart.appliance_hint.text : 'вимикайте зайве — додасть часу', 'power'));
     out.push(tile('Не вмикайте', 'boltoff', 'Пральку, праску', 'поки світла немає', 'power'));
-  } else out.push(tile('Наступне відключення', 'boltoff', nx.replace(/^о\s*/, ''), (D.schedule && D.schedule.queue ? `черга ${D.schedule.queue}` : '') || txt('offToday'), 'power'));
-  if (w.temp != null) { const d0 = (w.days || [])[0] || {}; out.push(tile('Погода', 'cloud', `${gdeg(w.temp, true)} · ${txt('nowx').replace(/відчувається.*$/, '').replace(/-?\d+°$/, '').trim() || 'зараз'}`, d0.min != null ? `вночі ${gdeg(d0.min)}, вдень ${gdeg(d0.max)}` : `відчувається ${Math.round(w.feels)}°`, 'weather')); }
+  } else {   // batch 7: how long until it (kept current by gTick, outside the redraw signature)
+    out.push(tile('Наступне відключення', 'boltoff', nx.replace(/^о\s*/, ''), cutSub(), 'power').replace('<div class="s">', '<div class="s cut">')); }
+  if (w.temp != null) { const d0 = (w.days || [])[0] || {}; out.push(tile('Погода', 'cloud', `${gdeg(w.temp, true)} · ${txt('nowx').replace(/відчувається.*$/, '').replace(/-?\d+°$/, '').trim() || 'зараз'}`, wxAge(w) > 90 ? `оновлено ${agoText(wxAge(w))}` : d0.min != null ? `вночі ${gdeg(d0.min)}, вдень ${gdeg(d0.max)}` : `відчувається ${Math.round(w.feels)}°`, 'weather')); }
   try { const e = chItems(now)[0]; if (e && st !== 'church') out.push(tile('Церква', 'church', shortWhen(e.start), e.title, 'church')); } catch (e) {}
   if (out.length < 3 && famHas()) out.push(tile('Громада', 'people', 'Святкуємо разом', 'дні народження й молитви', 'family'));
   if (out.length < 3 && st !== 'outage') { const p = D.power || {}, rd = (D.smart || {}).readiness; out.push(tile('Батарея', 'batt', `${Math.round(p.soc || 0)}%`, rd && rd.hours ? `якщо світло зникне — ${dur(rd.hours * 3600)}` : txt('left'), 'power')); }
@@ -3172,7 +3206,7 @@ function renderGlance(force) {
   if (st !== gState) { const t = TINT[st] || TINT.day, b = document.body.style; b.setProperty('--a1', t[0]); b.setProperty('--a2', t[1]); b.setProperty('--a3', t[2]);
     g.style.setProperty('--gglow', t[3]); g.style.setProperty('--gdot', t[4]); g.classList.add('enter'); setTimeout(() => g.classList.remove('enter'), 900); }
   const rib = st === 'timer' ? '' : gRibbon()   /* in an alert too: the music stays in reach */, hero = gHero(st, now), tiles = st === 'alert' || st === 'timer' && false ? '' : gTiles(st, now);
-  const sig = st + (clearMsg && Date.now() < clearUntil ? '|clr' : '') + (yellow() ? '|y' + yText() : '') + '|' + hero.replace(/<b class="gtl"[^>]*>[^<]*<\/b>|id="g(Clk|Air|Ch)">[^<]*/g, '') + '|' + tiles + '|' + rib.replace(/<b class="gtl"[^>]*>[^<]*<\/b>/g, '') + '|' + gTimers().map(t => t.id + t.state).join();
+  const sig = st + (clearMsg && Date.now() < clearUntil ? '|clr' : '') + (yellow() ? '|y' + yText() : '') + '|' + hero.replace(/<b class="gtl"[^>]*>[^<]*<\/b>|id="g(Clk|Air|Ch)">[^<]*/g, '') + '|' + tiles.replace(/<div class="s cut">[^<]*/, '') + '|' + rib.replace(/<b class="gtl"[^>]*>[^<]*<\/b>/g, '') + '|' + gTimers().map(t => t.id + t.state).join();
   gState = st;
   if (sig !== gSig || force) {
     gSig = sig; g.dataset.s = st; g.classList.toggle('solo', st === 'alert'); g.classList.toggle('rib', !!rib);
@@ -3210,6 +3244,9 @@ function gTick() {   // once a second: only the changing numbers, never a re-ren
   setT($('gClk'), fTime.format(new Date()));
   if (D.air && D.air.since) setT($('gAir'), dur(now - D.air.since));
   const ch = $('gCh'); if (ch) { const e = chItems(now)[0]; if (e && now < e.start) setT(ch, mmss(e.start - now)); }
+  { const c = document.querySelector('#gStack .s.cut'); if (c) setT(c, cutSub()); }
+  { const p = D.power || {}, m = dAt ? Math.floor(((p.age_s || 0) + (Date.now() - dAt) / 1000) / 60) : 0;   // stale numbers say so (batch 7)
+    setT($('gAge'), m >= 5 ? `дані · ${agoText(m)}` : ''); }
   setT($('gClkTop'), (fGTop || (fGTop = new Intl.DateTimeFormat('uk-UA', { timeZone: TZ, weekday: 'short', day: 'numeric', month: 'long' }))).format(new Date()).replace(/^./, s => s.toUpperCase()) + ' · ' + fTime.format(new Date()));
   const ts = gTimers();
   document.querySelectorAll('#g .gtl').forEach(el => { const t = ts.find(x => String(x.id) === el.dataset.id); if (t) setT(el, t.state === 'ring' ? '0:00' : tfmt(tLeft(t))); });
@@ -3259,7 +3296,7 @@ function gAct(name, ds, el) {
 addEventListener('pointerdown', ev => { const a = ev.target && ev.target.closest && ev.target.closest('[data-act]'); if (a) { a.classList.add('pressed'); setTimeout(() => a.classList.remove('pressed'), 260); } }, { passive: true, capture: true });
 if (GL) {
   const g = document.createElement('div'); g.id = 'g';
-  g.innerHTML = `<div class="gt"><div class="gcap"><i></i><span id="gCap"></span></div><div class="sp"></div><div class="gclk" id="gClkTop"></div></div>
+  g.innerHTML = `<div class="gt"><div class="gcap"><i></i><span id="gCap"></span></div><div class="sp"></div><div class="gage" id="gAge"></div><div class="gclk" id="gClkTop"></div></div>
     <div class="gh glass" id="gHero"></div><div class="gs" id="gStack"></div><div class="gr" id="gRib"></div><div class="gd" id="gDock"></div>`;
   document.body.appendChild(g);
   const h = document.createElement('div'); h.className = 'ghint'; h.id = 'gHint'; h.innerHTML = 'Торкніться розділу внизу <em>· або проведіть вбік · панель сховається за 20 с</em>'; document.body.appendChild(h);
