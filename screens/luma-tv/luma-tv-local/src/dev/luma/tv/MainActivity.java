@@ -387,7 +387,7 @@ public final class MainActivity extends Activity {
         boolean home=page.equals("home");
         hero=new FrameLayout(this){@Override public boolean hasOverlappingRendering(){return false;}};
         heroTitle=text(home ? welcome() : L10n.t("All your apps"), 42, ink(0xFF), "sans-serif-medium");
-        heroTitle.setLetterSpacing(-.035f); heroTitle.setSingleLine(true); heroTitle.setEllipsize(android.text.TextUtils.TruncateAt.END); shadow(heroTitle,10);
+        heroTitle.setLetterSpacing(-.035f); heroTitle.setSingleLine(true); Fit.noEllipsis(heroTitle); shadow(heroTitle,10);
         // Home hero, one template for every state: eyebrow (tracked caps) · title · one meta line, ending 16 units
         // above the cards. The greeting keeps the large size; status titles use 34.
         heroEyebrow=text("",11,ink(0xB3),"sans-serif-medium");heroEyebrow.setLetterSpacing(.12f);heroEyebrow.setAllCaps(true);shadow(heroEyebrow,6);heroEyebrow.setAlpha(0);
@@ -395,7 +395,7 @@ public final class MainActivity extends Activity {
         hero.addView(heroTitle,pos(home?392:860,54,0,0));
         heroDescription=text(home ? greetingLine() : L10n.t("Everything installed on this TV."), 16, ink(0xB3), "sans-serif");
         // Up to two lines (smaller first), so no status line is ever cut: «Вистачить ≈ на 5 год · …».
-        heroDescription.setSingleLine(true); heroDescription.setEllipsize(android.text.TextUtils.TruncateAt.END); shadow(heroDescription,8); hero.addView(heroDescription,pos(home?392:860,20,1,60));
+        heroDescription.setSingleLine(true); Fit.noEllipsis(heroDescription); shadow(heroDescription,8); hero.addView(heroDescription,pos(home?392:860,20,1,60));
         // A source credit some data needs (NEPTUN's terms), tiny and muted under the line, so the line itself never truncates.
         heroNote=text("",10,ink(0x80),"sans-serif");heroNote.setSingleLine(true);shadow(heroNote,6);hero.addView(heroNote,pos(home?392:860,14,1,88));
         // Without widgets, the greeting moves down to sit just above the favourites and the wallpaper stays open above it.
@@ -702,7 +702,7 @@ public final class MainActivity extends Activity {
     }
     private TextView menuRow(LinearLayout list,String label,boolean checked,Runnable action){
         TextView row=text(label,15,Color.WHITE,"sans-serif-medium");row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(px(18),0,px(18),0);
-        row.setSingleLine(true);row.setEllipsize(android.text.TextUtils.TruncateAt.END);row.setFocusable(true);row.setFocusableInTouchMode(true);row.setSoundEffectsEnabled(false);
+        row.setSingleLine(true);Fit.noEllipsis(row,false);row.setFocusable(true);row.setFocusableInTouchMode(true);row.setSoundEffectsEnabled(false);
         if(checked)row.setCompoundDrawablePadding(px(8));
         Runnable paint=()->{boolean f=row.hasFocus();row.setBackground(f?shape(0xF7FFFFFF,12):null);row.setTextColor(f?0xFF111827:Color.WHITE);row.setText((checked?"✓  ":"")+label);};
         paint.run();
@@ -716,7 +716,7 @@ public final class MainActivity extends Activity {
         FrameLayout panel=new FrameLayout(this);panel.setBackground(shape(0xF51C1C1E,24));panel.setElevation(px(24));
         int rows=Math.min(items.length,7);float h=74+rows*46+18;
         FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(px(400),px(h));lp.gravity=Gravity.CENTER;o.addView(panel,lp);
-        TextView t=text(title,20,Color.WHITE,"sans-serif-medium");t.setSingleLine(true);t.setEllipsize(android.text.TextUtils.TruncateAt.END);panel.addView(t,pos(352,28,24,24));
+        TextView t=text(title,20,Color.WHITE,"sans-serif-medium");t.setSingleLine(true);Fit.noEllipsis(t,false);panel.addView(t,pos(352,28,24,24));
         ScrollView sv=new ScrollView(this);sv.setVerticalScrollBarEnabled(false);sv.setClipToPadding(false);sv.setPadding(px(10),0,px(10),0);
         LinearLayout list=new LinearLayout(this);list.setOrientation(LinearLayout.VERTICAL);list.setPadding(px(4),px(4),px(4),px(10));list.setClipToPadding(false);list.setClipChildren(false);sv.addView(list);
         panel.addView(sv,pos(400,h-66,0,62));
@@ -805,7 +805,7 @@ public final class MainActivity extends Activity {
         ArrayList<String[]> coins=rawLines(R.raw.support);int n=Math.max(1,Math.min(4,coins.size()));float w=(864-(n-1)*16)/(float)n;
         for(int i=0;i<Math.min(4,coins.size());i++){String[] c=coins.get(i);
             FrameLayout card=new FrameLayout(this);card.setBackground(shape(0x1AFFFFFF,18));o.addView(card,pos(w,322,48+i*(w+16),146));
-            TextView name=text(c[0],14,Color.WHITE,"sans-serif-medium");name.setSingleLine(true);name.setEllipsize(android.text.TextUtils.TruncateAt.END);card.addView(name,pos(w-28,20,14,14));
+            TextView name=text(c[0],14,Color.WHITE,"sans-serif-medium");name.setSingleLine(true);Fit.noEllipsis(name,false);card.addView(name,pos(w-28,20,14,14));
             TextView note=text(c.length>1?L10n.t(c[1]):"",10.5f,0x99FFFFFF,"sans-serif");note.setMaxLines(2);card.addView(note,pos(w-28,30,14,37));
             float side=Math.min(w-40,170);card.addView(qr("qr_"+i),pos(side,side,(w-side)/2,74));
             TextView address=text(c.length>2?c[2]:"",10,0xD9FFFFFF,"monospace");address.setGravity(Gravity.CENTER);address.setLineSpacing(px(2),1);card.addView(address,pos(w-24,58,12,82+side));
@@ -1015,7 +1015,7 @@ public final class MainActivity extends Activity {
             Glyph glyph=new Glyph(MainActivity.this).kind(WidgetBoard.glyph(id));row.addView(glyph,pos(18,18,19,18));
             TextView name=text(WidgetBoard.title(id),15,Color.WHITE,"sans-serif-medium");row.addView(name,pos(280,19,56,9));
             TextView about=text(available(id)?WidgetBoard.about(id):id.equals("inputs")?L10n.t("Only on TVs: a TV stick has no HDMI inputs."):L10n.t("Install House Control TV to add your home."),11.5f,0x99FFFFFF,"sans-serif");
-            about.setSingleLine(true);about.setEllipsize(android.text.TextUtils.TruncateAt.END);row.addView(about,pos(288,15,56,31));
+            about.setSingleLine(true);Fit.noEllipsis(about,false);row.addView(about,pos(288,15,56,31));
             View track=new View(MainActivity.this),knob=new View(MainActivity.this);row.addView(track,pos(40,24,368,15));row.addView(knob,pos(20,20,370,17));
             TextView grip=text("≡",22,0xFF111827,"sans-serif-medium");grip.setGravity(Gravity.CENTER);grip.setAlpha(0);row.addView(grip,pos(40,24,368,13));
             Runnable paint=()->{
@@ -1088,7 +1088,7 @@ public final class MainActivity extends Activity {
                 float aw=(mw-16-5*3)/6f;for(int a=0;a<6;a++){View app=new View(MainActivity.this);app.setBackground(shape(0x26FFFFFF,2));mini.addView(app,pos(aw,9,8+a*(aw+3),mh-15));}
                 ArrayList<String> names=new ArrayList<>();for(String id:ids)names.add(WidgetBoard.title(id));
                 TextView label=text(String.join(" · ",names),11,0xA6FFFFFF,"sans-serif");
-                label.setSingleLine(true);label.setEllipsize(android.text.TextUtils.TruncateAt.END);pages.addView(label,pos(mw,15,x+1,y+mh+6));
+                label.setSingleLine(true);Fit.noEllipsis(label,false);pages.addView(label,pos(mw,15,x+1,y+mh+6));
             }
         }
     }
@@ -1142,7 +1142,7 @@ public final class MainActivity extends Activity {
             light=new Shine();light.setAlpha(0);face.addView(light,new FrameLayout.LayoutParams(-1,-1));
             rim=shape(Color.TRANSPARENT,16);rim.setStroke(px(1.2f),0xF0FFFFFF);rim.setAlpha(0);face.setForeground(rim);
             addView(face,pos(132,76,0,0));
-            label=text(app.label,13.5f,ink(0xFF),"sans-serif-medium");label.setGravity(Gravity.CENTER);label.setSingleLine(true);label.setEllipsize(android.text.TextUtils.TruncateAt.END);label.setAlpha(0);shadow(label,6);
+            label=text(app.label,13.5f,ink(0xFF),"sans-serif-medium");label.setGravity(Gravity.CENTER);label.setSingleLine(true);Fit.noEllipsis(label,false);label.setAlpha(0);shadow(label,6);
             addView(label,pos(160,22,-14,88));
             movement=new TileMotion(this);
             setOnFocusChangeListener((v,f)-> {

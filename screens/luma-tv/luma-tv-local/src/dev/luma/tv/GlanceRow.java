@@ -92,7 +92,7 @@ final class GlanceRow extends FrameLayout implements Hub.Listener {
         boolean stale=lost||old;
         if(getVisibility()!=VISIBLE){setVisibility(VISIBLE);if(host.motion()){setAlpha(0);setTranslationX(px(12));animate().alpha(stale?.55f:1).translationX(0).setDuration(420).setInterpolator(ease).start();}}
         else{animate().cancel();setAlpha(stale?.55f:1);setTranslationX(0);}
-        String ago=lost?"Немає зв’язку з Mac · дані "+dur(age)+" тому":mAge>=300?"дані "+dur(mAge)+" тому":"";
+        String ago=lost?"Немає зв’язку · дані "+dur(age)+" тому":mAge>=300?"дані "+dur(mAge)+" тому":"";
         JSONObject p=data.optJSONObject("power"),a=data.optJSONObject("air"),s=data.optJSONObject("schedule"),ch=ChurchPage.testShift(getContext(),data.optJSONObject("church"));
         String next=s==null?"":s.optString("next","");
         // Power from the grid.
@@ -306,7 +306,7 @@ final class GlanceRow extends FrameLayout implements Hub.Listener {
         }
         TextView text(String v,float size,String family){
             TextView t=new TextView(getContext());t.setText(v);t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,px(size));t.setTypeface(Typeface.create(family,Typeface.NORMAL));
-            t.setIncludeFontPadding(false);t.setSingleLine(true);t.setEllipsize(android.text.TextUtils.TruncateAt.END);return t;
+            t.setIncludeFontPadding(false);t.setSingleLine(true);Fit.noEllipsis(t);return t;
         }
         /** Width and position of the card (design units); its parts follow. */
         void resize(float width,float x){

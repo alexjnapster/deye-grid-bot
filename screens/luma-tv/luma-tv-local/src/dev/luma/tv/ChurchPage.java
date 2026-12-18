@@ -106,7 +106,7 @@ final class ChurchPage extends FrameLayout implements Hub.Listener {
     GradientDrawable glass(float r){GradientDrawable d=new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{0x2BFFFFFF,0x17FFFFFF});d.setCornerRadius(px(r));d.setStroke(Math.max(1,px(.8f)),0x33FFFFFF);return d;}
     TextView text(String v,float size,int color,String family){
         TextView t=new TextView(getContext());t.setText(v);t.setTextColor(color);t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,px(size));t.setTypeface(Typeface.create(family,Typeface.NORMAL));
-        t.setIncludeFontPadding(false);t.setSingleLine(true);t.setEllipsize(android.text.TextUtils.TruncateAt.END);t.setShadowLayer(px(2.5f),0,px(.5f),0x99000000);return t;
+        t.setIncludeFontPadding(false);t.setSingleLine(true);Fit.noEllipsis(t);t.setShadowLayer(px(2.5f),0,px(.5f),0x99000000);return t;
     }
     private GradientDrawable pill(boolean f){GradientDrawable d=new GradientDrawable();d.setCornerRadius(px(26));if(f)d.setColor(0xFAFFFFFF);else{d.setColor(0x24FFFFFF);d.setStroke(Math.max(1,px(.8f)),0x47FFFFFF);}return d;}
     private TextView button(String label,String says){

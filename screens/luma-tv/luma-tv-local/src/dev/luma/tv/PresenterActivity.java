@@ -423,7 +423,7 @@ public final class PresenterActivity extends Activity {
         for(int i=from;i<Math.min(n,from+win);i++){Song q=queue.get(i);boolean f=i==listFocus,now=i==cur;
             LinearLayout r=new LinearLayout(this);r.setGravity(Gravity.CENTER_VERTICAL);r.setPadding(px(20),0,px(20),0);r.setBackground(glass(16,f));
             TextView no=t(q.no>0?"№ "+q.no:"♪",15,f?0xFF8A5A10:0xFFFFD27A,true);no.setFontFeatureSettings("tnum");r.addView(no,new LinearLayout.LayoutParams(px(70),-2));
-            TextView ti=t(q.title,19,f?0xFF141418:Color.WHITE,true);ti.setEllipsize(android.text.TextUtils.TruncateAt.END);r.addView(ti,new LinearLayout.LayoutParams(0,-2,1));
+            TextView ti=t(q.title,19,f?0xFF141418:Color.WHITE,true);Fit.noEllipsis(ti,false);r.addView(ti,new LinearLayout.LayoutParams(0,-2,1));
             if(now){TextView nw=t("ЗАРАЗ",10,f?0xFF141418:0xFFFFD27A,true);nw.setLetterSpacing(.16f);r.addView(nw);}
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,px(50));lp.bottomMargin=px(9);listBox.addView(r,lp);}
     }

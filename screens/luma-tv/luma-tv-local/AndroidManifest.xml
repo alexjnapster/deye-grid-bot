@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.luma.tv.local" android:versionCode="36" android:versionName="2.5.0-local11">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.luma.tv.local" android:versionCode="37" android:versionName="2.5.1-local12">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />

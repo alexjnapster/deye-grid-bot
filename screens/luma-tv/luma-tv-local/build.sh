@@ -31,6 +31,11 @@ case "$HUB" in http*) echo "hub: built in";; *) HUB=""; echo "hub: none (glance 
 CLOUD="${LUMA_HUB_CLOUD:-$(head -n 1 .local/hub_cloud.txt 2>/dev/null || true)}"
 if [ -z "$CLOUD" ] && [ -s "$BOT/cloud/web_host.txt" ] && [ -s "$BOT/server_web_token.txt" ]; then CLOUD="https://$(head -n1 "$BOT/cloud/web_host.txt" | tr -d '[:space:]')/?k=$(tr -d '[:space:]' < "$BOT/server_web_token.txt")"; fi
 case "$CLOUD" in https*) echo "hub cloud: built in";; *) CLOUD=""; echo "hub cloud: none";; esac
+# Other LAN hubs tried after the Mac (comma-separated host or host:port; same path and key as the Mac page):
+# LUMA_HUB_FALLBACK, else .local/hub_fallback.txt, else the Orange Pi. LUMA_HUB_FALLBACK=none turns it off.
+FALLBACK="${LUMA_HUB_FALLBACK:-$(head -n 1 .local/hub_fallback.txt 2>/dev/null || true)}"
+FALLBACK="${FALLBACK:-192.168.86.216}"; [ "$FALLBACK" = none ] && FALLBACK=""
+echo "hub fallback: ${FALLBACK:-none}"
 # Church UA's public project address and publishable key (public by design, the same the website ships), for its
 # public verse of the day.
 CPUB="$(python3 - <<'PY'
@@ -41,9 +46,9 @@ try:
 except Exception: print("")
 PY
 )"
-python3 - "$HUB" "$CLOUD" "$CPUB" > build/overlay/values/hub.xml <<'PY'
+python3 - "$HUB" "$CLOUD" "$CPUB" "$FALLBACK" > build/overlay/values/hub.xml <<'PY'
 import sys, html
-print('<resources><string name="hub_page" translatable="false">' + html.escape(sys.argv[1]) + '</string><string name="hub_cloud" translatable="false">' + html.escape(sys.argv[2]) + '</string><string name="church_public" translatable="false">' + html.escape(sys.argv[3]) + '</string></resources>')
+print('<resources><string name="hub_page" translatable="false">' + html.escape(sys.argv[1]) + '</string><string name="hub_cloud" translatable="false">' + html.escape(sys.argv[2]) + '</string><string name="church_public" translatable="false">' + html.escape(sys.argv[3]) + '</string><string name="hub_fallback" translatable="false">' + html.escape(sys.argv[4]) + '</string></resources>')
 PY
 "$BT/aapt2" compile --dir res -o build/resources.zip
 "$BT/aapt2" compile --dir build/overlay -o build/overlay.zip
