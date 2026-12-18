@@ -34,6 +34,7 @@ FAST_MIN_VOLTS = 180.0          # HOLD_FAST_MIN_VOLTS
 FAST_RETURN_MIN_VOLTS = 170.0   # owner's card 2026-12-18 02:19: on the way back to the last stable level, 40 s from 170 V
 MIN_FRESH = 2                   # a hold needs at least 2 fresh readings (Deye data can lag): never step on one
 STABLE_LEVEL_S = 300            # a level held this long counts as "last stable"
+LOCAL_SETTLE_S = 15             # home Wi-Fi readings this soon after a step don't count for its hold
 RESTART_GAP_S = 5 * 60          # a restart counts as "the grid stayed on" only if the bot was gone at most this long
 FAST_RETURN_WINDOW_S = 30 * 60  # after a short drop, the way back to the last stable level (if it was this recent)
 
@@ -81,6 +82,7 @@ class StepPolicy:
         # conn_at = the last reading with the grid on and the relay closed. Both are saved; after a restart with the
         # grid on throughout, the fast return goes back up to `held` (still from 5 A, +5 A / +15 A per hold).
         self.held: dict[str, dict] = {}
+        self.sources: dict[float, str] = {}     # reading time -> "cloud" / "local" (the hold's fresh readings)
         self.conn_at = 0.0
         self._restart: dict | None = None
         self._load()
@@ -124,9 +126,11 @@ class StepPolicy:
     # ---- readings ---------------------------------------------------------------------------------------------
     def observe(self, *, grid_on: bool, relay_closed: bool, volts: float | None, hz: float | None,
                 alarm: bool = False, bms_amps: float | None = None, at: float | None = None,
-                battery_low: bool = False) -> str | None:
-        """Feed every reading. Returns why it is unstable, or None."""
+                battery_low: bool = False, source: str = "cloud") -> str | None:
+        """Feed every reading. Returns why it is unstable, or None. source: "cloud" (Deye Cloud, ~1 a minute) or
+        "local" (the home Wi-Fi logger every ~5 s, forwarded by the Mac, used only for holds)."""
         at = at or self.clock()
+        late = at < self.t                          # older than a reading already seen (the cloud lags the Wi-Fi)
         if not self.seen and not self.unstable_at:
             self.unstable_at = at                   # stability is counted from the first reading, not from 1970
         self.t = max(self.t, at)
@@ -161,7 +165,9 @@ class StepPolicy:
         elif bms_amps is not None and bms_amps <= 0:
             why = "BMS allows 0 A"
         if why:
-            self.unstable_at, self.unstable_why = at, why
+            # late news of a problem (a cloud reading older than local ones already counted) still voids the hold
+            # from now: the newer local readings may not have seen it (the relay, an alarm)
+            self.unstable_at, self.unstable_why = (max(at, self.t) if late else at), why
             # a failed hold on the way back down-rates the remembered level (not for a plain grid-off: that drop is
             # what the fast return is for)
             for k, ls in list(self.last_stable.items()):
@@ -172,9 +178,12 @@ class StepPolicy:
                     self._save()
         else:
             self.last_ok = {"at": at, "v": volts, "hz": hz}
-            if not self.readings or self.readings[-1][0] != at:      # a repeated (stale) reading is not fresh
+            if not any(t == at for t, _ in self.readings[-6:]):      # a repeated (stale) reading is not fresh
                 self.readings.append((at, float(volts)))
+                self.readings.sort()
+                self.sources[at] = source
             self.readings = [x for x in self.readings if x[0] > at - FAST_RETURN_WINDOW_S]
+            self.sources = {t: s for t, s in self.sources.items() if t > at - FAST_RETURN_WINDOW_S}
             for k, cur in self.last.items():
                 if cur and cur > START_A and self.stable_for(k, at) >= STABLE_LEVEL_S:
                     ls = self.last_stable.get(k)
@@ -227,14 +236,26 @@ class StepPolicy:
             need = max(need, self.rules.post_down_s)
         return need, len(win), fast
 
+    def ready(self, key: str, at: float | None = None) -> bool:
+        """Read-only: would the hold allow a step up now (connected, long enough, enough fresh readings)? The rules'
+        own checks still run in decide()."""
+        at = self.now(at)
+        k = self.norm(key)
+        if not self.connected or self.last.get(k) is None:
+            return False
+        need, fresh, _ = self.hold_needed(k, at)
+        return self.stable_for(k, at) >= need and fresh >= MIN_FRESH
+
     def window(self, key: str, at: float | None = None) -> list[tuple[float, float]]:
         """The hold's fresh stable readings: after the last step up (the reading it was decided on doesn't count
         again), after the last problem and the last step down."""
         at = self.now(at)
         k = self.norm(key)
         up = self.up_at.get(k, 0.0)
+        # a home Wi-Fi reading in the first LOCAL_SETTLE_S after a step doesn't count: the order is still on its way
         return [(t, v) for t, v in self.readings
-                if t > up and t >= self.unstable_at and t > self.rules.last_down_at and t <= at]
+                if t > up and t >= self.unstable_at and t > self.rules.last_down_at and t <= at
+                and not (self.sources.get(t) == "local" and t < up + LOCAL_SETTLE_S)]
 
     def fast_return_to(self, key: str, at: float | None = None) -> int | None:
         """The last stable level the climb is going back to after a short drop, if any."""
@@ -300,8 +321,11 @@ class StepPolicy:
             why = self.rules.block(last, nxt, recent, at)      # the hold itself: its last `need` seconds
             if why:
                 return "hold", None, why
-        if last > START_A:
-            self.held[k] = {"amps": int(last), "at": at}          # it passed its hold: remembered for a restart
+        h = self.held.get(k)
+        if last > START_A and (not h or last >= h["amps"] or at - h["at"] > FAST_RETURN_WINDOW_S):
+            # it passed its hold: remembered for a restart. The highest such level of the last 30 min wins (a lower
+            # level on the way back up after a restart never overwrites it)
+            self.held[k] = {"amps": int(last), "at": at}
         if nxt != want:
             return "clamp", nxt, f"+{step} A per step ({last} -> {nxt} A, asked {want} A)"
         return "send", want, ""
@@ -338,6 +362,7 @@ class StepPolicy:
                 "fast_return_min_volts": self.fast_return_min_volts,
                 "last_stable": (self.last_stable.get(k) or {}).get("amps"),
                 "fast_return_to": self.fast_return_to(k, at),
+                "fresh_sources": sorted({self.sources.get(t, "cloud") for t, _ in self.window(k, at)}),
                 "rules": self.rules.live(at) if self.rules_on else None,
                 "last_problem": self.unstable_why or None,
                 "last_problem_at": self.unstable_at or None}

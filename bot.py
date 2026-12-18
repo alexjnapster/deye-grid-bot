@@ -176,6 +176,7 @@ class Config:
     fast_return_min_volts: float = 170.0   # owner's card 02:19: on the way back, the 40 s hold from 170 V
     climb_rules: str = "on"            # owner's picks 2026-12-18 (climb_rules.py)
     charge_now_step_amps: int = 15     # owner 2026-12-18 03:03: Charge now climbs +15 A per stable hold (5 = off)
+    local_holds: str = "on"            # LOCAL_HOLDS=off: holds count only Deye Cloud readings (~1 a minute)
     sag_margin_volts: float = 2.0
     relay_floor_margin_volts: float = 5.0
     hold_max_swing_volts: float = 12.0
@@ -303,6 +304,7 @@ class Config:
             fast_return_min_volts=float(os.getenv("FAST_RETURN_MIN_VOLTS", "170") or 170),
             climb_rules=(os.getenv("CLIMB_RULES", "on") or "on").strip().lower(),
             charge_now_step_amps=int(os.getenv("CHARGE_NOW_STEP_AMPS", "15") or 15),
+            local_holds=(os.getenv("LOCAL_HOLDS", "on") or "on").strip().lower(),
             sag_margin_volts=float(os.getenv("SAG_MARGIN_VOLTS", "2") or 2),
             relay_floor_margin_volts=float(os.getenv("RELAY_FLOOR_MARGIN_VOLTS", "5") or 5),
             hold_max_swing_volts=float(os.getenv("HOLD_MAX_SWING_VOLTS", "12") or 12),
@@ -1076,12 +1078,75 @@ class GridBot:
         self._local_used = at
         return Reading(device_sn=base.device_sn, online=True, collected_at=at, values=merged, alarm=base.alarm)
 
+    LOCAL_HOLD_FRESH = 20     # a home Wi-Fi reading counts for a charging hold only while younger than this
+    RELAY_VERIFY_NEED = 5     # local relay register 194 must agree with the cloud this many times before "closed" counts
+
+    def local_relay(self, vals: dict) -> bool | None:
+        """The home Wi-Fi relay register: False = open (always believed: it only makes the bot wait), True = closed
+        (only once it agreed with the cloud RELAY_VERIFY_NEED times in a row), None = unknown / not verified."""
+        x = vals.get("GridRelayLocal")
+        if x is None:
+            return None
+        if float(x) == 0:
+            return False
+        rv = getattr(self, "_relay_ver", None) or {}
+        return True if rv.get("ok", 0) >= self.RELAY_VERIFY_NEED else None
+
+    def verify_local_relay(self, r: Reading) -> None:
+        """At each cloud reading: does the local relay register say the same as the cloud's GridRelayStatus?"""
+        loc = self.local_values()
+        rel = (r.values.get("GridRelayStatus") or [""])[0] if r is not None else ""
+        if not loc or loc[1].get("GridRelayLocal") is None or rel not in ("Pull-in", "Break"):
+            return
+        rv = self._relay_ver = getattr(self, "_relay_ver", None) or {"ok": 0, "bad": 0}
+        if (float(loc[1]["GridRelayLocal"]) == 1) == (rel == "Pull-in"):
+            rv["ok"] = rv.get("ok", 0) + 1
+        else:
+            rv["ok"], rv["bad"] = 0, rv.get("bad", 0) + 1
+
+    def local_hold_reading(self, at: float, vals: dict, now: float) -> bool:
+        """Feed one home Wi-Fi reading (seconds old) to the step policy, for holds only: grid volts and Hz from the
+        Wi-Fi; relay, alarm and BMS from the newest cloud reading (and the Wi-Fi relay register when it says open
+        or is verified). Never feeds a reading older than LOCAL_HOLD_FRESH s or while the grid is off."""
+        if now - at > self.LOCAL_HOLD_FRESH or self.state.grid != "on" or not self._cache:
+            return False
+        v = vals.get("GridVoltageL1L2")
+        if v is None:
+            return False
+        base = self._cache[1]
+        if base.collected_at and now - base.collected_at > 180:     # no recent cloud relay/alarm view: don't count
+            return False
+        cloud_closed = grid_unusable(base) is None
+        lr = self.local_relay(vals)
+        closed = cloud_closed and lr is not False
+        b = battery_info(base, self.cfg)
+        try:
+            self.steps.observe(grid_on=float(v) > 100, relay_closed=closed, volts=float(v),
+                               hz=vals.get("GridFrequency"), alarm=bool(self.hold_reason()),
+                               bms_amps=base.number("ChargeCurrentLimit"), at=at,
+                               battery_low=(b.soc is not None and b.soc <= self._low_limits()[0] + 2), source="local")
+        except Exception as e:
+            log.debug("local hold reading: %s", e)
+            return False
+        return True
+
     async def local_tick(self, context) -> None:
-        """Every 10 s: if the home Wi-Fi shows the grid changed, poll now instead of waiting a minute."""
+        """Every 10 s: if the home Wi-Fi shows the grid changed, poll now instead of waiting a minute. While the
+        charge is climbing, the Wi-Fi reading also counts for the hold, and a hold that is done polls at once (at
+        most every 30 s) instead of waiting for the next minute's poll."""
         loc = self.local_values()
         if not loc or loc[0] == getattr(self, "_local_seen", None):
             return
         self._local_seen = loc[0]
+        now = time.time()
+        if self.cfg.charge_mode == "on" and getattr(self.cfg, "local_holds", "on") != "off":
+            if self.local_hold_reading(loc[0], loc[1], now):
+                wait = getattr(self, "_step_wait", None)
+                if (wait and wait.get("want") and not self._lock.locked()
+                        and now - getattr(self, "_polled_at", 0) >= 30 and self.steps.ready("MAX_CHARGE_CURRENT", loc[0])):
+                    log.info("Hold done on home Wi-Fi readings: polling now for the next step")
+                    await self.poll(context)
+                    return
         v = loc[1].get("GridVoltageL1L2")
         if v is not None and self.state.grid is not None and (
                 (self.state.grid == "on" and v < self.cfg.off_voltage) or (self.state.grid == "off" and v >= self.cfg.on_voltage)):
@@ -1617,6 +1682,7 @@ class GridBot:
     # ---- polling ------------------------------------------------------------
     async def poll(self, context) -> None:
         self._poll_error = None
+        self._polled_at = time.time()
         try:
             if self._live_mode and not self._backup_file.exists():
                 try:  # save the inverter's own settings as soon as real mode starts
@@ -2800,6 +2866,10 @@ class GridBot:
         ru.max_swing = max(2.0, float(getattr(c, "hold_max_swing_volts", 12) or 12))
         ru.fast_fall = max(3.0, float(getattr(c, "fast_fall_volts", 8) or 8))
         ru.post_down_s = max(0.0, float(getattr(c, "post_down_hold_seconds", 180) or 0))
+        try:
+            self.verify_local_relay(r)
+        except Exception as e:
+            log.debug("local relay check: %s", e)
         try:
             self.steps.observe(grid_on=self.state.grid == "on" and v > 100, relay_closed=bad is None, volts=v,
                                hz=r.number("GridFrequency"), alarm=bool(self.hold_reason()),
