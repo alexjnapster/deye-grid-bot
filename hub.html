@@ -464,7 +464,8 @@ body.alert .fx i { animation: none; opacity: 0 !important; }
 body.alert .band.out, body.morning .band.out, body.gotime .band.out { animation: bandOut .72s var(--ease) both !important; pointer-events: none; }
 @keyframes bandOut { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(-14px) scale(.985); } }
 #app.settle > section.glass { animation: settle .7s var(--ease) both !important; }
-@keyframes settle { from { opacity: .45; transform: translateY(var(--sy, 0px)); } to { opacity: 1; transform: none; } }
+@keyframes settle { from { transform: translateY(var(--sy, 0px)); } to { transform: none; } }   /* transform only: X-out-19 on the Hub (18 Dec) was the alert-end glide with every card's opacity blending at once */
+body.lite #app.settle > section.glass { animation: none !important; }
 .capsule.calm.clear { color: #b9f5d6; animation: clearIn .8s var(--ease) both; } @keyframes clearIn { from { opacity: 0; transform: translateY(-6px); } }
 body.alert .aurora i, body.alert .wi * { animation-play-state: paused; }                 /* the background holds still too */
 .band.slim .siren::after, .tchip .arw { will-change: transform, opacity; }  /* small own layers: no repaint of the strip */   /* during an alert the flow holds still: the strip gets the motion budget */
@@ -2776,12 +2777,16 @@ function visFlags() {   // what each source says about the screen: the page's ow
   const B = document.body, blurWanted = /[?&]glass=blur/.test(location.search);
   if (/[?&]lite=1/.test(location.search)) { B.classList.add('lite'); return; }
   if (TEST) return;
-  await new Promise(r => setTimeout(r, 4000));   // let the first paint settle
+  // Let the first paint settle: from the page drawing its first data (body.ready), not from the script start. On the
+  // Hub a Cast launch spends its first seconds in the splash and the photo-frame cross-fade, which read as 13–41 fps
+  // (hubweb.log 18 Dec, the rechecks a minute later: 61). Then two frames and 2 s more; 30 s at most.
+  { const t0 = performance.now(); while (!B.classList.contains('ready') && performance.now() - t0 < 30000) await new Promise(r => setTimeout(r, 250)); }
+  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); await new Promise(r => setTimeout(r, 2000));
   layBeacon();
   // Measured on the Hub 2026-12-14: live blur 22 fps → pre-rendered glass + composited comets 58 fps.
   B.classList.toggle('pre', !blurWanted);
   const s0 = await probeFrames(5000), f = s0.f;
-  if (!TV && !TEST) beacon(`fps-${blurWanted ? 'blur' : 'pre'}-${f}${notDrawn(s0) ? '-dark' : ''}`);
+  if (!TV && !TEST) beacon(`fps-${blurWanted ? 'blur' : 'pre'}-${f}${notDrawn(s0) ? '-dark' : ''}-t${Math.round(performance.now() / 1000)}`);   // -tN: seconds since the load
   // Under 50 fps: blur is already off, so the next step down is the lighter look (no aurora drift, comets, sweeps);
   // measured again so the log shows whether that was enough.
   // One low reading is not enough (the first seconds after a load or a reconnect are busy): three in a row, 10 s apart.
@@ -2804,8 +2809,11 @@ function visFlags() {   // what each source says about the screen: the page's ow
   }
   // Every 15 min, hidden or not: on the Cast receiver document.hidden can stay true while the Hub shows the page,
   // which silenced this reading. The flags say what the page (-dh), the receiver (-cnv) and standby (-sb) report.
-  setInterval(async () => { const f = await sampleFps(4000); if (!TV && !TEST) beacon(`fps-now-${f}${B.classList.contains('lite') ? '-lite' : ''}${visFlags()}`);
-    await new Promise(r => setTimeout(r, 3000)); const g = await frameDiag(); if (!TV && !TEST) beacon(g); }, 15 * 60000);
+  // First at 5 min after the load, then every 15 min: a page that lives less than 15 min (a release, a re-cast, the
+  // Hub's photo frame) still reports once (18 Dec: four loads in 43 min and not one fps-now).
+  const nowCheck = async () => { const f = await sampleFps(4000); if (!TV && !TEST) beacon(`fps-now-${f}${B.classList.contains('lite') ? '-lite' : ''}${visFlags()}`);
+    await new Promise(r => setTimeout(r, 3000)); const g = await frameDiag(); if (!TV && !TEST) beacon(g); };
+  setTimeout(() => { nowCheck(); setInterval(nowCheck, 15 * 60000); }, Math.max(0, 5 * 60000 - performance.now()));
 })();
 
 // TV: scale the 1024×648 shell (tabs + page) to the screen, centred (zoom keeps text sharp)
