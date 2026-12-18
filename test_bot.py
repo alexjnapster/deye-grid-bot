@@ -1419,3 +1419,76 @@ def test_neptun_credit_only_in_settings_and_about():
     assert "neptun.in.ua" in mini[mini.index('id="airPrefCard"'):mini.index('id="airPrefCard"') + 1200]
     assert "NEPTUN" in (root / "screens/luma-tv/luma-tv-local/src/dev/luma/tv/MainActivity.java").read_text()
     assert "NEPTUN_CREDIT" not in (root / "bot.py").read_text()
+
+
+def test_air_sources_failing_never_crash_spam_or_read_as_calm(server, tmp_path, monkeypatch):
+    """Round 5 (2026-12-18): NEPTUN down, alerts.in.ua 500 / 429 / bad JSON, both down. The bot keeps running, the
+    alert is announced once, the screens get «дані тривог застарілі» once nothing answered for 3 min, and a 429
+    pauses alerts.in.ua (Retry-After) instead of asking every 15 s."""
+    import httpx, airalert
+    mode = {"m": "ok"}
+    calls = {"ain": 0}
+    active = {"alerts": [{"id": 1, "location_title": "м. Дніпро", "location_type": "city",
+                          "location_oblast": "Дніпропетровська область", "location_oblast_uid": 332,
+                          "alert_type": "air_raid", "started_at": "2026-12-18T10:00:00.000Z", "finished_at": None}]}
+    nep = {"raions": [], "oblasts": [{"key": "dp", "name": "Дніпропетровська область",
+                                      "since": "2026-12-18T10:00:00Z", "level": "red"}]}
+
+    def handler(req):
+        u, m = str(req.url), mode["m"]
+        if "alerts.in.ua" in u:
+            if "month_ago" in u:
+                return httpx.Response(200, json={"alerts": []})
+            calls["ain"] += 1
+            if m == "429":
+                return httpx.Response(429, headers={"Retry-After": "120"})
+            if m in ("500", "both"):
+                return httpx.Response(500)
+            if m == "bad":
+                return httpx.Response(200, content=b"<html>oops")
+            return httpx.Response(200, json=active)
+        if "neptun" in u:
+            if m in ("nepdown", "both", "bad"):
+                raise httpx.ConnectError("down")
+            return httpx.Response(200, json=nep if "/alerts" in u else {"threats": []})
+        return httpx.Response(404)
+
+    async def go():
+        cfg = make_cfg(server, tmp_path)
+        cfg.air_alerts, cfg.alerts_token, cfg.air_default_on, cfg.neptun = True, "tok", True, True
+        b = bot.GridBot(cfg)
+        b.state.chats.add(1)
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        b.air.client = client
+        if b.neptun is not None:
+            b.neptun.client = client
+        sent = []
+        async def send_message(chat, text, **kw):
+            sent.append(text)
+        ctx = Ctx()
+        ctx.bot.send_message = send_message
+        t = {"now": 1797590000.0}
+        monkeypatch.setattr(bot.time, "time", lambda: t["now"])
+        steps = ["ok", "nepdown", "500", "429", "429", "429", "bad", "both", "both", "both", "both", "both",
+                 "both", "both", "both", "both", "both", "both", "both", "both", "both", "ok"]
+        stale_seen = None
+        for i, m in enumerate(steps):
+            mode["m"] = m
+            n0 = calls["ain"]
+            await b.check_air(ctx)                       # must never raise
+            if m == "429" and steps[i - 1] == "429":
+                assert calls["ain"] == n0                # paused after the first 429: no request
+            d = b.live_dict()["air_alert"]
+            if m == "both" and stale_seen is None and d.get("stale_text"):
+                stale_seen = i
+            if m == "both":
+                assert d["active"]                       # old data never flips to «no alert»
+                assert "alerts.in.ua" not in str(d.get("error")) and "NEPTUN" not in str(d.get("error"))
+            t["now"] += 15
+        assert len(sent) == 1 and "тривог" in sent[0].lower()   # announced once, no flapping messages
+        # the last answer was at step 5 (NEPTUN, alerts.in.ua paused): the note comes once that is over 3 min old
+        assert stale_seen is not None and (stale_seen - 5) * 15 in range(181, 181 + 15)
+        assert not b.live_dict()["air_alert"].get("stale_text")  # back: the note goes away
+        await client.aclose()
+        await b.deye.close()
+    asyncio.run(go())

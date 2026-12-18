@@ -2774,3 +2774,92 @@ def test_grid_back_with_relay_closed_has_no_relay_caveat(server, tmp_path):
         assert not any("під'єднався" in t for _, t in ctx.bot.sent)
         await b.deye.close()
     asyncio.run(go())
+
+
+def test_air_typical_length_by_hour_and_hint():
+    import airalert
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo("Europe/Kyiv")
+    now = datetime(2026, 12, 18, 23, 0, tzinfo=tz).timestamp()
+    # 12 alerts started at 19:xx Kyiv, 20 to 42 min long; 5 at 03:xx (too few for a hint)
+    per = []
+    for i in range(12):
+        s0 = datetime(2026, 12, 1 + i, 19, 10, tzinfo=tz).timestamp()
+        per.append([s0, s0 + (20 + 2 * i) * 60])
+    for i in range(5):
+        s0 = datetime(2026, 12, 1 + i, 3, 5, tzinfo=tz).timestamp()
+        per.append([s0, s0 + 50 * 60])
+    typ = airalert.typical_by_hour(per, now, tz)
+    assert len(typ) == 24 and typ[19][2] == 12 and typ[18][2] == 12 and typ[20][2] == 12   # ±1 h window
+    assert typ[19][0] == 31 and typ[19][1] == 38 and typ[3] is None and typ[10] is None
+    hist = {"typical": typ}
+    since = datetime(2026, 12, 18, 19, 30, tzinfo=tz).timestamp()
+    st = airalert.AirState(active=True, level="red", since=since, history=hist)
+    assert airalert.typical_text(st, since + 5 * 60, "uk", tz) == "зазвичай ~31 хв"
+    assert airalert.typical_text(st, since + 33 * 60, "uk", tz) == "зазвичай до ~38 хв"
+    assert airalert.typical_text(st, since + 60 * 60, "uk", tz) is None          # longer than usual: no promise
+    assert airalert.typical_text(airalert.AirState(active=True, level="yellow", since=since, history=hist),
+                                 since + 60, "uk", tz) is None
+    st3 = airalert.AirState(active=True, level="red", since=datetime(2026, 12, 18, 3, 0, tzinfo=tz).timestamp(),
+                            history=hist)
+    assert airalert.typical_text(st3, st3.since + 60, "uk", tz) is None           # under 10 samples: no hint
+    assert airalert.typical_text(airalert.AirState(), now, "uk", tz) is None
+    # it reaches the Hub feed and both pages show it, quietly, never over the stale note (Mac-side files: the
+    # server's test copy may not have them)
+    root = pathlib.Path(__file__).parent
+    if not all((root / f).exists() for f in ("hubcast.py", "hub.html", "miniapp.html")):
+        pytest.skip("the Hub's files are not in this copy (the server's test copy)")
+    import hubcast
+    v = hubcast.air_view({"air_alert": {"active": True, "known": True, "typical_text": "зазвичай ~31 хв"}})
+    assert v["typical_text"] == "зазвичай ~31 хв"
+    assert "a.typical_text && !oldTxt" in (root / "hub.html").read_text()
+    assert "air.typical_text && !air.stale_text" in (root / "miniapp.html").read_text()
+
+
+def test_air_alerts_in_ua_429_pauses_it():
+    import asyncio, httpx, airalert
+    n = {"ain": 0}
+    def h(req):
+        if "alerts.in.ua" in str(req.url):
+            n["ain"] += 1
+            return httpx.Response(429, headers={"Retry-After": "90"})
+        return httpx.Response(200, json={"raions": [], "oblasts": []} if "/alerts" in str(req.url) else {"threats": []})
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(h)) as c:
+            a = airalert.AirAlerts("tok", end_grace_s=0); a.client = c
+            for i, dt in enumerate((0, 15, 30, 85, 95)):
+                st = await a.fetch(1797590000.0 + dt)
+                assert st.source == "neptun" and not st.active
+            assert n["ain"] == 2                   # at 0 s, then again only after Retry-After (90 s)
+            assert "429" in a.errors["alerts.in.ua"]
+    asyncio.run(go())
+
+
+def test_tv_glance_shows_inbound_and_stale_air_data():
+    root = pathlib.Path(__file__).parent
+    f = root / "screens/luma-tv/luma-tv-local/src/dev/luma/tv/GlanceRow.java"
+    if not f.exists():
+        pytest.skip("the TV sources are not in this copy (the server's test copy)")
+    s = f.read_text()
+    assert "static String inbound(JSONObject ib)" in s and "хв до міста" in s
+    assert 'optDouble("checked",0)' in s and "дані тривог застарілі" in s and "airAge>=180" in s
+    assert "NEPTUN" not in s.split("static String inbound(")[1].split("static String nearby(")[0]   # no source name
+
+
+def test_hub_alert_hero_and_pill_carry_inbound_typical_and_stale():
+    """Round 5 screenshots: the alert hero showed neither the inbound ETA nor «зазвичай»; the home pill said
+    «Мережа є» on 9-min-old alert data; the battery tile glued «17:25≈ 2 год 42 хвна 100 А»."""
+    f = pathlib.Path(__file__).parent / "hub.html"
+    if not f.exists():
+        pytest.skip("hub.html is not in this copy (the server's test copy)")
+    s = f.read_text()
+    assert "${gAirMore(a, now)}" in s and "function gAirMore(a, now)" in s
+    g = s.split("function gAirMore(a, now)")[1].split("\nfunction ")[0]
+    assert "a.inbound" in g and "a.typical_text" in g and "дані тривог застарілі" in g and "age > 180" in g
+    assert "NEPTUN" not in g and "alerts.in.ua" not in g
+    cap = s.split("function gCap(st)")[1].split("\nfunction ")[0]
+    assert "Дані тривог застарілі" in cap and cap.index("Дані тривог застарілі") < cap.index("'Мережа є'")
+    assert ".gcap.aold i" in s and "toggle('aold'" in s
+    t = s.split("const txt = id =>")[1].split("\n")[0:3]
+    assert "<br" in "".join(t) and "<small" in "".join(t)

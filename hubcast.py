@@ -1346,6 +1346,7 @@ def air_view(live: Dict[str, Any]) -> Dict[str, Any]:
             "threat_source": a.get("threat_source") or "", "threat_credit": a.get("threat_credit") or "",
             "threat_codes": [str(x) for x in (a.get("threats") or []) if isinstance(x, str)],
             "nearby": [n for n in (a.get("nearby") or []) if isinstance(n, dict)][:3],
+            "typical_text": a.get("typical_text") if isinstance(a.get("typical_text"), str) else None,
             "tracks": a.get("tracks") or 0, "inbound": a.get("inbound") if isinstance(a.get("inbound"), dict) else None,
             # alerts.in.ua level, when the bot gives it: red | yellow (a threat, no alert here) | off
             "level": a.get("level") if a.get("level") in ("red", "yellow", "off") else None,

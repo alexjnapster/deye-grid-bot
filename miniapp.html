@@ -383,9 +383,11 @@ function render() {
     $('airKind').textContent = air.kind_text || '';
     $('airMeta').textContent = `${air.place || ''}${air.since ? ' · ' + t.since + ' ' + hm(air.since) + ' · ' + dur(Date.now() / 1000 - air.since) : ''}${air.notes ? ' · ' + air.notes : ''}`;
     $('airThreats').innerHTML = chips(air.threat_text);
+    if (air.typical_text && !air.stale_text) $('airMeta').textContent += ' · ' + air.typical_text;   // «зазвичай ~29 хв», from 30 days
     if (air.stale_text) $('airMeta').textContent += ' · ' + air.stale_text;
     const ib = air.inbound;   // the nearest track heading at the city
-    if (ib && ib.km != null) $('airMeta').textContent += ` · ${ib.name || ''} ~${ib.km} км${ib.eta_min != null ? ', ≈' + ib.eta_min + ' хв' : ''}${ib.count > 1 ? ' ×' + ib.count : ''}`;
+    if (ib && ib.km != null) { const en = LANG === 'en';
+      $('airMeta').textContent += ` · ${en ? 'heading for the city' : 'на місто'}: ${ib.name || ''}${ib.count > 1 ? ' ×' + ib.count : ''} ~${ib.km} ${en ? 'km' : 'км'}${ib.eta_min != null ? ', ≈' + ib.eta_min + (en ? ' min' : ' хв') : ''}`; }
     if (!window._airBuzz && tg && tg.HapticFeedback) { tg.HapticFeedback.notificationOccurred('warning'); window._airBuzz = true; }
   } else if (air && air.warn) {
     const w = air.warn, en = LANG === 'en';
