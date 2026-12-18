@@ -58,8 +58,8 @@ OBLASTS = {"3": "Хмельницька область", "4": "Вінницьк�
            "28": "Донецька область", "31": "м. Київ"}
 NEPTUN_API = "https://neptun.in.ua/api/v1/threats"
 NEPTUN_ALERTS_API = "https://neptun.in.ua/api/v1/alerts"   # official alerts by raion/oblast: {raions, oblasts}
-# NEPTUN's API terms (§3, neptun.in.ua/api-terms) require a visible link to NEPTUN next to its data, and (§5) that
-# users know it is not an official warning system. The owner wants no source names, so this is the shortest form.
+# NEPTUN's API terms (§3, neptun.in.ua/api-terms) ask for a visible link to NEPTUN next to its data. The owner chose
+# (2026-12-18, decision card) to show it in Settings → About only, not on alert screens or in Telegram.
 NEPTUN_LINK = "https://neptun.in.ua/"
 NEPTUN_CREDIT = {"uk": "Дані: NEPTUN (неофіційно)",
                  "en": "Data: NEPTUN (unofficial)"}

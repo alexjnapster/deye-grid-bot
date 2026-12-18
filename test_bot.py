@@ -1351,9 +1351,10 @@ def test_neptun_reason_for_dnipro(server, tmp_path):
         ctx = Ctx()
         await b.check_air(ctx)
         text = ctx.bot.sent[-1][1]
-        assert "балістичні" in text and "NEPTUN" in text
+        # owner 2026-12-18 (decision card): the NEPTUN credit lives in Settings → About only, not in the alert
+        assert "балістичні" in text and "NEPTUN" not in text
         d = b.live_dict()["air_alert"]
-        assert d["threat_source"] == "neptun" and "NEPTUN" in d["threat_credit"] and d["nearby"]
+        assert d["threat_source"] == "neptun" and not d["threat_credit"] and d["nearby"]
         await b.check_air(ctx)          # same picture: nothing new sent
         assert len(ctx.bot.sent) == 1
         await b.deye.close()
@@ -1361,7 +1362,7 @@ def test_neptun_reason_for_dnipro(server, tmp_path):
 
 
 def test_air_screens_get_no_source_names(server, tmp_path):
-    """Owner 2026-12-18: no source names on screens or in alert texts; only NEPTUN's short credit (its API terms §3)."""
+    """Owner 2026-12-18: no source names on screens or in alert texts; NEPTUN's credit in Settings → About only."""
     import airalert
     async def go():
         now = time.time()
@@ -1369,7 +1370,7 @@ def test_air_screens_get_no_source_names(server, tmp_path):
                                  kinds=["air_raid"], source="neptun", threat_source="neptun")]
         b, ctx, sent, _ = _air_bot(server, tmp_path, seq)
         await b.check_air(ctx)
-        assert "Дані: NEPTUN (неофіційно)" in sent[0] and 'href="https://neptun.in.ua/"' in sent[0]
+        assert "NEPTUN" not in sent[0] and "neptun.in.ua" not in sent[0]
         assert "alerts.in.ua" not in sent[0] and "резерв" not in sent[0]
         async def boom(now):
             raise RuntimeError("alerts.in.ua HTTP 429")
@@ -1400,6 +1401,17 @@ def test_air_alert_message_names_the_inbound_threat(server, tmp_path):
         b.neptun = Nep()                                   # the test config has NEPTUN off
         await b.check_air(ctx)
         assert "🎯 На місто: ударні дрони (шахеди) ×2 · ~60 км · ≈21 хв" in sent[0]
-        assert "Дані: NEPTUN (неофіційно)" in sent[0]      # the ETA is NEPTUN's data: its credit goes with it
+        assert "NEPTUN" not in sent[0]                     # the credit is in Settings → About only (owner 2026-12-18)
         await b.deye.close()
     asyncio.run(go())
+
+
+def test_neptun_credit_only_in_settings_and_about():
+    """Owner 2026-12-18 (decision card): the NEPTUN credit is in settings/about places, nowhere on alert screens."""
+    from pathlib import Path
+    root = Path(__file__).parent
+    assert "neptun.in.ua" in (root / "macapp/Sources/DeyeEnergy/BotSettingsPage.swift").read_text()
+    mini = (root / "miniapp.html").read_text()
+    assert "neptun.in.ua" in mini[mini.index('id="airPrefCard"'):mini.index('id="airPrefCard"') + 1200]
+    assert "NEPTUN" in (root / "screens/luma-tv/luma-tv-local/src/dev/luma/tv/MainActivity.java").read_text()
+    assert "NEPTUN_CREDIT" not in (root / "bot.py").read_text()
