@@ -3294,10 +3294,12 @@ class Supervisor:
                 if r.status_code != 200:
                     return None, 0.0
                 j = r.json()
+                self._alive_h = j.get("h")
                 return (float(j["age"]) if j.get("age") is not None else None), float(j.get("up") or 0)
             except Exception:
                 return None, 0.0
         at = _ALIVE.get("at")
+        self._alive_h = _ALIVE.get("h")
         return (time.time() - at if at else None), time.time() - _STARTED
 
     def alive_check(self, now: float, app: Any) -> bool:
@@ -3312,7 +3314,10 @@ class Supervisor:
         if self.music is not None and self.music.playing.get("mode") == "group":
             return False
         self._alive_at = now
+        self._alive_h = None
         age, up = self.alive_age()
+        if self.hidden_check(now, age):
+            return True
         stale = age > self.ALIVE_STALE if age is not None else (up > 900 and now - self.ours_since > 900)
         if up <= 0 or not stale or now - getattr(self, "_alive_fix", 0) < self.ALIVE_GAP:
             return False
@@ -3323,6 +3328,40 @@ class Supervisor:
         self.ours_since = None
         self.hold_until = now + 4
         self.last_cast = 0.0   # our own reopen: not limited by the 2-minute rule
+        return True
+
+    HIDDEN_AFTER = 2       # heartbeats in a row (a minute apart) that say "hidden" while the Hub runs our app
+    HIDDEN_GAP = 180       # at most one such relaunch per 3 min
+    HIDDEN_DOUBT = 3       # hidden again within 2 min of each of 3 relaunches in a row: the flag is not to be trusted
+
+    def hidden_check(self, now: float, age: Optional[float]) -> bool:
+        """The Hub's photo frame (ambient) drawn over our running app (2026-12-18, on the Orange Pi): Cast status
+        still says our app, the page beats on time, but its document is hidden (h=1). Closing our app makes the Hub
+        fall back to its home screen and the normal re-cast brings the dashboard back on top. Only while we want
+        the cast, never during our radio group; if every relaunch is hidden again at once, stop trusting the flag
+        (30 min)."""
+        if age is None or age > 150 or getattr(self, "_alive_h", None) != 1:
+            self._hidden_n = 0
+            if getattr(self, "_alive_h", None) == 0 and getattr(self, "_hidden_fix", 0):
+                self._hidden_doubt = 0
+            return False
+        self._hidden_n = getattr(self, "_hidden_n", 0) + 1
+        if self._hidden_n < self.HIDDEN_AFTER or now - getattr(self, "_hidden_fix", 0) < self.HIDDEN_GAP:
+            return False
+        if now < getattr(self, "_hidden_pause", 0) or not self.hub.want_cast():
+            return False
+        if now - getattr(self, "_hidden_fix", 0) < self.HIDDEN_GAP + 180:
+            self._hidden_doubt = getattr(self, "_hidden_doubt", 0) + 1
+            if self._hidden_doubt >= self.HIDDEN_DOUBT:
+                self._hidden_pause, self._hidden_doubt = now + 1800, 0
+                log.warning("Our page says hidden right after every relaunch: not acting on it for 30 min")
+                return False
+        self._hidden_fix, self._hidden_n = now, 0
+        log.warning("The Hub's photo frame covers our running page (heartbeat says hidden): relaunching it")
+        self.cast.quit_app()
+        self.ours_since = None
+        self.hold_until = now + 4
+        self.last_cast = 0.0
         return True
 
     def _stop_browser(self) -> None:

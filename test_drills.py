@@ -181,3 +181,26 @@ def test_peaks_real_power_estimate_from_cloud_power_factor(tmp_path):
     assert pk.update_pf(live(2000, 0, 0, 0), t0 + 1900) is None                 # over 30 min: none
     pk.add(t0 + 1900, 30.0, 200.0)
     assert pk.rows[-1][5] is None and pk.now["pf"] is None
+
+
+def test_photo_frame_over_our_page_brings_the_page_back(monkeypatch):
+    """18 Dec: the Hub kept our app running under its photo frame for hours; the page's heartbeat said hidden."""
+    import hubcast
+    class Cast:
+        quits = 0
+        def quit_app(self): Cast.quits += 1
+    class Hub:
+        def want_cast(self): return True
+    s = hubcast.Supervisor.__new__(hubcast.Supervisor) if hasattr(hubcast, "Supervisor") else None
+    if s is None:
+        import pytest; pytest.skip("no Supervisor")
+    s.cast, s.hub, s.ours_since, s.hold_until, s.last_cast = Cast(), Hub(), 1.0, 0, 5.0
+    s._alive_h = 1
+    assert not s.hidden_check(1000, 30)             # one hidden heartbeat: wait
+    assert s.hidden_check(1060, 30) and Cast.quits == 1 and s.ours_since is None
+    s._alive_h = 1
+    assert not s.hidden_check(1120, 30)             # within 3 min of the last relaunch: no
+    s._alive_h = 0
+    assert not s.hidden_check(1500, 30) and s._hidden_n == 0
+    s._alive_h = 1                                    # stale heartbeat: unknown, nothing done
+    assert not s.hidden_check(2000, 400)
