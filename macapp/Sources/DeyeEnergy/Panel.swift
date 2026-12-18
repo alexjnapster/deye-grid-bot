@@ -1913,43 +1913,28 @@ struct SettingsPage: View {
             }
             .padding(.horizontal, 4)
             VStack(spacing: 0) {
-                menuRow("Режим", value: Labels.workMode(s.workMode), symbol: "gearshape.2.fill", tint: .gray) {
-                    ForEach(Labels.workModes, id: \.self) { m in
-                        Button(Labels.workMode(m)) {
-                            guard m != s.workMode else { return }
-                            store.change("Режим роботи", old: Labels.workMode(s.workMode), new: Labels.workMode(m), action: "work_mode", value: m)
-                        }
-                    }
-                }
+                // owner 2026-12-17: read-only here. The charge current and peak shaving change only through the bot
+                // (+5 A after a checked hold, safe peak mode); the battery's and inverter's own settings never change
+                infoRow("Режим", value: Labels.workMode(s.workMode), symbol: "gearshape.2.fill", tint: .gray)
                 RowDivider()
-                menuRow("Пріоритет", value: Labels.pattern(s.energyPattern), symbol: "arrow.triangle.branch", tint: .indigo) {
-                    ForEach(Labels.patterns, id: \.self) { p in
-                        Button(Labels.pattern(p)) {
-                            guard p != s.energyPattern else { return }
-                            store.change("Пріоритет енергії", old: Labels.pattern(s.energyPattern), new: Labels.pattern(p), action: "energy_pattern", value: p)
-                        }
-                    }
-                }
+                infoRow("Пріоритет", value: Labels.pattern(s.energyPattern), symbol: "arrow.triangle.branch", tint: .indigo)
                 RowDivider()
-                numberRow("Макс. струм заряду", current: s.maxCharge, unit: "А", range: 0...240, action: "max_charge", symbol: "battery.100percent.bolt", tint: .green)
+                infoRow("Макс. струм заряду", value: s.maxCharge.map { "\($0) А" } ?? "—", symbol: "battery.100percent.bolt", tint: .green)
                 RowDivider()
-                numberRow("Макс. струм розряду", current: s.maxDischarge, unit: "А", range: 0...240, action: "max_discharge", symbol: "battery.25percent", tint: .teal)
+                infoRow("Макс. струм розряду", value: s.maxDischarge.map { "\($0) А" } ?? "—", symbol: "battery.25percent", tint: .teal)
                 RowDivider()
-                numberRow("Мін. заряд батареї", current: s.battLow, unit: "%", range: 5...60, action: "batt_low", symbol: "battery.0percent", tint: .red)
+                infoRow("Мін. заряд батареї", value: s.battLow.map { "\($0)%" } ?? "—", symbol: "battery.0percent", tint: .red)
             }
             .card(padding: Space.xs)
             VStack(spacing: 0) {
                 switchRow("Заряд від мережі", symbol: "powerplug.fill", action: "grid_charge", ramp: true, tint: .orange)
                 RowDivider()
-                numberRow("Струм заряду від мережі", current: nil, unit: "А", range: 0...240, action: "grid_charge_amps", symbol: "bolt.batteryblock.fill", ramp: true, tint: .orange)
-                RowDivider()
-                numberRow("Ліміт з мережі", current: nil, unit: "кВт", range: 0...20, action: "peak_kw", symbol: "gauge.with.dots.needle.67percent", note: "0 = вимкнути", tint: .blue)
-                RowDivider()
-                switchRow("Продаж сонячної енергії", symbol: "sun.max.fill", action: "solar_sell", tint: .yellow)
-                RowDivider()
-                switchRow("Розклад Time of Use", symbol: "calendar", action: "tou", tint: .pink, state: s.tou)
+                infoRow("Розклад Time of Use", value: s.tou == "on" ? "увімк." : s.tou == "off" ? "вимк." : (s.tou ?? "—"), symbol: "calendar", tint: .pink)
             }
             .card(padding: Space.xs)
+            Text("Струм заряду змінює лише бот, кроками по 5 А зі стабільною паузою (налаштування бота, ⚡ Зарядити зараз, «Повернути мої налаштування»). Peak shaving — лише безпечний режим бота. Налаштування батареї й інвертора застосунок не змінює.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, Space.xs)
             HStack {
                 if let r = s.readAt {
                     Text("Прочитано з інвертора о \(Fmt.clock(r, tz: store.tz, now: store.now))")
@@ -1976,6 +1961,16 @@ struct SettingsPage: View {
             .accessibilityHidden(true)
             Text(title).lineLimit(1).fixedSize()
         }
+    }
+
+    func infoRow(_ title: String, value: String, symbol: String, tint: Color) -> some View {
+        HStack(spacing: 8) {
+            label(title, symbol: symbol, tint: tint)
+            Spacer(minLength: 8)
+            Text(value).foregroundStyle(.secondary).monospacedDigit().lineLimit(1).truncationMode(.middle)
+        }
+        .padding(.horizontal, Space.m).padding(.vertical, Space.s)
+        .accessibilityElement(children: .combine)
     }
 
     func menuRow<Content: View>(_ title: String, value: String, symbol: String, tint: Color, @ViewBuilder content: () -> Content) -> some View {

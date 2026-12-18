@@ -132,3 +132,12 @@ def test_hung_pi_is_a_failure_not_a_crash(monkeypatch):
     assert r.returncode == 124 and "timed out" in r.stderr
     with pytest.raises(SystemExit):
         release.run(["ssh", "pi", "true"], timeout=15)
+
+
+def test_no_pi_flag_leaves_the_pi_alone(pi, monkeypatch):
+    src, box, st = pi
+    monkeypatch.setattr(release, "run", lambda *a, **k: pytest.fail("--no-pi must not run anything"))
+    monkeypatch.setattr(release, "NO_PI", True)
+    release.deploy_pi({"hubcast.py", "cloud/mirror.py"})
+    assert release.pi_host() == "" and (box / "VERSION").read_text() == "1.0\n" and not st["restarted"]
+    assert release.PI_CONF.exists()          # the file itself is untouched (it also decides the Mac's failover order)

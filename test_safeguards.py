@@ -246,6 +246,8 @@ def test_refused_order_never_reaches_the_network():
     async def go():
         real = c._post
         c._post = post
+        g = deye_client.guarded()                 # past the charging guard: the allowlist must still refuse these
+        g.__enter__()
         for fn in (lambda: c.set_battery_param("SN", "MAX_DISCHARGE_CURRENT", 100),
                    lambda: c.set_battery_param("SN", "BATT_LOW", 10),
                    lambda: c.set_work_mode("SN", deye_client.WORK_MODES[0]),
@@ -254,6 +256,7 @@ def test_refused_order_never_reaches_the_network():
                    lambda: c.set_battery_mode("SN", "GEN_CHARGE", True)):
             with pytest.raises(deye_client.DeyeError, match="allowlist"):
                 await fn()
+        g.__exit__(None, None, None)
         assert posted == []
         c._post = real
         with pytest.raises(deye_client.DeyeError, match="allowlist"):   # also a raw post that skips _command

@@ -817,52 +817,28 @@ class DeyeMenuBar(rumps.App):
         ep = sysd.get("energyPattern")
         status = t["s_reading"] if reading else (t["s_read_fail"].format(e=self.settings_err)[:90] if self.settings_err
                                                  else t["s_read_at"].format(t=self.clock(self.settings_at)) if self.settings_at else "")
-        work = rumps.MenuItem(t["work_mode"].format(v=t["modes"].get(wm, wm or u)))
-        for m in WORK_MODES:
-            it = rumps.MenuItem(t["modes"][m], callback=lambda _, m=m: self.change_choice(
-                t["work_mode"].format(v="").rstrip(": "), wm, m, t["modes"], lambda sn: self.worker.deye.set_work_mode(sn, m)))
-            it.state = m == wm
-            work.add(it)
-        energy = rumps.MenuItem(t["energy"].format(v=t["patterns"].get(ep, ep or u)))
-        for p in ENERGY_PATTERNS:
-            it = rumps.MenuItem(t["patterns"][p], callback=lambda _, p=p: self.change_choice(
-                t["energy"].format(v="").rstrip(": "), ep, p, t["patterns"], lambda sn: self.worker.deye.set_energy_pattern(sn, p)))
-            it.state = p == ep
-            energy.add(it)
+        # owner 2026-12-17: this old menu only shows the settings. The charge current and peak shaving change only
+        # through the bot (+5 A after a checked hold, safe peak mode); battery and inverter settings are never
+        # changed from here (deye_client refuses those writes too)
         gc = rumps.MenuItem(t["grid_charge"])
         gc.add(rumps.MenuItem(t["turn_on"], callback=lambda _: self.change_onoff(t["grid_charge"], True,
                lambda sn: self.worker.deye.set_battery_mode(sn, "GRID_CHARGE", True), ramp=True)))
         gc.add(rumps.MenuItem(t["turn_off"], callback=lambda _: self.change_onoff(t["grid_charge"], False,
                lambda sn: self.worker.deye.set_battery_mode(sn, "GRID_CHARGE", False), ramp=True)))
-        ss = rumps.MenuItem(t["solar_sell"])
-        ss.add(rumps.MenuItem(t["turn_on"], callback=lambda _: self.change_onoff(t["solar_sell"], True,
-               lambda sn: self.worker.deye.set_solar_sell(sn, True))))
-        ss.add(rumps.MenuItem(t["turn_off"], callback=lambda _: self.change_onoff(t["solar_sell"], False,
-               lambda sn: self.worker.deye.set_solar_sell(sn, False))))
         items = [
             rumps.MenuItem(t["s_read"], callback=self.read_settings),
             status or None,
             None,
-            work, energy,
-            rumps.MenuItem(t["max_charge"].format(v=amps(bat.get("maxChargeCurrent"))) + "…",
-                           callback=lambda _: self.change_number(t["max_charge"].format(v="").rstrip(": "), bat.get("maxChargeCurrent"),
-                                                                 "A", 0, 240, lambda sn, v: self.worker.deye.set_battery_param(sn, "MAX_CHARGE_CURRENT", v))),
-            rumps.MenuItem(t["max_discharge"].format(v=amps(bat.get("maxDischargeCurrent"))) + "…",
-                           callback=lambda _: self.change_number(t["max_discharge"].format(v="").rstrip(": "), bat.get("maxDischargeCurrent"),
-                                                                 "A", 0, 240, lambda sn, v: self.worker.deye.set_battery_param(sn, "MAX_DISCHARGE_CURRENT", v))),
+            t["work_mode"].format(v=t["modes"].get(wm, wm or u)),
+            t["energy"].format(v=t["patterns"].get(ep, ep or u)),
+            t["max_charge"].format(v=amps(bat.get("maxChargeCurrent"))),
+            t["max_discharge"].format(v=amps(bat.get("maxDischargeCurrent"))),
             gc,
-            rumps.MenuItem(t["grid_amps"],
-                           callback=lambda _: self.change_number(t["grid_amps"].rstrip("…"), None, "A", 0, 240,
-                                                                 lambda sn, v: self.worker.deye.set_battery_param(sn, "GRID_CHARGE_AMPERE", v), ramp=True)),
-            rumps.MenuItem(t["batt_low"].format(v=u if bat.get("battLowCapacity") is None else f"{bat['battLowCapacity']}%") + "…",
-                           callback=lambda _: self.change_number(t["batt_low"].format(v="").rstrip(": "), bat.get("battLowCapacity"),
-                                                                 "%", 5, 60, lambda sn, v: self.worker.deye.set_battery_param(sn, "BATT_LOW", v))),
-            ss,
-            rumps.MenuItem(t["peak"],
-                           callback=lambda _: self.change_number(t["peak"].rstrip("…"), None, t["kw"] + ", 0 = off", 0, 20,
-                                                                 lambda sn, v: self.worker.deye.set_peak_shaving(sn, int(v * 1000) or None))),
+            t["batt_low"].format(v=u if bat.get("battLowCapacity") is None else f"{bat['battLowCapacity']}%"),
             t["tou"].format(v=tou.get("touAction") or u),
             None,
+            ("Струм заряду й peak shaving змінює лише бот (кроки по 5 А)" if self.cfg.lang == "uk" else
+             "Charge current and peak shaving change only through the bot (5 A steps)"),
             t["s_note"],
         ]
         self.set_submenu(self.settings_menu, items)
