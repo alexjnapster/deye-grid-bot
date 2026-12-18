@@ -35,7 +35,7 @@ def test_every_preset_is_reachable_and_unique():
     assert sorted(grouped) == sorted(keys)
     for p in cp.PRESETS:
         assert len(f"cp:pin:{p.key}".encode()) <= 64           # Telegram's callback_data limit
-        assert p.kind in ("now", "target", "outage", "cap_a", "cap_kw", "until", "min", "clear", "status")
+        assert p.kind in ("now", "target", "outage", "cap_a", "cap_kw", "until", "min", "clear", "status", "cap_clear")
         if p.kind == "cap_a":
             assert p.value >= cp.MIN_A
 
@@ -260,5 +260,115 @@ def test_callbacks_owner_only_and_undo(server, tmp_path):
         assert b.cn.load().ended and b.presets.load()["cap"] is None
         await b.on_preset(U("cp:pin:wash", 1), None)
         assert b.presets.load()["pins"] == ["wash"]
+        await b.deye.close()
+    asyncio.run(go())
+
+
+# ---- 🎚 manual Max A (owner 2026-12-18 10:50: quick presets for Max A Charge, widget + Telegram) -------------------
+def test_manual_amp_keys_requests_and_words():
+    assert cp.AMP_CHOICES == (5, 10, 15, 20, 30, 40, 60, 80) and cp.AMP_MAX == 95
+    assert all(cp.manual_key(f"a{n}") for n in range(5, 100, 5)) and not cp.manual_key("a7") and not cp.manual_key("a100")
+    assert cp.request_key({"preset": "cap_a", "amps": 40}) == "a40" and cp.request_key({"preset": "cap_a", "amps": 42}) == ""
+    assert cp.request_key({"preset": "cap_clear"}) == "amax" and cp.request_key({"key": "a60"}) == "a60"
+    assert cp.match_words("макс 40") == "a40" and cp.match_words("ліміт 30 а") == "a30" and cp.match_words("max 95") == "a95"
+    assert cp.match_words("макс 42") is None and cp.match_words("макс авто") == "amax"
+
+
+def test_manual_cap_lasts_12_h_and_shows_as_manual(tmp_path):
+    clk = Clock(1_800_000_000.0)
+    ps = cp.Presets(tmp_path / "p.json", KYIV, clock=clk)
+    ps.set_cap(cp.BY_KEY["a40"])
+    live = ps.live()
+    assert live["cap"]["manual"] and live["amps"]["manual"] == 40 and live["amps"]["choices"][-1] == 80
+    assert cp.fmt_cap(live["cap"], True, lambda t: "HH:MM").startswith("Вручну · 40 А")
+    assert ps.cap_amps(300, 52) == 40
+    clk.t += 12 * 3600 + 1
+    assert ps.cap_amps(300, 52) is None and ps.live()["amps"]["manual"] is None
+
+
+def test_manual_cap_climbs_5_a_up_to_it_and_lowers_at_once(server, tmp_path):
+    async def go():
+        b = _live_bot(server, tmp_path)
+        calls = []
+        _fakes(b, calls)
+        ctx = Ctx()
+        b.ramp.level = len(b.ramp.bands)
+        r = _reading(220, soc=40, batt=-2000, load=300, relay="Pull-in")
+        _steady(b, 60)
+        b._applied_amps, b._applied_at = 60, time.time() - 3600
+        b.preset_apply("a30")
+        await b.steer_charge(ctx, None, r, 220, time.time())
+        assert b._applied_amps == 30                                  # lower: at once
+        b.preset_apply("a40")
+        seen = []
+        for _ in range(8):
+            prev = b._applied_amps
+            _steady(b, prev)
+            b._applied_at = time.time() - 3600
+            await b.steer_charge(ctx, None, r, 220, time.time())
+            assert b._applied_amps - prev <= 5 and b._applied_amps <= 40
+            seen.append(b._applied_amps)
+        assert seen[-1] == 40 and 35 in seen, seen                    # climbed 30 -> 35 -> 40, then held
+        b.preset_apply("amax")
+        assert b.presets.load()["cap"] is None
+        prev = b._applied_amps
+        _steady(b, prev)
+        b._applied_at = time.time() - 3600
+        await b.steer_charge(ctx, None, r, 220, time.time())
+        assert b._applied_amps - prev <= 5
+        assert not [c for c in calls if c[0] == "peak"]
+        await b.deye.close()
+    asyncio.run(go())
+
+
+def test_manual_cap_needs_a_confirm_in_telegram_and_works_from_the_widget(server, tmp_path):
+    class Q:
+        def __init__(self, data):
+            self.data, self.answered, self.edited, self.kb = data, [], [], []
+            self.message = None
+
+        async def answer(self, *a, **k):
+            self.answered.append((a, k))
+
+        async def edit_message_text(self, text, **k):
+            self.edited.append(text)
+            self.kb.append(k.get("reply_markup"))
+
+    class U:
+        def __init__(self, data, uid=1):
+            self.callback_query = Q(data)
+            self.effective_user = type("X", (), {"id": uid})()
+
+    async def go():
+        b = _live_bot(server, tmp_path)
+        b._applied_amps = 20
+        b._cache = (time.time(), _reading(190, soc=40, batt=-1000, relay="Pull-in"))
+        menu = [x.callback_data for row in b.presets_kb().inline_keyboard for x in row]
+        assert "cp:more:amps" in menu
+        sub = [x.callback_data for row in b.presets_kb("more:amps").inline_keyboard for x in row]
+        assert sub[:8] == [f"cp:a{n}" for n in cp.AMP_CHOICES] and "cp:amax" in sub
+        assert "Зараз <b>20 А</b>" in b.presets_title("amps")
+        u = U("cp:a40")
+        await b.on_preset(u, None)
+        assert b.presets.load()["cap"] is None                          # nothing yet: a confirm card
+        assert "Ліміт заряду 40 А" in u.callback_query.edited[0] and "+5 А" in u.callback_query.edited[0]
+        datas = [x.callback_data for row in u.callback_query.kb[0].inline_keyboard for x in row]
+        assert datas == ["cp:ok:a40", "cp:more:amps"]
+        u = U("cp:ok:a40", 999)                                        # not an owner
+        await b.on_preset(u, None)
+        assert b.presets.load()["cap"] is None
+        await b.on_preset(U("cp:ok:a40"), None)
+        assert b.presets.load()["cap"]["value"] == 40
+        assert "Вручну · 40 А" in b.preset_status_text()
+        sub = [x.text for row in b.presets_kb("more:amps").inline_keyboard for x in row]
+        assert "● 40 А" in sub
+        await b.on_preset(U("cp:ok:amax"), None)
+        assert b.presets.load()["cap"] is None
+        res = await b._h_preset(None, '{"preset": "cap_a", "amps": 60, "source": "widget"}')
+        assert res == ("applied", None) and b.presets.load()["cap"]["value"] == 60
+        res = await b._h_preset(None, '{"preset": "cap_clear", "source": "widget"}')
+        assert res == ("applied", None) and b.presets.load()["cap"] is None
+        res = await b._h_preset(None, '{"preset": "cap_a", "amps": 7}')
+        assert res[0] == "failed"
         await b.deye.close()
     asyncio.run(go())

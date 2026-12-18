@@ -33,7 +33,8 @@ MAP = {
     "DCPowerPV1": (186, 1, False, 0),
     "DCPowerPV2": (187, 1, False, 0),
     "BatteryPower": (190, 1, True, 0),
-    "BatteryCurrent": (191, 0.01, True, 0),
+    # 0.1 A (2026-12-18: raw -34 with BatteryPower -177 W at 51.7 V = -3.4 A; 0.01 showed it 10x too small)
+    "BatteryCurrent": (191, 0.1, True, 0),
     # 194: the grid relay as the inverter reports it (1 = connected). Not a cloud key: the server bot compares it with
     # the cloud's GridRelayStatus and trusts "connected" only after they agree; "0" always counts as open (2026-12-18)
     "GridRelayLocal": (194, 1, False, 0),
