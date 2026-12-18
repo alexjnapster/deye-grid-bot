@@ -77,7 +77,7 @@ def test_presets_menu_has_two_levels_and_reaches_every_preset(server, tmp_path):
     labels = [x.text for row in kb.inline_keyboard for x in row]
     assert all(len(t) <= 16 for t in labels), labels
     title = b.presets_title()
-    assert title.startswith("🎛 <b>Пресети зарядки</b>") and "+5 А" in title and len(title.split("\n")) <= 3
+    assert title.startswith("🎛 <b>Пресети зарядки</b>") and "+5 А" in title and "+15 А" in title and len(title.split("\n")) <= 3
     asyncio.run(b.deye.close())
 
 

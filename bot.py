@@ -3523,11 +3523,11 @@ class GridBot:
         have = getattr(self, "_applied_amps", None)
         det.append((f"⚙️ Ліміт заряду {have if have is not None else '?'} А" if uk else
                     f"⚙️ Charge limit {have if have is not None else '?'} A"))
-        det.append((f"📐 Крок +5 А: {int(st.get('fast_hold_s') or 40)} с при ≥ {st.get('fast_min_volts', 180):g} В,\n"
+        det.append((f"📐 Крок +{st.get('step_a', 5)} А: {int(st.get('fast_hold_s') or 40)} с при ≥ {st.get('fast_min_volts', 180):g} В,\n"
                     f"   інакше {int(st.get('hold_s') or 0)} с; завжди ≥ {st.get('min_volts', 158):g} В,\n"
                     f"   мінімум 2 свіжі заміри"
                     + (" · зараз швидко" if st.get("fast") else "") if uk else
-                    f"📐 +5 A step: {int(st.get('fast_hold_s') or 40)} s at ≥ {st.get('fast_min_volts', 180):g} V,\n"
+                    f"📐 +{st.get('step_a', 5)} A step: {int(st.get('fast_hold_s') or 40)} s at ≥ {st.get('fast_min_volts', 180):g} V,\n"
                     f"   else {int(st.get('hold_s') or 0)} s; always ≥ {st.get('min_volts', 158):g} V"
                     + (" · fast now" if st.get("fast") else "")))
         if st.get("fast_return_to"):
@@ -3725,7 +3725,13 @@ class GridBot:
                         bits.append(((f"повна ≈ " if tgt >= 100 else f"{tgt}% ≈ ") if uk else
                                      ("full ≈ " if tgt >= 100 else f"{tgt}% ≈ ")) + self.clock(fc["at"]))
                 lines.append(" · ".join(bits))
-        lines.append("<i>" + ("Струм росте лише кроками по +5 А" if uk else "The current only climbs in +5 A steps") + "</i>")
+        big = self.charge_now_step()
+        lines.append("<i>" + ((f"Струм росте кроками по +{big} А (Зарядити зараз)" if big > charge_safety.STEP_A else
+                               f"Струм росте кроками: +5 А, у «Зарядити зараз» +{charge_safety.CHARGE_NOW_STEP_A} А")
+                              if uk else
+                              (f"The current climbs in +{big} A steps (Charge now)" if big > charge_safety.STEP_A else
+                               f"The current climbs in +5 A steps, +{charge_safety.CHARGE_NOW_STEP_A} A in Charge now"))
+                     + "</i>")
         return "\n".join(lines)
 
     def _preset_reply(self, key: str, source: str = "telegram") -> str:
