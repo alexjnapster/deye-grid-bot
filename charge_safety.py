@@ -39,6 +39,10 @@ RESTART_GAP_S = 5 * 60
 FM_HOLD_S = 20.0
 FM_RULES_VOLTS = 180.0
 FM_RECOVER_S = 600.0
+HARD_MAX_A = 95                 # owner 2026-12-18: never above 95 A, whatever CHARGE_MAX_AMPS or the bands say
+TRIP_V = 185.0                  # the inverter's own under-voltage trip (regs 334-336 read 185.0 V on 2026-12-18)
+NEAR_TRIP_MARGIN_V = 5.0        # no step up while the latest reading is within this of TRIP_V (14:15 replay)
+FALL_V = 3.0                    # no step up when the hold fell this much from its highest reading to its last
 HIGH_STEP_MIN_V = 0.0           # the policy alone: off; the bot sets AUTO_STEP_HIGH_MIN_V (190). Owner card 2026-12-18 13:10: +15 A steps when every reading in the hold is >= 190 V
 FM_RECOVER_CLIMB_S = 30 * 60          # a restart counts as "the grid stayed on" only if the bot was gone at most this long
 FAST_RETURN_WINDOW_S = 30 * 60  # after a short drop, the way back to the last stable level (if it was this recent)
@@ -78,7 +82,10 @@ class StepPolicy:
         self.fm_hold_s = FM_HOLD_S              # FAST_HOLD_LOCAL_S: hold when Wi-Fi readings are in it and all >= 175 V
         self.fm_rules_volts = FM_RULES_VOLTS    # FAST_RULES_MIN_V: the extra waits only when a reading is under this
         self.fm_recover_s = FM_RECOVER_S        # FAST_RECOVER_S: back from F56 / relay open this fast -> +15 A steps
-        self.high_min_v = HIGH_STEP_MIN_V       # AUTO_STEP_HIGH_MIN_V (0 = off): +15 A when the hold is all >= this
+        self.high_min_v = HIGH_STEP_MIN_V
+        self.hard_max_a = HARD_MAX_A            # 0 = off
+        self.trip_v = 0.0                       # the policy alone: off; the bot sets INVERTER_TRIP_V (TRIP_V, 185)
+        self.near_trip_v = NEAR_TRIP_MARGIN_V       # AUTO_STEP_HIGH_MIN_V (0 = off): +15 A when the hold is all >= this
         self.drop_at: float | None = None       # when F56 / relay open began with the grid still there
         self.recover_until = 0.0                # +15 A steps back to the last good level until then
         # owner 2026-12-18 03:03 «charge now need to have not 5A jumps but quickly climb by 15A»: the ONE exception to
@@ -281,6 +288,31 @@ class StepPolicy:
                 if t > up and t >= self.unstable_at and t > self.rules.last_down_at and t <= at
                 and not (self.sources.get(t) == "local" and t < up + LOCAL_SETTLE_S)]
 
+    def big_step_ok(self, key: str, at: float | None = None) -> bool:
+        """+15 A allowed: every fresh reading of the hold >= high_min_v (190 V) and steady (swing < max_swing).
+        A hold that fell 214 -> 193 V (replay 2026-12-18 02:52) gets +5 A."""
+        hw = self.window(self.norm(key), self.now(at))
+        if not self.high_min_v or len(hw) < MIN_FRESH:
+            return False
+        steady = max(v for _, v in hw) - min(v for _, v in hw) < self.rules.max_swing
+        return steady and all(v >= self.high_min_v for _, v in hw)
+
+    def near_trip_block(self, key: str, at: float | None = None) -> str | None:
+        """Why a step up must wait near the inverter's own trip voltage, or None. 2026-12-18 14:15: at 95 A the grid
+        sagged 190.9 -> 185.8 V, the bot stepped to 100 A and the inverter left the grid within 3 s."""
+        win = self.window(self.norm(key), self.now(at))
+        if not win:
+            return None
+        last_v = win[-1][1]
+        if self.trip_v and last_v < self.trip_v + self.near_trip_v:
+            return f"чекаю: {last_v:.0f} В — близько до відключення інвертора ({self.trip_v:g} В)"
+        k, at = self.norm(key), self.now(at)
+        since = max(self.up_at.get(k, 0.0), self.unstable_at, self.rules.last_down_at)
+        top = max([v for t, v in self.readings if since <= t <= at] or [last_v])   # settling readings count here
+        if top - last_v >= FALL_V and last_v < self.trip_v + 3 * self.near_trip_v:
+            return f"чекаю: напруга падає ({top:.0f} → {last_v:.0f} В)"
+        return None
+
     def fast_return_to(self, key: str, at: float | None = None) -> int | None:
         """The last stable level the climb is going back to after a short drop, if any."""
         if not self.fast_return:
@@ -312,6 +344,8 @@ class StepPolicy:
             return "send", value, ""
         k = self.norm(key)
         want = int(value)
+        if self.hard_max_a and want > self.hard_max_a:
+            want = self.hard_max_a                                     # 2026-12-18 14:15: the bot went 95 -> 100 A
         last = self.last.get(k)
         if last is not None and want <= last:
             return "send", want, ""                                   # a decrease or the same value: at once
@@ -332,13 +366,13 @@ class StepPolicy:
             return "hold", None, why
         if fresh < MIN_FRESH:                       # Deye data can lag: never step on a single (or repeated) reading
             return "hold", None, f"holding {last} A: waiting for {MIN_FRESH} fresh readings ({fresh} so far)"
+        why = self.near_trip_block(k, at)           # always, fast mode or not (2026-12-18 14:15 replay)
+        if why:
+            return "hold", None, why
         step = self.step_a if self.step_a in (STEP_A, CHARGE_NOW_STEP_A) else STEP_A   # never anything else
         nxt = min(want, last + step)
         back = self.fast_return_to(k, at)
-        hw = self.window(k, at)
-        steady = bool(hw) and max(v for _, v in hw) - min(v for _, v in hw) < self.rules.max_swing
-        # +15 A only on a strong AND steady grid: a hold that fell 214 -> 193 V (replay 2026-12-18 02:52) gets +5 A
-        if self.high_min_v and len(hw) >= MIN_FRESH and steady and all(v >= self.high_min_v for _, v in hw):
+        if self.big_step_ok(k, at):
             step = max(step, CHARGE_NOW_STEP_A)     # owner 2026-12-18: a strong grid (all >= 190 V) climbs +15 A
             nxt = min(want, last + step)
         if back is not None and last < back and self.fm_recover_s and at <= self.recover_until:

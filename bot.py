@@ -182,8 +182,10 @@ class Config:
     fast_hold_local_s: float = 20.0    # FAST_HOLD_LOCAL_S: 20 s holds on Wi-Fi readings all >= 175 V
     fast_rules_min_v: float = 180.0    # FAST_RULES_MIN_V: trend / steadiness / sag / ceiling waits only under this
     fast_recover_s: float = 600.0
+    inverter_trip_v: float = 185.0     # INVERTER_TRIP_V: the inverter's own under-voltage trip; no step up within 5 V
     auto_step_high_min_v: float = 190.0   # AUTO_STEP_HIGH_MIN_V: +15 A steps when every hold reading is >= this (0 = off)
-    fast_f56_keep: str = "on"          # FAST_F56_KEEP: no repeat order after F56 alone (relay closed all along)      # FAST_RECOVER_S: back within this from F56 / relay open: +15 A to the last good level
+    fast_f56_keep: str = "on"
+    restart_keep: str = "on"           # RESTART_KEEP: a restart with the grid on keeps the level (off = 5 A as before)          # FAST_F56_KEEP: no repeat order after F56 alone (relay closed all along)      # FAST_RECOVER_S: back within this from F56 / relay open: +15 A to the last good level
     sag_margin_volts: float = 2.0
     relay_floor_margin_volts: float = 5.0
     hold_max_swing_volts: float = 12.0
@@ -316,7 +318,9 @@ class Config:
             fast_rules_min_v=float(os.getenv("FAST_RULES_MIN_V", "180") or 0),
             fast_recover_s=float(os.getenv("FAST_RECOVER_S", "600") or 0),
             fast_f56_keep=(os.getenv("FAST_F56_KEEP", "on") or "on").strip().lower(),
+            restart_keep=(os.getenv("RESTART_KEEP", "on") or "on").strip().lower(),
             auto_step_high_min_v=float(os.getenv("AUTO_STEP_HIGH_MIN_V", "190") or 0),
+            inverter_trip_v=float(os.getenv("INVERTER_TRIP_V", "185") or 0),
             sag_margin_volts=float(os.getenv("SAG_MARGIN_VOLTS", "2") or 2),
             relay_floor_margin_volts=float(os.getenv("RELAY_FLOOR_MARGIN_VOLTS", "5") or 5),
             hold_max_swing_volts=float(os.getenv("HOLD_MAX_SWING_VOLTS", "12") or 12),
@@ -1240,7 +1244,7 @@ class GridBot:
             if self.local_hold_reading(loc[0], loc[1], now):
                 wait = getattr(self, "_step_wait", None)
                 if (wait and wait.get("want") and not self._lock.locked()
-                        and now - getattr(self, "_polled_at", 0) >= 30 and self.steps.ready("MAX_CHARGE_CURRENT", loc[0])):
+                        and now - getattr(self, "_polled_at", 0) >= self.fast_poll_gap() and self.steps.ready("MAX_CHARGE_CURRENT", loc[0])):
                     log.info("Hold done on home Wi-Fi readings: polling now for the next step")
                     await self.poll(context)
                     return
@@ -2225,11 +2229,17 @@ class GridBot:
         self._plan = plan
         cn = self.charge_now_priority()                        # ⚡ Charge now: the same hurry pace, nothing more
         was_cn, self._cn_paced = getattr(self, "_cn_paced", False), cn
-        if (not plan and not cn and not was_cn) or self._precharge or self.cfg.charge_step_amps <= 0:
+        wifi = float(getattr(self.cfg, "fast_hold_local_s", 0) or 0) > 0 and bool(self.local_values())
+        if (not plan and not cn and not was_cn and not wifi) or self._precharge or self.cfg.charge_step_amps <= 0:
             return
         urgent = cn or bool(plan and plan["urgent"])
         base = self._step_hold(self.cfg.charge_hold_minutes)
         want = 60.0 if urgent else base                        # one reading per step when the window is short
+        fast = float(getattr(self.cfg, "fast_hold_local_s", 0) or 0)
+        if fast > 0 and self.local_values():
+            # the Wi-Fi feed is live: the step policy's 20 s holds pace the climb, not the ramp's 60-100 s
+            # (2026-12-18: every live step came 60-120 s apart)
+            want, urgent = min(want, fast), True
         if self.ramp.hold_seconds != want:
             log.info("Charge pace: %s s per 5 A step (%s)", int(want),
                      "charge now" if cn else (plan or {}).get("text", "normal"))
@@ -2237,7 +2247,7 @@ class GridBot:
         if urgent:
             if getattr(self, "_gap_saved", None) is None:
                 self._gap_saved = self.ramp.min_gap_seconds
-            self.ramp.min_gap_seconds = min(self._gap_saved, 60.0)
+            self.ramp.min_gap_seconds = min(self._gap_saved, max(fast, 0) or 60.0, 60.0)
         elif getattr(self, "_gap_saved", None) is not None:
             self.ramp.min_gap_seconds, self._gap_saved = self._gap_saved, None
 
@@ -3007,6 +3017,7 @@ class GridBot:
         self.steps.fm_rules_volts = float(getattr(self.cfg, "fast_rules_min_v", 180) or 0)
         self.steps.fm_recover_s = float(getattr(self.cfg, "fast_recover_s", 600) or 0)
         self.steps.high_min_v = float(getattr(self.cfg, "auto_step_high_min_v", 190) or 0)
+        self.steps.trip_v = float(getattr(self.cfg, "inverter_trip_v", 185) or 0)
         self.steps.fast_return_min_volts = max(self.steps.min_volts,
                                                float(getattr(self.cfg, "fast_return_min_volts", 170) or 170))
         c, ru = self.cfg, self.steps.rules
@@ -4304,6 +4315,32 @@ class GridBot:
         return max(5, int(spare / volts // 5 * 5))   # never below 5 A, even at the cap
 
     _climb_manual = False
+    _restart_checked = False
+
+    def fast_poll_gap(self) -> float:
+        """Seconds between an early poll and the last one: 20 s while the 20 s Wi-Fi holds are on, else 30 s."""
+        return 20.0 if float(getattr(self.cfg, "fast_hold_local_s", 0) or 0) > 0 else 30.0
+
+    def restart_keep_level(self, at: float) -> None:
+        """Once after a start: if the grid stayed on (the step policy's restart check) and a level held before the
+        restart, the ramp continues from that level instead of sending 5 A (2026-12-18: restarts at 13:05, 13:25 and
+        13:45 each threw the climb away)."""
+        if self._restart_checked or not self.ramp:
+            return
+        self._restart_checked = True
+        if getattr(self.cfg, "restart_keep", "on") != "on" or self.ramp.level > 0:
+            return
+        back = self.steps.fast_return_to("MAX_CHARGE_CURRENT", at)
+        last = self.steps.last.get("MAX_CHARGE_CURRENT")
+        amps = min(x for x in (back, last) if x) if (back or last) else None
+        if not amps or amps <= self.ramp.amps_for(0) or not self.steps.connected:
+            return
+        lvl = next((i + 1 for i, (_, a) in enumerate(self.ramp.bands) if a >= amps), None)
+        if lvl is None:
+            return
+        self.ramp.level = lvl if self.ramp.amps_for(lvl) <= amps else max(0, lvl - 1)
+        log.info("Restart with the grid on: keeping %s A (ramp level %s) instead of 5 A", self.ramp.amps_for(self.ramp.level),
+                 self.ramp.level)
 
     def climb_want(self, have: int | None, cap: int | None) -> tuple[int, str] | None:
         """The climb-to-N preset: (N within the grid cap, "climb") while it is active, else None. Auto: cleared once the
@@ -4329,6 +4366,13 @@ class GridBot:
         """Charge current = the voltage band's current, but never more than
         the grid limit leaves after the house load. Lower at once, raise
         only by 10 A or more and not more often than every 5 minutes."""
+        self.restart_keep_level(at)                      # d) a restart with the grid on keeps the level
+        if d is not None and d.reason == "up" and self.steps.big_step_ok("MAX_CHARGE_CURRENT", at):
+            # a) the ramp asks one 5 A band per step; on a strong, steady grid ask for three (+15 A), the step policy
+            # still decides (owner card 2026-12-18 13:10: +15 A at 190 V+)
+            top = len(self.ramp.bands)
+            if self.ramp.level < top:
+                self.ramp.level = min(top, self.ramp.level + 2)
         band = self.ramp.amps_for(self.ramp.level)
         cap = self.grid_cap_amps(r)
         want = band if cap is None else min(band, cap)

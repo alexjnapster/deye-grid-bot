@@ -115,3 +115,42 @@ def test_a_fall_toward_158_v_steps_down_and_never_up_into_it():
     first_under = next(e for e in ev if e["v"] < 158) if under else None
     assert first_under is not None and first_under["kind"] == "down"   # (b) steps down at the first reading < 158 V
     assert ev[-1]["amps"] == 5                                      # under 150 V: 5 A
+
+
+# ---- 2026-12-18 14:15 (fastlog, 3 s Wi-Fi readings): 95 A, the grid sagging towards the inverter's 185 V trip ----
+def _policy_at(amps, readings, t0=1_800_000_000):
+    p = StepPolicy(None, hold_s=100)
+    p.high_min_v, p.trip_v = 190, 185
+    p.observe(grid_on=True, relay_closed=True, volts=readings[0], hz=50.0, at=t0, source="local")
+    p.sent(K, amps, t0)
+    t = t0
+    for v in readings[1:]:
+        t += 3
+        p.observe(grid_on=True, relay_closed=True, volts=v, hz=50.0, at=t, source="local")
+    return p, t
+
+
+def test_1415_the_step_95_to_100_at_185_8_v_falling_is_blocked():
+    seq = [190.9, 188.2, 188.5, 188.8, 186.5, 186.5, 186.5, 187.3, 186.1, 186.2, 186.2, 186.2, 185.8]
+    p, t = _policy_at(95, seq)
+    act, nxt, why = p.decide(K, 100, t + 30)
+    assert nxt == 95                                     # the hard cap: 100 A is never sent
+    p1, t1 = _policy_at(90, seq)                         # and even under the cap: no step at 185.8 V, falling
+    act, nxt, why = p1.decide(K, 95, t1 + 30)
+    assert act == "hold" and "185" in why
+    p2, t2 = _policy_at(85, [196.0, 195.5, 195.0, 194.4, 193.0, 192.0, 191.0])   # falling 5 V near the trip
+    assert p2.decide(K, 95, t2 + 30)[0] == "hold"
+
+
+def test_never_above_95_a():
+    p, t = _policy_at(90, [205.0] * 12)
+    act, nxt, _ = p.decide(K, 110, t + 30)
+    assert nxt == 95
+    p.sent(K, 95, t + 30)
+    p2, t2 = _policy_at(95, [205.0] * 12)
+    assert p2.decide(K, 100, t2 + 30)[1] in (None, 95)
+
+
+def test_a_strong_grid_still_climbs():
+    p, t = _policy_at(50, [205.0] * 12)
+    assert p.decide(K, 95, t + 30)[1] == 65
