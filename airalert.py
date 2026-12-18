@@ -223,7 +223,9 @@ SERIOUS = ["ballistic_missiles", "mig31k_departure", "cruise_missiles", "guided_
            "recon_drones", "fpv_drones", "unknown"]
 # Typical speeds (km/h) for an ETA when a track has neither velocity nor a usable trail: shown as «≈».
 TYPICAL_KMH = {"drones": 170, "recon_drones": 120, "cruise_missiles": 750, "fpv_drones": 80}
-TOWARD_DEG = 30                         # a heading within this of the bearing to us counts as «на нас»
+# «На нас»: on its heading the track passes within this of the city centre (the city is ~15 km across).
+# A fixed ±30° let a track 80 km out «aim at us» while missing by 40 km (live check 2026-12-18).
+TOWARD_PASS_KM = 20
 
 
 def km_between(lat1, lon1, lat2, lon2) -> float:
@@ -237,7 +239,7 @@ def summarize_neptun(threats: list[dict], oblast: str, lat: float, lon: float, n
     """Active tracks in our oblast (or within radius_km of us, e.g. just over the oblast border).
     advisory records (an observation, not a reason to take cover) and stale/resolved ones are skipped;
     areaOnly records count for the oblast but have no real position, so they get no distance, heading or ETA.
-    inbound: the nearest positioned track within inbound_km whose heading points at us (±TOWARD_DEG), with an ETA
+    inbound: the nearest positioned track within inbound_km whose heading passes within TOWARD_PASS_KM of us, with an ETA
     from NEPTUN's velocity, its trail, or the type's typical speed (ballistic and KAB: no ETA, too fast/too short)."""
     v = NeptunView(checked=now)
     stem = oblast.lower()[:10]
@@ -257,7 +259,8 @@ def summarize_neptun(threats: list[dict], oblast: str, lat: float, lon: float, n
         hd = t.get("heading")
         if km is not None and isinstance(hd, (int, float)) and km > 1:
             to_us = bearing_deg(t["lat"], t["lon"], lat, lon)
-            toward = abs((hd - to_us + 180) % 360 - 180) <= TOWARD_DEG
+            off = abs((hd - to_us + 180) % 360 - 180)            # degrees off the line to us
+            toward = off < 90 and km * math.sin(math.radians(off)) <= TOWARD_PASS_KM
             if toward and km <= inbound_km:
                 spd, basis = track_speed(t)
                 if spd is None and kind in TYPICAL_KMH:
@@ -825,6 +828,18 @@ def stale_text(st: AirState, now: float, lang: str, max_age: float = AIR_STALE_S
         return "⚠️ Дані тривог ще не отримано" if lang == "uk" else "⚠️ No alert data yet"
     m = max(1, int((now - st.checked) // 60))
     return (f"⚠️ Дані тривог застарілі ({m} хв)" if lang == "uk" else f"⚠️ Alert data is stale ({m} min)")
+
+
+def inbound_text(ib: dict | None, lang: str) -> str | None:
+    """«🎯 На місто: ударні дрони (шахеди) ×3 · ~60 км · ≈20 хв» for the nearest track heading at us, else None."""
+    if not isinstance(ib, dict) or ib.get("km") is None:
+        return None
+    name = threat_name(ib.get("type") or "unknown", lang)
+    cnt = f" ×{ib['count']}" if isinstance(ib.get("count"), int) and ib["count"] > 1 else ""
+    eta = ib.get("eta_min")
+    eta_s = (f" · ≈{eta} хв" if lang == "uk" else f" · ≈{eta} min") if isinstance(eta, (int, float)) else ""
+    head = "🎯 На місто: " if lang == "uk" else "🎯 Heading for the city: "
+    return f"{head}{name}{cnt} · ~{ib['km']} {'км' if lang == 'uk' else 'km'}{eta_s}"
 
 
 def threat_text(threats: list[str], lang: str) -> str:

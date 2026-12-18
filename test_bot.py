@@ -1382,3 +1382,24 @@ def test_air_screens_get_no_source_names(server, tmp_path):
         assert "alerts.in.ua" not in shown and "ubilling" not in shown and d["source"] == "neptun"   # kept for diagnostics
         await b.deye.close()
     asyncio.run(go())
+
+
+def test_air_alert_message_names_the_inbound_threat(server, tmp_path):
+    import airalert
+    async def go():
+        now = time.time()
+        seq = [airalert.AirState(active=True, level="red", since=now - 30, place="м. Дніпро", checked=now,
+                                 kinds=["air_raid"], source="alerts.in.ua", threats=["drones"])]
+        b, ctx, sent, _ = _air_bot(server, tmp_path, seq)
+        class V:
+            nearby, tracks, types = [], 2, ["drones"]
+            inbound = {"type": "drones", "km": 60, "eta_min": 21, "count": 2}
+        class Nep:
+            async def fetch(self, now):
+                return V()
+        b.neptun = Nep()                                   # the test config has NEPTUN off
+        await b.check_air(ctx)
+        assert "🎯 На місто: ударні дрони (шахеди) ×2 · ~60 км · ≈21 хв" in sent[0]
+        assert "Дані: NEPTUN (неофіційно)" in sent[0]      # the ETA is NEPTUN's data: its credit goes with it
+        await b.deye.close()
+    asyncio.run(go())

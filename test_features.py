@@ -2684,3 +2684,24 @@ def test_neptun_inbound_eta_count_and_fpv():
     assert airalert.threat_name("fpv_drones", "uk") == "FPV-дрони"
     st = airalert.AirState(tracks=v.tracks, inbound=v.inbound)
     assert st.as_dict()["inbound"]["eta_min"] == ib["eta_min"] and st.as_dict()["tracks"] == 5
+
+
+def test_neptun_toward_means_passing_close_and_the_telegram_line():
+    import airalert
+    from datetime import datetime, timezone
+    now = datetime(2026, 12, 18, 11, 0, tzinfo=timezone.utc).timestamp()
+    upd = datetime.fromtimestamp(now - 10, timezone.utc).isoformat().replace("+00:00", "Z")
+    dn = (48.4647, 35.0462)
+    lat0 = dn[0] - 80 / 111.2                     # 80 km due south
+    base = {"type": "uav", "region": "Дніпропетровська область", "lat": lat0, "lon": dn[1], "status": "active",
+            "updatedAt": upd}
+    wide = dict(base, id="w", heading=25.0)       # 80 km x sin 25° = 34 km to the side: passes by
+    close = dict(base, id="c", heading=8.0)       # 80 km x sin 8° = 11 km: through the city
+    v = airalert.summarize_neptun([wide], "Дніпропетровська область", dn[0], dn[1], now)
+    assert v.inbound is None and not v.nearby[0]["toward"]
+    v = airalert.summarize_neptun([close], "Дніпропетровська область", dn[0], dn[1], now)
+    assert v.inbound and v.inbound["km"] == 80 and v.inbound["eta_min"] == round(80 / 170 * 60)
+    line = airalert.inbound_text(dict(v.inbound, count=3), "uk")
+    assert line == f"🎯 На місто: ударні дрони (шахеди) ×3 · ~80 км · ≈{v.inbound['eta_min']} хв"
+    assert airalert.inbound_text(None, "uk") is None
+    assert "≈" not in airalert.inbound_text({"type": "ballistic_missiles", "km": 90, "eta_min": None}, "uk")
