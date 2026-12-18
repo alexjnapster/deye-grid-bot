@@ -130,7 +130,7 @@ class Config:
     air_check_seconds: int = 30
     ua_alarm_key: str = ""
     ua_alarm_regions: str = ""
-    air_free_source: bool = True
+    air_free_source: bool = False   # ubilling: off unless turned on (owner 2026-12-18: alerts.in.ua, then NEPTUN)
     air_silent: bool = True
     appliance_hints: bool = True
     backup_time: str = "03:30"
@@ -258,7 +258,7 @@ class Config:
             air_check_seconds=int(os.getenv("AIR_ALERT_CHECK_SECONDS", "30") or 30),
             ua_alarm_key=os.getenv("UKRAINEALARM_API_KEY", "").strip(),
             ua_alarm_regions=os.getenv("UKRAINEALARM_REGION_IDS", "").strip(),
-            air_free_source=os.getenv("AIR_ALERT_FREE_SOURCE", "on").strip().lower() in ("on", "1", "yes", "true"),
+            air_free_source=os.getenv("AIR_ALERT_FREE_SOURCE", "off").strip().lower() in ("on", "1", "yes", "true"),
             air_default_on=os.getenv("AIR_ALERT_DEFAULT", "off").strip().lower() in ("on", "1", "yes", "true"),
             neptun=os.getenv("NEPTUN", "on").strip().lower() in ("on", "1", "yes", "true"),
             neptun_seconds=float(os.getenv("NEPTUN_SECONDS", "15") or 15),
@@ -1007,7 +1007,8 @@ class GridBot:
         air = (airalert.AirAlerts(cfg.alerts_token, cfg.air_oblast_uid, cfg.air_place, cfg.ua_alarm_key,
                                   cfg.ua_alarm_regions, cfg.air_free_source, cfg.tz,
                                   # a restart during an alert neither repeats «тривога» nor loses the all-clear
-                                  state_path=Path(cfg.state_file).with_name("air_state.json"))
+                                  state_path=Path(cfg.state_file).with_name("air_state.json"),
+                                  neptun_alerts=cfg.neptun)     # NEPTUN's official-alert relay: the second source
                if cfg.air_alerts else None)
         self.air = air if air and air.sources else None
         self.neptun = (airalert.Neptun(airalert.OBLASTS.get(cfg.air_oblast_uid, ""), cfg.weather_lat, cfg.weather_lon,
@@ -6345,7 +6346,7 @@ class GridBot:
             self._air_fails += 1
             if self._air_fails in (5, 60):
                 log.warning("Air alerts check failing: %s", e)
-            old.error = str(e)[:200]
+            old.error = airalert.NEUTRAL_FAIL_UK       # screens show no source names; the reason is in the log
             return
         if self.neptun:   # the reason: what is flying, from NEPTUN (never turns an alert on or off)
             v = await self.neptun.fetch(time.time())
@@ -6375,8 +6376,9 @@ class GridBot:
             text = t["air_on"].format(k=airalert.kind_text(new.kinds, lang), p=html.escape(new.place))
             if new.threats:
                 text += "\n" + t["air_threat"].format(x=airalert.threat_text(new.threats, lang))
-                if new.threat_source == "neptun":
-                    text += "\n<i>" + airalert.NEPTUN_CREDIT[lang if lang in ("uk", "en") else "en"] + "</i>"
+            if new.threat_source == "neptun":   # NEPTUN's terms: a visible link next to its data, as short as allowed
+                text += (f'\n<i><a href="{airalert.NEPTUN_LINK}">'
+                         + airalert.NEPTUN_CREDIT[lang if lang in ("uk", "en") else "en"] + "</a></i>")
             if new.notes:
                 text += "\n<i>" + html.escape(new.notes) + "</i>"
             await self.broadcast(context, text, important=not silent, silent=silent, only=self.air_subscribers())

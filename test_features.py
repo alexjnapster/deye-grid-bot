@@ -2022,7 +2022,8 @@ def test_air_fetch_cache_history_rate_and_fallback():
 
     async def go():
         from zoneinfo import ZoneInfo
-        a = airalert.AirAlerts("SECRET-TOKEN", tz=ZoneInfo("Europe/Kyiv"))
+        # the ubilling fallback path: NEPTUN (second by default since 2026-12-18) is off here, ubilling on
+        a = airalert.AirAlerts("SECRET-TOKEN", tz=ZoneInfo("Europe/Kyiv"), neptun_alerts=False, free_source=True)
         a._get = fake_get
         now = time.time()
         s1 = await a.fetch(now)
@@ -2417,7 +2418,7 @@ def _air_client(plan, calls=None):
     async def fake_get(url, **kw):
         if calls is not None:
             calls.append(url)
-        key = "hist" if "/regions/" in url else "ub" if "ubilling" in url else "active"
+        key = "hist" if "/regions/" in url else "ub" if "ubilling" in url else "nep" if "neptun" in url else "active"
         q = plan[key]
         return q.pop(0) if len(q) > 1 else q[0]
     return fake_get
@@ -2502,12 +2503,12 @@ def test_air_backup_cross_check_catches_a_silent_source_and_clears():
     calls = []
 
     async def go():
-        a = airalert.AirAlerts("tok", free_source=True, tz=kyiv, end_grace_s=0)
+        a = airalert.AirAlerts("tok", free_source=True, tz=kyiv, end_grace_s=0, neptun_alerts=False)
         a._get = _air_client({"active": [_AirR(200, {"alerts": [other]})], "hist": [_AirR(200, {"alerts": []})],
                               "ub": [ub_on]}, calls)
         s = await a.fetch(now)
         assert s.active and s.source == "ubilling" and s.error == airalert.MISMATCH_UK
-        assert a.errors["alerts.in.ua"] == airalert.MISMATCH_UK and a._suspect
+        assert "alerts.in.ua" in a.errors["alerts.in.ua"] and a._suspect   # the detail, with the name, stays off-screen
         n_ub = sum("ubilling" in u for u in calls)
         await a.fetch(now + 20)                            # ubilling itself is asked as the source, the check is cached
         assert sum("ubilling" in u for u in calls) - n_ub <= 1
@@ -2518,14 +2519,14 @@ def test_air_backup_cross_check_catches_a_silent_source_and_clears():
         assert s.source == "alerts.in.ua" and not s.active and not s.error and not a._suspect
 
         # the backup's alert is under 3 min old: not yet suspect
-        b = airalert.AirAlerts("tok", free_source=True, tz=kyiv, end_grace_s=0)
+        b = airalert.AirAlerts("tok", free_source=True, tz=kyiv, end_grace_s=0, neptun_alerts=False)
         b._get = _air_client({"active": [_AirR(200, {"alerts": [other]})], "hist": [_AirR(200, {"alerts": []})],
                               "ub": [ub_new]})
         s = await b.fetch(now)
         assert s.source == "alerts.in.ua" and not s.active
 
         # reverse: alerts.in.ua has Дніпро on, the backup is calm -> alerts.in.ua wins, never overridden
-        c = airalert.AirAlerts("tok", free_source=True, tz=kyiv, end_grace_s=0)
+        c = airalert.AirAlerts("tok", free_source=True, tz=kyiv, end_grace_s=0, neptun_alerts=False)
         c_calls = []
         c._get = _air_client({"active": [_AirR(200, {"alerts": [_dnipro_red()]})],
                               "hist": [_AirR(200, {"alerts": []})], "ub": [ub_off]}, c_calls)
@@ -2542,11 +2543,12 @@ def test_air_format_drift_falls_back_with_a_clear_error():
     ub = _AirR(200, {"states": {"Дніпропетровська область": {"alertnow": True, "changed": "2026-12-18 05:18:00"}}})
 
     async def go():
-        a = airalert.AirAlerts("tok", free_source=True, tz=kyiv, end_grace_s=0)
+        a = airalert.AirAlerts("tok", free_source=True, tz=kyiv, end_grace_s=0, neptun_alerts=False)
         a._get = _air_client({"active": [_AirR(200, {"alerts": drifted}, {"Last-Modified": "X"})],
                               "hist": [_AirR(200, {"alerts": []})], "ub": [ub]})
         s = await a.fetch(time.time())
-        assert s.source == "ubilling" and s.active and "location_oblast" in (s.error or "")
+        assert s.source == "ubilling" and s.active and s.error == airalert.MISMATCH_UK   # neutral on screens
+        assert "location_oblast" in a.errors["alerts.in.ua"]
         assert a._cached == [], "a drifted list is never cached for 304 replies"
     asyncio.run(go())
     for bad in ([1, 2], [{"location_oblast": "Дніпропетровська область"}]):
@@ -2589,3 +2591,65 @@ def test_air_stale_reaches_live_json_and_hub(server, tmp_path):
     asyncio.run(b.deye.close())
     html = (pathlib.Path(__file__).parent / "hub.html").read_text()
     assert "дані тривог застарілі" in html and "airOld" in html
+
+
+# ---- NEPTUN's official-alert relay: the second source (owner 2026-12-18) -------------------------------------------
+_NEP = {"version": 1, "oblasts": [{"key": "луганська", "name": "Луганська область", "oblast": "Луганська область",
+                                   "since": "2026-11-02T02:06:27Z", "level": "red"}],
+        "raions": [{"key": "нікопольський", "name": "Нікопольський район", "oblast": "Дніпропетровська область",
+                    "since": "2026-12-18T10:35:09Z", "level": "red"},
+                   {"key": "дніпровський", "name": "Дніпровський район", "oblast": "Дніпропетровська область",
+                    "since": "2026-12-18T10:40:00Z", "level": "red"}]}
+
+
+def test_air_neptun_alerts_summary():
+    import airalert, copy
+    now = time.time()
+    st = airalert.summarize_neptun_alerts(_NEP, "Дніпропетровська область", "Дніпро", now)
+    assert st.active and st.place == "Дніпровський район" and st.since == airalert._ts("2026-12-18T10:40:00Z")
+    assert st.threat_source == "neptun"                      # its terms: the short credit goes with its data
+    calm = copy.deepcopy(_NEP); calm["raions"] = calm["raions"][:1]
+    assert not airalert.summarize_neptun_alerts(calm, "Дніпропетровська область", "Дніпро", now).active
+    yel = copy.deepcopy(_NEP); yel["raions"][1]["level"] = "yellow"
+    y = airalert.summarize_neptun_alerts(yel, "Дніпропетровська область", "Дніпро", now)
+    assert not y.active and y.level == "yellow" and y.warn["place"] == "Дніпровський район"
+    assert airalert.neptun_oblast_on(calm, "Дніпропетровська область")
+    for bad in ({}, {"raions": "x"}, []):
+        try:
+            airalert.summarize_neptun_alerts(bad, "Дніпропетровська область", "Дніпро", now)
+            raise AssertionError("should raise")
+        except airalert.AirSuspect:
+            pass
+
+
+def test_air_neptun_is_second_and_backs_up_a_silent_main_source():
+    import airalert
+    other = {"id": 9, "location_title": "м. Харків", "location_type": "city", "location_uid": "1",
+             "location_oblast": "Харківська область", "location_oblast_uid": 1, "alert_type": "air_raid",
+             "alert_level": "red", "started_at": "2026-12-18T03:00:00Z", "finished_at": None}
+    calls = []
+
+    async def go():
+        now = time.time()
+        # alerts.in.ua down: NEPTUN answers, with its ETag reused and no faster than every 5 s
+        a = airalert.AirAlerts("tok", end_grace_s=0)
+        a._get = _air_client({"active": [_AirR(500, {})], "hist": [_AirR(200, {"alerts": []})],
+                              "nep": [_AirR(200, _NEP, {"etag": "E1"})]}, calls)
+        s = await a.fetch(now)
+        assert s.source == "neptun" and s.active and s.place == "Дніпровський район" and not s.error
+        await a.fetch(now + 2)
+        assert sum("neptun" in u for u in calls) == 1, "cached under 5 s"
+        # alerts.in.ua answers but has nothing for our oblast; NEPTUN has had the oblast on for 3+ min -> suspect
+        b = airalert.AirAlerts("tok", end_grace_s=0)
+        b._get = _air_client({"active": [_AirR(200, {"alerts": [other]})], "hist": [_AirR(200, {"alerts": []})],
+                              "nep": [_AirR(200, _NEP, {"etag": "E1"})]})
+        s = await b.fetch(now)
+        assert s.source == "alerts.in.ua" and not s.active, "not before 3 min"
+        s = await b.fetch(now + airalert.CROSS_CHECK_AFTER_S + 61)
+        assert s.source == "neptun" and s.active and s.error == airalert.MISMATCH_UK and b._suspect
+        # they agree again: alerts.in.ua has a record for the oblast
+        b._get = _air_client({"active": [_AirR(200, {"alerts": [_nikopol_red()]})], "hist": [_AirR(200, {"alerts": []})],
+                              "nep": [_AirR(200, _NEP)]})
+        s = await b.fetch(now + 400)
+        assert s.source == "alerts.in.ua" and not b._suspect and not s.error
+    asyncio.run(go())
