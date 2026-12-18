@@ -48,6 +48,8 @@ from inbox import Inbox
 import control_log
 import charge_safety
 import grid_sense
+import trip_line
+import drop_report
 import charge_now as chargenow
 import charge_forecast
 import charge_presets
@@ -185,6 +187,7 @@ class Config:
     inverter_trip_v: float = 185.0     # INVERTER_TRIP_V: the inverter's own under-voltage trip; no step up within 5 V
     auto_step_high_min_v: float = 190.0   # AUTO_STEP_HIGH_MIN_V: +15 A steps when every hold reading is >= this (0 = off)
     fast_f56_keep: str = "on"
+    trip_learn: str = "on"             # TRIP_LEARN: the step guard's trip line follows the relay (never below 155 V)
     restart_keep: str = "on"           # RESTART_KEEP: a restart with the grid on keeps the level (off = 5 A as before)          # FAST_F56_KEEP: no repeat order after F56 alone (relay closed all along)      # FAST_RECOVER_S: back within this from F56 / relay open: +15 A to the last good level
     sag_margin_volts: float = 2.0
     relay_floor_margin_volts: float = 5.0
@@ -319,6 +322,7 @@ class Config:
             fast_recover_s=float(os.getenv("FAST_RECOVER_S", "600") or 0),
             fast_f56_keep=(os.getenv("FAST_F56_KEEP", "on") or "on").strip().lower(),
             restart_keep=(os.getenv("RESTART_KEEP", "on") or "on").strip().lower(),
+            trip_learn=(os.getenv("TRIP_LEARN", "on") or "on").strip().lower(),
             auto_step_high_min_v=float(os.getenv("AUTO_STEP_HIGH_MIN_V", "190") or 0),
             inverter_trip_v=float(os.getenv("INVERTER_TRIP_V", "185") or 0),
             sag_margin_volts=float(os.getenv("SAG_MARGIN_VOLTS", "2") or 2),
@@ -1244,10 +1248,14 @@ class GridBot:
                 return
         except Exception as e:
             log.debug("grid sense: %s", e)
+        try:
+            self.learn_trip(loc[0], loc[1])
+        except Exception as e:
+            log.debug("trip line: %s", e)
         if self.cfg.charge_mode == "on" and getattr(self.cfg, "local_holds", "on") != "off":
             if self.local_hold_reading(loc[0], loc[1], now):
                 wait = getattr(self, "_step_wait", None)
-                if (wait and wait.get("want") and not self._lock.locked()
+                if (wait and wait.get("want") and not self._lock.locked() and self.climb_active()
                         and now - getattr(self, "_polled_at", 0) >= self.fast_poll_gap() and self.steps.ready("MAX_CHARGE_CURRENT", loc[0])):
                     log.info("Hold done on home Wi-Fi readings: polling now for the next step")
                     await self.poll(context)
@@ -1264,7 +1272,8 @@ class GridBot:
             m = self.merge_local(self._cache[1])
             if m is not None and m is not self._cache[1]:
                 self._cache = (self._cache[0], m)
-                self.write_live()
+                if self.live_changed(loc[1], now):
+                    self.write_live()
 
     async def fetch(self, max_cache: float = 0) -> Reading:
         async with self._lock:
@@ -1472,7 +1481,7 @@ class GridBot:
         if not have and b.power is not None and b.power < -30:     # not steering (test / pause): the measured amps
             bv = r.number(self.cfg.battery_voltage_key) or 52.0
             have = max(1.0, -b.power / (bv if 40 <= bv <= 60 else 52.0))
-        tops = [float(self.cfg.charge_max_amps or 95)]
+        tops = [float(self.cfg.charge_max_amps or 95)] + ([float(self.steps.hard_max_a)] if self.steps.hard_max_a else [])
         ru = self.steps.rules if getattr(self.steps, "rules_on", False) else None
         if ru:
             c, ceil = ru.cap(now), ru.ceiling(now)
@@ -1487,8 +1496,10 @@ class GridBot:
         if self.cfg.charge_mode != "on":
             tops = [have or 0]                         # paused / test: the bot doesn't climb
         need = self.steps.hold_needed("MAX_CHARGE_CURRENT")[0] if have else self.steps.hold_s
+        pace = charge_forecast.climb_pace(getattr(self, "_climb_steps", []), now)
         est = charge_forecast.estimate(now=now, soc=b.soc, target=target, batt_w=b.power, amps=have, kwh=kwh,
-                                       top_amps=min(tops), hold_s=need, hist=hist, f56=bool(self.hold_reason()))
+                                       top_amps=min(tops), hold_s=need, hist=hist, f56=bool(self.hold_reason()),
+                                       step_a=pace[0] if pace else None, step_s=pace[1] if pace else None)
         sms = getattr(self, "_eta_smooths", None)
         if sms is None:
             sms = self._eta_smooths = {}
@@ -2140,6 +2151,7 @@ class GridBot:
                     self._hold["trip"] = True               # the relay opened during this hold (fast mode part 4)
                 if not getattr(self, "_tripped", False):
                     self._tripped = True
+                    self._amps_before_trip = self._applied_amps
                     r_.level = 0            # owner 2026-12-17: every off-grid event starts again from 5 A
                     r_.changed_at, r_.recover_target, r_._probe = at, None, None
                     r_.samples.clear()
@@ -2149,6 +2161,7 @@ class GridBot:
                     trips.append({"at": at, "v": round(v, 1), "amps_before": self._applied_amps,
                                   "amps_after": r_.amps_for(r_.level)})
                     safeio.write_json(self.cfg.state_file.with_name("trips.json"), trips)
+                    self.drop_start("relay", at, v)
                 if False:                   # retired 2026-12-17 (grid peak shaving soft start)
                     g = self._gl_state()
                     if not (g.get("soft") or {}).get("dip") or g["kw"] > self.GL_MIN_KW:
@@ -2207,6 +2220,7 @@ class GridBot:
                 held = self.hold_reason()                 # F56 hold: no charge / grid-limit commands at all
                 if not getattr(self, "_native", False) and not gl_live and not held:
                     await self.steer_charge(context, d, r, v, at)
+                await self.drop_check(context, time.time())
                 if self.cfg.charge_strategy in ("grid_dry", "grid_limit") and not getattr(self, "_native", False) \
                         and not held:
                     gw = r.number(self.cfg.grid_power_key)
@@ -2280,14 +2294,17 @@ class GridBot:
         self._plan = plan
         cn = self.charge_now_priority()                        # ⚡ Charge now: the same hurry pace, nothing more
         was_cn, self._cn_paced = getattr(self, "_cn_paced", False), cn
-        wifi = float(getattr(self.cfg, "fast_hold_local_s", 0) or 0) > 0 and bool(self.local_values())
-        if (not plan and not cn and not was_cn and not wifi) or self._precharge or self.cfg.charge_step_amps <= 0:
+        wifi = float(getattr(self.cfg, "fast_hold_local_s", 0) or 0) > 0 and self.climb_active() \
+            and bool(self.local_values())
+        was_wifi, self._wifi_paced = getattr(self, "_wifi_paced", False), wifi
+        if (not plan and not cn and not was_cn and not wifi and not was_wifi) or self._precharge \
+                or self.cfg.charge_step_amps <= 0:
             return
         urgent = cn or bool(plan and plan["urgent"])
         base = self._step_hold(self.cfg.charge_hold_minutes)
         want = 60.0 if urgent else base                        # one reading per step when the window is short
         fast = float(getattr(self.cfg, "fast_hold_local_s", 0) or 0)
-        if fast > 0 and self.local_values():
+        if wifi:
             # the Wi-Fi feed is live: the step policy's 20 s holds pace the climb, not the ramp's 60-100 s
             # (2026-12-18: every live step came 60-120 s apart)
             want, urgent = min(want, fast), True
@@ -2944,6 +2961,9 @@ class GridBot:
                 self.control_action("hold_start", "bot", [{"key": "HOLD", "old": None, "new": hit}],
                                     f"alarm {name or 'unnamed'}; SOC {r.number('SOC')}%")
                 self.charge_now_refresh("hold")
+                bp_ = r.number("BatteryPower")
+                if (self._applied_amps or 0) > 5 or (bp_ is not None and bp_ < -100):
+                    self.drop_start("F56", at, r.number("GridVoltageL1L2"))
                 if hit == "F56":
                     self.f56_started(at, r.number("SOC"))
             elif not hit and h:
@@ -3086,6 +3106,10 @@ class GridBot:
         self.steps.fm_recover_s = float(getattr(self.cfg, "fast_recover_s", 600) or 0)
         self.steps.high_min_v = float(getattr(self.cfg, "auto_step_high_min_v", 190) or 0)
         self.steps.trip_v = float(getattr(self.cfg, "inverter_trip_v", 185) or 0)
+        try:
+            self.steps.trip_v = self.trip.line if getattr(self.cfg, "trip_learn", "on") == "on" else self.steps.trip_v
+        except Exception as e:
+            log.debug("trip line load: %s", e)
         self.steps.fast_return_min_volts = max(self.steps.min_volts,
                                                float(getattr(self.cfg, "fast_return_min_volts", 170) or 170))
         c, ru = self.cfg, self.steps.rules
@@ -3539,9 +3563,35 @@ class GridBot:
     def _charge_now_events(self) -> None:
         for e in self.cn.drain():
             what = "charge_now_" + e["kind"]
-            changed = [{"key": "CHARGE_NOW", "old": None, "new": e.get("status") or e["kind"]}]
+            new = self.cn_label(e)
+            old = getattr(self, "_cn_label", None) or self.cn_label({"kind": "auto"})
+            self._cn_label = new
+            changed = [{"key": "CHARGE_NOW", "old": old, "new": new}]
             detail = ", ".join(f"{k}={e[k]}" for k in ("minutes", "reason", "why", "by") if e.get(k) is not None)
             self.control_action(what, e.get("by") or e.get("source") or "bot", changed, detail, request_id=e.get("id"))
+
+    def cn_label(self, e: dict) -> str:
+        """Round E: the Charge-now log line reads «авто 40 А → зарядити зараз до 95 А», not «None → confirmed»."""
+        uk = self.cfg.lang == "uk"
+        have = self._applied_amps or self.steps.last.get("MAX_CHARGE_CURRENT")
+        top = min(x for x in (self.steps.hard_max_a or 999, self.cfg.charge_max_amps or 999) if x)
+        kind, status = e.get("kind"), e.get("status")
+        auto = (f"авто {have} А" if have else "авто") if uk else (f"auto {have} A" if have else "auto")
+        if kind in ("auto", "cancelled", "expired") or status == "expired":
+            return auto + ((" (скасовано)" if uk else " (cancelled)") if kind == "cancelled" else
+                           (" (час вийшов)" if uk else " (time up)") if kind == "expired" or status == "expired" else "")
+        if kind == "requested":
+            m = e.get("minutes")
+            return (f"зарядити зараз до {top} А" + (f", {m} хв" if m else "")) if uk else \
+                   (f"charge now up to {top} A" + (f", {m} min" if m else ""))
+        if status in ("confirmed", "active"):
+            return (f"зарядити зараз до {top} А ({'підтверджено' if status == 'confirmed' else 'заряджає'})" if uk else
+                    f"charge now up to {top} A ({status})")
+        if status == "blocked":
+            why = e.get("reason") or ""
+            return (f"зарядити зараз: чекає" + (f" ({why})" if why else "")) if uk else \
+                   (f"charge now: waiting" + (f" ({why})" if why else ""))
+        return (f"зарядити зараз: {status or kind}" if uk else f"charge now: {status or kind}")
 
     def charge_now_priority(self) -> bool:
         return bool((getattr(self, "_cn_obj", None) or {}).get("priority"))
@@ -4472,6 +4522,111 @@ class GridBot:
     _climb_manual = False
     _restart_checked = False
 
+    def note_climb(self, amps: int, at: float) -> None:
+        """Round E #4: the climb as it really goes (+A and when), for the time-to-full forecast."""
+        last = getattr(self, "_climb_last", None)
+        st = getattr(self, "_climb_steps", None)
+        if st is None:
+            st = self._climb_steps = []
+        if last is not None and amps > last:
+            st.append((at, amps - last))
+            del st[:-30]
+        self._climb_last = amps
+
+    @property
+    def drops(self) -> drop_report.DropWatch:
+        d = getattr(self, "_drops", None)
+        if d is None:
+            d = self._drops = drop_report.DropWatch(
+                safeio.read_json(self.cfg.state_file.with_name("drops.json"), None) or {})
+        return d
+
+    def drop_start(self, kind: str, at: float, v_now: float | None) -> None:
+        """Round E #3: a drop while charging. The Wi-Fi readings give when the relay opened and the voltage on
+        both sides; else the cloud reading's."""
+        try:
+            ro = getattr(self, "_relay_open", None) or {}
+            if kind == "relay" and ro and at - ro["at"] <= 180:
+                when, vb, va = ro["at"], ro.get("v_before"), ro.get("v_after")
+            else:
+                win = [v for t, v in self.steps.readings if t < at]
+                when, vb, va = at, (win[-1] if win else None), v_now
+            k = self.steps.norm("MAX_CHARGE_CURRENT")
+            step_at = self.steps.up_at.get(k)
+            amps = self._applied_amps
+            if kind == "relay" and getattr(self, "_amps_before_trip", None):
+                amps = self._amps_before_trip
+            self.drops.start(at=when, kind=kind, amps_before=amps, v_before=vb, v_after=va, step_at=step_at,
+                             day=drop_report.day_key(when, self.cfg.tz))
+            safeio.write_json(self.cfg.state_file.with_name("drops.json"), self.drops.tally)
+        except Exception as e:
+            log.debug("drop report: %s", e)
+
+    async def drop_check(self, context, now: float) -> None:
+        held = bool(self.hold_reason()) or bool(getattr(self, "_grid_bad", None))
+        p = self.drops.check(now, None if held else self._applied_amps, self.state.grid == "on")
+        if not p:
+            return
+        line = drop_report.DropWatch.text(p, self.cfg.lang == "uk", self.clock)
+        log.info("Drop report: %s", line)
+        try:
+            await self.notify_owners(context, line, silent=True, kind="charging")
+        except Exception as e:
+            log.debug("drop report send: %s", e)
+
+    @property
+    def trip(self) -> trip_line.TripLine:
+        t = getattr(self, "_trip_line", None)
+        if t is None:
+            st = safeio.read_json(self.cfg.state_file.with_name("trip_line.json"), None) or {}
+            if st.get("default") not in (None, float(getattr(self.cfg, "inverter_trip_v", 185) or 0)):
+                st = {}                                   # INVERTER_TRIP_V changed: learn again
+            t = self._trip_line = trip_line.TripLine(float(getattr(self.cfg, "inverter_trip_v", 185) or 0), st)
+            self.steps.trip_v = t.line
+        return t
+
+    def learn_trip(self, at: float, vals: dict) -> None:
+        """Round E #2: the step guard's trip line follows where the relay really holds or opens (Wi-Fi readings)."""
+        if getattr(self.cfg, "trip_learn", "on") != "on" or self.state.grid != "on":
+            return
+        v = vals.get("GridVoltageL1L2")
+        lr = self.local_relay(vals)
+        if v is None or lr is None:
+            return
+        t = self.trip
+        if lr is False and getattr(self, "_relay_was", None) is True:
+            self._relay_open = {"at": at, "v_after": float(v), "v_before": (t._last_closed or (None, None))[1]}
+        self._relay_was = lr
+        new = t.observe(at, float(v), lr)
+        if new is not None:
+            self.steps.trip_v = new
+            safeio.write_json(self.cfg.state_file.with_name("trip_line.json"), t.state())
+
+    def climb_active(self) -> bool:
+        """A climb or a recovery is under way: grid on and usable, charging steered, below the top. Only then the
+        20 s Wi-Fi pace; idle, at the cap, paused or grid off: the 60 s pace (round E, 2026-12-18: CPU 0.44 -> 1.9 %)."""
+        if not self.ramp or self.cfg.charge_mode != "on" or self.state.grid != "on" or getattr(self, "_grid_bad", None):
+            return False
+        if getattr(self, "_native", False) or self.hold_reason():
+            return False
+        top = min(x for x in (getattr(self.steps, "hard_max_a", 0) or 999, self.cfg.charge_max_amps or 999) if x)
+        have = self._applied_amps or 0
+        return self.ramp.level < len(self.ramp.bands) and have < top
+
+    LIVE_KEYS = (("GridVoltageL1L2", 1.0), ("GridFrequency", 0.05), ("BatteryPower", 50.0), ("SOC", 1.0),
+                 ("BatterySOC", 1.0), ("GridRelayLocal", 1.0), ("TotalGridPower", 50.0), ("LoadPower", 50.0))
+    LIVE_MAX_GAP = 30.0
+
+    def live_changed(self, vals: dict, now: float) -> bool:
+        """Write live.json on a Wi-Fi tick only when a shown value moved (1 V, 50 W, 1 %), or every 30 s."""
+        sig = tuple(None if vals.get(k) is None else round(float(vals[k]) / q) for k, q in self.LIVE_KEYS
+                    if isinstance(vals.get(k), (int, float)) or vals.get(k) is None)
+        last_sig, last_at = getattr(self, "_live_sig", None), getattr(self, "_live_sig_at", 0.0)
+        if sig == last_sig and now - last_at < self.LIVE_MAX_GAP:
+            return False
+        self._live_sig, self._live_sig_at = sig, now
+        return True
+
     def fast_poll_gap(self) -> float:
         """Seconds between an early poll and the last one: 20 s while the 20 s Wi-Fi holds are on, else 30 s."""
         return 20.0 if float(getattr(self.cfg, "fast_hold_local_s", 0) or 0) > 0 else 30.0
@@ -5110,6 +5265,7 @@ class GridBot:
             if self._last_decision:
                 self._last_decision["amps"] = int(sent)
         self._note_own_write(int(d.amps))
+        self.note_climb(int(d.amps), time.time())
         log.info("Set %s %s A -> %s", "Max A Charge" if self.cfg.charge_setting == "max" else "grid charge", d.amps, res)
         if self.cfg.charge_setting == "max" and getattr(context, "application", None):
             self._verify_seq = getattr(self, "_verify_seq", 0) + 1
@@ -7100,6 +7256,13 @@ class GridBot:
             risk = self._risk_line(f, 0)
             if risk:
                 lines.append(risk)
+        try:
+            yday = drop_report.day_key(now - 86400, self.cfg.tz)
+            dl = self.drops.day_line(yday, uk)
+            if dl:
+                lines.append(dl)
+        except Exception as e:
+            log.debug("drops line: %s", e)
         lines += self.church_lines(now)
         if self.air and self.air.state.active:
             lines.append(self.air_line() or "")
