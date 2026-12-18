@@ -26,7 +26,7 @@ sys.path.insert(0, str(BOT / "cloud"))
 import mirror  # noqa: E402  (the existing Mac->server link: ssh, code_files, push)
 MAC_ONLY = set(getattr(mirror, "HOME_ONLY", ())) | {"hubcast.py", "livelan.py"}   # Mac-side services: never server bot code
 mirror.HOME_ONLY = set(getattr(mirror, "HOME_ONLY", ())) | MAC_ONLY                  # so code_files()/push never ship them either
-MAC_ONLY_TESTS = {"test_livelan.py", "test_tv_agent.py", "test_release_pi.py", "test_orangepi_home.py", "test_watchdog.py"}                                                  # need a Mac-only module: not run on the server
+MAC_ONLY_TESTS = {"test_livelan.py", "test_tv_agent.py", "test_release_pi.py", "test_orangepi_home.py", "test_watchdog.py", "test_camrelay.py"}                                                  # need a Mac-only module: not run on the server
 import tempfile  # noqa: E402
 
 PY = str(BOT / ".venv/bin/python") if (BOT / ".venv/bin/python").exists() else sys.executable
@@ -36,7 +36,7 @@ REL_DIR = BOT / ".release"            # what the Mac's Hub page server reads (hu
 BACKUPS = BOT / "releases"            # Mac-side copies of the installed widget and Hub page, last 8
 APP = Path.home() / "Applications/Deye Energy.app"
 UID = os.getuid()
-TESTS_FAST = ["test_bot.py", "test_features.py", "test_stations.py", "test_charge_now.py", "test_safeguards.py", "test_livelan.py", "test_tv_agent.py", "test_release_pi.py", "test_orangepi_home.py", "test_watchdog.py", "test_charge_presets.py", "test_charging_rule.py"]   # each run only if it exists
+TESTS_FAST = ["test_bot.py", "test_features.py", "test_stations.py", "test_charge_now.py", "test_safeguards.py", "test_livelan.py", "test_tv_agent.py", "test_release_pi.py", "test_orangepi_home.py", "test_watchdog.py", "test_charge_presets.py", "test_charging_rule.py", "test_fast_climb.py", "test_night_watch.py", "test_camrelay.py"]   # each run only if it exists
 TV_PKGS = {"com.deye.tvdash": "tvapp/dom-energia.apk",
            "dev.luma.tv.local": "screens/luma-tv/luma-tv-local/dist/luma-tv.apk",
            "dev.luma.proj": "screens/luma-tv/projector-app/dist/luma-proj.apk"}
