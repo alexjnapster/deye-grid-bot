@@ -133,6 +133,7 @@ struct LiveExt: Sendable {
     var night: NightState?        // F56 cycles tonight + "inverter protection, not the bot"
     var pause: PauseState?        // ⏸ auto paused since / why (owner 2026-12-18, Presets.swift)
     var restoreQuestion: String?  // "Це призупинить авто-зарядку і поверне 70 А / мережу 50 А. Продовжити?"
+    var etaGoal: (target: Int, at: Date, minutes: Int?)?   // charge.eta {target, at, minutes}: the one ETA the hero shows
     var eta: String?              // charge.eta.text: "до 80 % ≈ о 05:40 при цьому темпі (оцінка)" (owner's pick 9)
 
     init() {}
@@ -143,7 +144,11 @@ struct LiveExt: Sendable {
         night = NightState(d["night"])
         pause = PauseState(d["pause"])
         restoreQuestion = d["restore_question"] as? String
-        eta = ((d["charge"] as? [String: Any])?["eta"] as? [String: Any])?["text"] as? String
+        let ce = (d["charge"] as? [String: Any])?["eta"] as? [String: Any]
+        eta = ce?["text"] as? String
+        if let at = num(ce?["at"]), at > 0 {
+            etaGoal = (Int(num(ce?["target"]) ?? 100), Date(timeIntervalSince1970: at), num(ce?["minutes"]).map { Int($0) })
+        }
         chargeNow = ChargeNowState(d["charge_now"])
         gridPreset = GridPresetState(d["grid_preset"])
         orders = OrderEntry.list(d["orders"])

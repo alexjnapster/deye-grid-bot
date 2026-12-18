@@ -84,7 +84,7 @@ struct BatteryWeekView: View {
         var out: [Tile] = []
         if let c = w.cycles {
             let t = trend(c, p?.cycles, digits: 1, higherIsBetter: nil)
-            out.append(Tile(value: String(format: c < 10 ? "%.1f" : "%.0f", c), label: "циклів", trend: t?.0, good: t?.1, color: .primary))
+            out.append(Tile(value: Fmt.ukf(c < 10 ? "%.1f" : "%.0f", c), label: "циклів", trend: t?.0, good: t?.1, color: .primary))
         }
         if let m = w.minSoc {
             let t = trend(m, p?.minSoc, digits: 0, higherIsBetter: true)
@@ -93,14 +93,14 @@ struct BatteryWeekView: View {
         }
         if let o = w.outKWh {
             let t = trend(o, p?.outKWh, digits: 1, higherIsBetter: nil)
-            out.append(Tile(value: String(format: o < 100 ? "%.1f" : "%.0f", o), label: "кВт·год віддала", trend: t?.0, good: t?.1, color: .primary))
+            out.append(Tile(value: Fmt.ukf(o < 100 ? "%.1f" : "%.0f", o), label: "кВт·год віддала", trend: t?.0, good: t?.1, color: .primary))
         }
         return out
     }
 
     func extraLine(_ w: BatteryWeekReport.Stats) -> String {
         var parts: [String] = []
-        if let i = w.inKWh { parts.append(String(format: "прийняла %.1f кВт·год", i)) }
+        if let i = w.inKWh { parts.append(Fmt.ukf("прийняла %.1f кВт·год", i)) }
         if w.tempMin != nil || w.tempMax != nil {
             let lo = Int((w.tempMin ?? w.tempMax!).rounded()), hi = Int((w.tempMax ?? w.tempMin!).rounded())
             parts.append(lo == hi ? "\(hi) °C" : "\(lo)–\(hi) °C")
@@ -116,10 +116,10 @@ struct BatteryWeekView: View {
     func healthLine(_ h: BatteryHealth) -> String {
         var parts: [String] = []
         if let k = h.capacityKWh {
-            parts.append(String(format: "Ємність %.1f кВт·год", k) + (h.pctOfRated.map { " (\(Int($0.rounded()))%)" } ?? ""))
+            parts.append(Fmt.ukf("Ємність %.1f кВт·год", k) + (h.pctOfRated.map { " (\(Int($0.rounded()))%)" } ?? ""))
         }
         if let e = h.efficiencyPct { parts.append("ККД \(Int(e.rounded()))%") }
-        if let y = h.fadePctYear { parts.append(String(format: "старіння ≈%.1f%%/рік", abs(y))) }
+        if let y = h.fadePctYear { parts.append(Fmt.ukf("старіння ≈%.1f%%/рік", abs(y))) }
         return parts.joined(separator: " · ")
     }
 
@@ -130,7 +130,7 @@ struct BatteryWeekView: View {
     ]
 
     static func hours(_ h: Double) -> String {
-        h < 1 ? "\(Int((h * 60).rounded())) хв" : String(format: h < 10 ? "%.1f год" : "%.0f год", h)
+        h < 1 ? "\(Int((h * 60).rounded())) хв" : Fmt.ukf(h < 10 ? "%.1f год" : "%.0f год", h)
     }
 
     static func tip(_ k: String) -> (title: String, symbol: String, text: String) {

@@ -378,54 +378,60 @@ struct MainPage: View {
         }
     }
 
+    @AppStorage("panel.detailsOpen") private var detailsOpen = false
+    /// Design snapshots render the details unfolded (Snapshot.swift).
+    static var detailsForced = false
+
     init(page: Binding<PanelView.Page>, tab: Tab = .chart) {
         _page = page
         _tab = State(initialValue: tab)
     }
 
     var body: some View {
+        let open = detailsOpen || Self.detailsForced
         VStack(spacing: Space.m) {
             TopBar(page: $page)
-            if let a = store.live.airAlert, a.isRed {
-                AlertBanner(alert: a).copyable(a.spokenSummary, title: "Скопіювати тривогу")
-                    .transition(.move(edge: .top).combined(with: .opacity))
-            } else if let a = store.live.airAlert, a.isYellow {
-                YellowBanner(alert: a).copyable(a.warnText ?? "Жовтий рівень", title: "Скопіювати")
-                    .transition(.move(edge: .top).combined(with: .opacity))
-            }
+            HeroCard()
+            AttentionStrip()
             MorningBriefCard()
-            HeroView()
-            LiveEnergyStrip(dir: store.dir)   // Live on home Wi-Fi (LiveLAN.swift); hidden without livelan
-            ReadinessCard()
+            ChargingSummary { tab = .charge; detailsOpen = true }
             if let c = ChargingCheckCard.visible(store) {
                 ChargingCheckCard(check: c).transition(.opacity)
             }
             ScheduleStrip()
             if let f = store.live.forecast { ForecastCard(f: f) }
-            CamerasRow(dir: store.dir)
             EnergyFlowView().frame(height: 140).card(padding: Space.m)
-            if !store.live.stations.isEmpty { StationsCard() }
-            if let s = store.live.charge.extra.suggested, !store.bandsDismissed {
-                BandSuggestionCard(s: s).transition(.opacity)
-            } else if let s = store.live.charge.extra.suggestedSettings, !store.bandsDismissed {
-                SettingsSuggestionCard(s: s).transition(.opacity)
-            }
-            SegmentBar(items: Tab.allCases, selection: tab, title: \.rawValue, symbol: { $0.symbol }, shortcuts: true) { tab = $0 }
-            Group {
-                switch tab {
-                case .chart: ChartCard()
-                case .stats: VStack(spacing: Space.m) { StatsCard(); PeakLoadCard() }
-                case .charge: ChargeCard()
+            CamerasRow(dir: store.dir)
+            VStack(spacing: Space.m) {
+                DetailsHeader(open: $detailsOpen)
+                if open {
+                    LiveEnergyStrip(dir: store.dir)   // Live on home Wi-Fi (LiveLAN.swift); hidden without livelan
+                    ReadinessCard()
+                    if !store.live.stations.isEmpty { StationsCard() }
+                    if let s = store.live.charge.extra.suggested, !store.bandsDismissed {
+                        BandSuggestionCard(s: s).transition(.opacity)
+                    } else if let s = store.live.charge.extra.suggestedSettings, !store.bandsDismissed {
+                        SettingsSuggestionCard(s: s).transition(.opacity)
+                    }
+                    SegmentBar(items: Tab.allCases, selection: tab, title: \.rawValue, symbol: { $0.symbol }, shortcuts: true) { tab = $0 }
+                    Group {
+                        switch tab {
+                        case .chart: ChartCard()
+                        case .stats: VStack(spacing: Space.m) { StatsCard(); PeakLoadCard() }
+                        case .charge: ChargeCard()
+                        }
+                    }
+                    .frame(minHeight: 196, alignment: .top)
+                    .transition(.opacity)
+                    .animation(.snappy(duration: 0.25), value: tab)
                 }
             }
-            .frame(minHeight: 196, alignment: .top)
-            .transition(.opacity)
-            .animation(.snappy(duration: 0.25), value: tab)
             FooterView()
         }
         .padding(Space.l)
         .animation(.spring(response: 0.45, dampingFraction: 0.85), value: store.live.airAlert?.isRed)
         .animation(.easeInOut(duration: 0.3), value: store.live.airAlert?.isYellow)
+        .animation(.snappy(duration: 0.3), value: open)
     }
 }
 
@@ -764,7 +770,7 @@ struct HeroView: View {
                             .help("Напруга в мережі. Червоний < 130 В, помаранчевий < 160, жовтий < 200, зелений — норма")
                             .copyable(l.voltage.map { "\(Int($0.rounded())) В" } ?? "—")
                         HStack(spacing: 6) {
-                            if let f = l.frequency, f > 1 { Text(String(format: "%.2f Гц", f)) }
+                            if let f = l.frequency, f > 1 { Text(Fmt.ukf("%.2f Гц", f)) }
                             if l.phases.count > 1 {
                                 Text(l.phases.map { "\($0.0) \(Int($0.1))" }.joined(separator: " · "))
                             }
@@ -792,7 +798,7 @@ struct HeroView: View {
     func ringHelp(_ l: Live) -> String {
         var p = ["Заряд батареї"]
         if let k = l.insights.health?.capacityKWh ?? l.batteryKWh, let s = l.soc {
-            p.append(String(format: "≈ %.1f з %.1f кВт·год", k * s / 100, k))
+            p.append(Fmt.ukf("≈ %.1f з %.1f кВт·год", k * s / 100, k))
         }
         if let p0 = l.batteryPower, abs(p0) >= 30 { p.append(p0 < 0 ? "заряджається \(Fmt.power(-p0))" : "віддає \(Fmt.power(p0))") }
         return p.joined(separator: " · ")
@@ -831,6 +837,8 @@ struct BatteryRing: View {
     let hoursLeft: Double?
     var animate = true
     var eta: (duration: String, at: String, estimated: Bool)? = nil   // while charging: time to 100 %
+    var size: CGFloat = 80
+    var caption = true            // the hero shows power and ETA itself
 
     var body: some View {
         let frac = min(1, max(0, (soc ?? 0) / 100))
@@ -838,32 +846,33 @@ struct BatteryRing: View {
         let c = Palette.soc(soc)
         VStack(spacing: Space.xs) {
             ZStack {
-                Circle().stroke(Palette.track, lineWidth: 8)
+                Circle().stroke(Palette.track, lineWidth: size / 10)
                 Circle()
                     .trim(from: 0, to: frac)
                     .stroke(AngularGradient(colors: [c.opacity(0.55), c], center: .center,
                                             startAngle: .degrees(0), endAngle: .degrees(360 * frac)),
-                            style: StrokeStyle(lineWidth: 8, lineCap: .round))
+                            style: StrokeStyle(lineWidth: size / 10, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                     .shadow(color: c.opacity(0.35), radius: 5)
                     .animation(.spring(duration: 0.8), value: frac)
                 HStack(alignment: .firstTextBaseline, spacing: 1) {
                     Text(soc.map { "\(Int($0.rounded()))" } ?? "—")
-                        .font(Typo.number(26)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+                        .font(Typo.number(size * 0.33)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
                         .contentTransition(.numericText(value: soc ?? 0))
-                    Text("%").font(Typo.number(12, .medium)).foregroundStyle(.secondary)
+                    Text("%").font(Typo.number(size * 0.15, .medium)).foregroundStyle(.secondary)
                 }
                 if charging {
                     Image(systemName: "bolt.fill").font(.system(size: 9, weight: .bold))
                         .foregroundStyle(.white).padding(4)
                         .background(Circle().fill(Palette.battery.gradient))
                         .overlay(Circle().strokeBorder(.white.opacity(0.6), lineWidth: 1))
-                        .offset(x: 29, y: -29)
+                        .offset(x: size * 0.36, y: -size * 0.36)
                         .transition(.scale.combined(with: .opacity))
                 }
             }
-            .frame(width: 80, height: 80)
+            .frame(width: size, height: size)
             .padding(.bottom, 2)
+            if caption {
             Text(charging ? "Заряд \(Fmt.power(power))" : discharging ? "Розряд \(Fmt.power(power))" : "Батарея")
                 .font(.caption.weight(.medium)).foregroundStyle(.secondary).monospacedDigit()
                 .contentTransition(.numericText())
@@ -878,6 +887,7 @@ struct BatteryRing: View {
             } else if let h = hoursLeft {
                 Text("≈ \(Fmt.duration(h * 3600))").font(.caption2).foregroundStyle(.tertiary).monospacedDigit()
                     .help("Приблизно на стільки вистачить батареї")
+            }
             }
         }
         .animation(.smooth(duration: 0.4), value: soc)
@@ -1502,7 +1512,7 @@ struct StatsCard: View {
                     energy("З батареї", d["DailyDischargingEnergy"], Palette.teal, "arrow.up.circle.fill")
                 }
                 if let pv = d["PVDailyPowerGenerationActive"] ?? d["DailyActiveProduction"], pv > 0.05 {
-                    Label("Сонце сьогодні \(String(format: "%.1f", pv)) кВт·год", systemImage: "sun.max.fill")
+                    Label("Сонце сьогодні \(Fmt.ukf("%.1f", pv)) кВт·год", systemImage: "sun.max.fill")
                         .font(.caption).foregroundStyle(.secondary).symbolRenderingMode(.multicolor)
                 }
             }
@@ -1558,7 +1568,7 @@ struct StatsCard: View {
             Image(systemName: symbol).font(.system(size: 11, weight: .semibold)).foregroundStyle(c)
                 .help(Self.explain[title] ?? "")
                 .accessibilityHidden(true)
-            Text(v.map { String(format: $0 >= 100 ? "%.0f" : "%.1f", $0) } ?? "—")
+            Text(v.map { Fmt.ukf($0 >= 100 ? "%.0f" : "%.1f", $0) } ?? "—")
                 .font(Typo.number(17)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
                 .contentTransition(.numericText(value: v ?? 0))
                 .lineLimit(1).minimumScaleFactor(0.7)
@@ -1790,26 +1800,16 @@ struct FooterView: View {
 
     var body: some View {
         VStack(spacing: Space.s) {
-            if let w = warning {
-                HStack(alignment: .center, spacing: Space.s) {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Palette.orange).symbolRenderingMode(.hierarchical)
-                    Text(w).font(.caption).lineLimit(3).fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                }
-                .padding(Space.m)
-                .background(RoundedRectangle(cornerRadius: Radius.inner + 2, style: .continuous).fill(Palette.orange.opacity(0.14)))
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
             if let a = store.live.airAlert, !a.isRed, !a.isYellow {
                 AlertQuietRow(alert: a)
             }
             BotRow()
             SystemStatusRow()
         }
-        .animation(.easeInOut(duration: 0.25), value: warning)
     }
 
-    var warning: String? {
+    /// Server, mirror or inverter trouble: shown at the top (AttentionStrip), never only at the bottom.
+    @MainActor static func warning(_ store: Store) -> String? {
         let l = store.live
         var parts: [String] = []
         if let p = store.setupProblem { return p }
