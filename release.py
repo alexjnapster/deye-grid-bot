@@ -26,7 +26,7 @@ sys.path.insert(0, str(BOT / "cloud"))
 import mirror  # noqa: E402  (the existing Mac->server link: ssh, code_files, push)
 MAC_ONLY = set(getattr(mirror, "HOME_ONLY", ())) | {"hubcast.py", "livelan.py"}   # Mac-side services: never server bot code
 mirror.HOME_ONLY = set(getattr(mirror, "HOME_ONLY", ())) | MAC_ONLY                  # so code_files()/push never ship them either
-MAC_ONLY_TESTS = {"test_livelan.py", "test_tv_agent.py", "test_release_pi.py", "test_orangepi_home.py", "test_watchdog.py", "test_camrelay.py"}                                                  # need a Mac-only module: not run on the server
+MAC_ONLY_TESTS = {"test_livelan.py", "test_tv_agent.py", "test_release_pi.py", "test_orangepi_home.py", "test_watchdog.py", "test_camrelay.py", "test_release_tv.py", "test_release_nightly.py", "test_release_guard.py"}                                                  # need a Mac-only module: not run on the server
 import tempfile  # noqa: E402
 
 PY = str(BOT / ".venv/bin/python") if (BOT / ".venv/bin/python").exists() else sys.executable
@@ -36,7 +36,7 @@ REL_DIR = BOT / ".release"            # what the Mac's Hub page server reads (hu
 BACKUPS = BOT / "releases"            # Mac-side copies of the installed widget and Hub page, last 8
 APP = Path.home() / "Applications/Deye Energy.app"
 UID = os.getuid()
-TESTS_FAST = ["test_bot.py", "test_features.py", "test_stations.py", "test_charge_now.py", "test_safeguards.py", "test_livelan.py", "test_tv_agent.py", "test_release_pi.py", "test_orangepi_home.py", "test_watchdog.py", "test_charge_presets.py", "test_charging_rule.py", "test_fast_climb.py", "test_night_watch.py", "test_camrelay.py", "test_climb_rules.py", "test_pause_visible.py", "test_charge_now_step.py", "test_restart_return.py", "test_tg_design.py"]   # each run only if it exists
+TESTS_FAST = ["test_bot.py", "test_features.py", "test_stations.py", "test_charge_now.py", "test_safeguards.py", "test_livelan.py", "test_tv_agent.py", "test_release_pi.py", "test_orangepi_home.py", "test_watchdog.py", "test_charge_presets.py", "test_charging_rule.py", "test_fast_climb.py", "test_night_watch.py", "test_camrelay.py", "test_climb_rules.py", "test_pause_visible.py", "test_charge_now_step.py", "test_restart_return.py", "test_tg_design.py", "test_fast_mode.py", "test_grid_sense.py", "test_rounds.py", "test_release_tv.py", "test_release_nightly.py", "test_release_guard.py"]   # each run only if it exists
 TV_PKGS = {"com.deye.tvdash": "tvapp/dom-energia.apk",
            "dev.luma.tv.local": "screens/luma-tv/luma-tv-local/dist/luma-tv.apk",
            "dev.luma.proj": "screens/luma-tv/projector-app/dist/luma-proj.apk"}
@@ -346,11 +346,16 @@ def deploy_nightly() -> None:
         if r.returncode:
             say("⚠ nightly: tarball not sent: " + (r.stderr or b"").decode(errors="replace")[-300:])
             return
-        rd = mirror.rdir()
-        r = mirror.ssh(f"cd {rd}/cloud && ch=0; for u in deye-nightly.service deye-nightly.timer; do "
+        # the units go from the release itself: the mirror's code push carries .service but not .timer files
+        units = io.BytesIO()
+        with tarfile.open(fileobj=units, mode="w") as t:
+            for u in ("deye-nightly.service", "deye-nightly.timer"):
+                t.add(SRC / "cloud" / u, arcname=u)
+        r = mirror.ssh(f"d=$(mktemp -d) && cd $d && tar -x && ch=0; for u in deye-nightly.service deye-nightly.timer; do "
                        f"cmp -s $u /etc/systemd/system/$u || {{ sudo -n install -m 644 $u /etc/systemd/system/$u && ch=1; }}; done; "
+                       f"cd / && rm -rf $d; "
                        f"[ $ch = 1 ] && sudo -n systemctl daemon-reload; sudo -n systemctl enable -q --now deye-nightly.timer; "
-                       f"echo timer=$(systemctl is-active deye-nightly.timer) changed=$ch", timeout=60)
+                       f"echo timer=$(systemctl is-active deye-nightly.timer) changed=$ch", data=units.getvalue(), timeout=60)
         out = (r.stdout or b"").decode(errors="replace").strip()
         if "timer=active" in out:
             ok(f"nightly: tarball sent ({len(tgz) // 1024} KB), server timer active" + (" (units updated)" if "changed=1" in out else ""))
@@ -577,12 +582,74 @@ def check_public(files: list[str]) -> None:
     ok(f"secret check: {len(files)} changed file(s) clean")
 
 
+GITHUB_REPO = "alexjnapster/deye-grid-bot"   # private backup of main + release tags (owner's choice 2026-12-18)
+
+
+def push_github(ver: str) -> str:
+    """Best effort after a good release: push main and the tags, only to a PRIVATE repo. Never blocks a release."""
+    if run(["git", "remote", "get-url", "origin"], check=False, quiet=True).returncode:
+        return "GitHub: no origin remote, skipped"
+    gh = shutil.which("gh") or next((p for p in ("/opt/homebrew/bin/gh", "/usr/local/bin/gh") if Path(p).exists()), None)
+    if not gh:
+        return "GitHub: gh not installed, skipped (brew install gh; gh auth login; gh auth setup-git)"
+    priv = run([gh, "api", f"repos/{GITHUB_REPO}", "--jq", ".private"], check=False, quiet=True, timeout=30)
+    if priv.stdout.strip() != "true":
+        return "GitHub: NOT pushed, the repo is not private (or gh is not signed in)"
+    r = run(["git", "push", "-q", "origin", "main", "--tags"], check=False, quiet=True, timeout=180)
+    return f"GitHub: main and v{ver} pushed" if r.returncode == 0 else "GitHub: push failed: " + (r.stderr.strip().splitlines() or ["?"])[-1]
+
+
+LOCK = BOT / ".git" / "release.lock"
+GUARD = """#!/bin/sh
+# installed by release.py: no commit or merge on main while ./release.sh runs (2026-12-18: two merges landed mid-run)
+[ -n "$DEYE_RELEASE" ] && exit 0
+lock="$(git rev-parse --git-common-dir)/release.lock"
+[ -f "$lock" ] || exit 0
+[ "$(git branch --show-current)" = main ] || exit 0
+pid=$(head -1 "$lock" 2>/dev/null)
+kill -0 "$pid" 2>/dev/null || exit 0
+echo "release in progress ($(sed -n 2p "$lock")): wait for it to finish, then commit/merge on main" >&2
+exit 1
+"""
+
+
+def guard_main() -> None:
+    """Take the release lock and install the hooks that refuse other commits/merges on main meanwhile."""
+    hooks = BOT / ".git" / "hooks"
+    hooks.mkdir(exist_ok=True)
+    for h in ("pre-commit", "pre-merge-commit"):
+        f = hooks / h
+        if not f.exists() or "installed by release.py" in f.read_text(errors="replace"):
+            f.write_text(GUARD)
+            f.chmod(0o755)
+    LOCK.write_text(f"{os.getpid()}\n{dt.datetime.now():%H:%M} by release.py\n")
+    os.environ["DEYE_RELEASE"] = "1"      # our own commit/tag pass the hook
+
+
+def unguard_main() -> None:
+    LOCK.unlink(missing_ok=True)
+
+
+def main_moved(head0: str) -> str:
+    """Empty when HEAD is still the commit the release tested, else what landed meanwhile."""
+    g = lambda *a: run(["git", *a], cwd=BOT).stdout.strip()
+    now = g("rev-parse", "HEAD")
+    return "" if now == head0 else g("log", "--oneline", f"{head0}..{now}") or now
+
+
 def ship(args: list[str], rollback_to: str | None = None) -> None:
     full, tv, dry, force = "--full" in args, "--tv" in args, "--dry-run" in args, "--force" in args
     hold = [args[i + 1].rstrip("/") for i, a in enumerate(args[:-1]) if a == "--hold"]   # paths left out, still being edited
     held = lambda f: any(f == h or f.startswith(h + "/") for h in hold)
     if not (BOT / ".git").exists():
         die("not a git repo")
+    known = {"--full", "--tv", "--dry-run", "--force", "--no-pi", "--restart-hub", "--hold"}
+    bad = [a for i, a in enumerate(args) if a.startswith("-") and a not in known and not (i and args[i - 1] == "--hold")]
+    if bad:
+        die("unknown option " + ", ".join(bad) + " (./release.sh --help); nothing was done")
+    if not dry:
+        guard_main()
+    head0 = run(["git", "rev-parse", "HEAD"], cwd=BOT).stdout.strip()
     prev_tag = tags()[0] if tags() else ""
     prev = current()
     pend = [f for f in pending() if not held(f)]
@@ -626,6 +693,9 @@ def ship(args: list[str], rollback_to: str | None = None) -> None:
         cleanup()
         return
 
+    moved = main_moved(head0) if not rollback_to else ""
+    if moved:
+        die("main moved while this release was tested (not shipped; run it again):\n" + moved)
     ver = next_version()
     backup(prev)
     VERSION.write_text(ver + "\n")
@@ -681,6 +751,10 @@ def ship(args: list[str], rollback_to: str | None = None) -> None:
         telegram(f"⚠️ Оновлення {ver} не пройшло перевірку, система сама повернулася до {prev_tag[1:]}. Нічого робити не треба.")
         sys.exit(1)
     cleanup()
+    try:
+        say(push_github(ver))
+    except Exception as e:   # best effort: the release is already live
+        say(f"GitHub: skipped ({type(e).__name__})")
     notes = release_tv() if tv else []
     s = status(quiet=True)
     same = all(v == ver for k, v in s.items() if k in ("server", "server page", "widget", *hub_keys()))
@@ -702,6 +776,9 @@ def status(quiet=False) -> dict:
     for name, ip in hubs:
         if name == "Hub (Mac)" and mac_hub_parked():
             s[name] = "parked (the Pi casts)"
+            continue
+        if name == "Hub (Pi)" and not pi_enabled("deye-home-hubcast"):
+            s[name] = "off (the Mac casts; Pi caster disabled on purpose)"
             continue
         try:
             tok = (BOT / "hub_token.txt").read_text().strip()
@@ -741,6 +818,9 @@ def main(argv: list[str]) -> None:
     global NO_PI
     os.chdir(BOT)
     NO_PI = "--no-pi" in argv
+    if any(a in ("-h", "--help", "help") for a in argv):     # 2026-12-18: "--help" used to start a real release
+        say(__doc__)
+        return
     cmd = argv[0] if argv and not argv[0].startswith("-") else "ship"
     if cmd == "status":
         status()
@@ -760,9 +840,15 @@ def main(argv: list[str]) -> None:
         if target not in ts:
             die(f"no release {target[1:]} (see ./release.sh list)")
         say(f"Rolling everything back to {target[1:]}")
-        ship(argv[1:], rollback_to=target)
+        try:
+            ship(argv[1:], rollback_to=target)
+        finally:
+            unguard_main()
     elif cmd == "ship":
-        ship(argv)
+        try:
+            ship(argv)
+        finally:
+            unguard_main()
     else:
         say(__doc__)
 

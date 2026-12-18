@@ -342,7 +342,8 @@ class Stations:
             return [u for u in self.units if u["brand"] == "Anker"]   # mid-write: keep the last good ones
         if data.get("error"):
             self.error = f"Anker: {data['error']}"[:200]
-        return [anker_unit(d, now, max_age=600) for d in data.get("devices", [])]
+        # slow snapshots come every ~8 min (anker_wanted.py): allow one missed snapshot before "offline"
+        return [anker_unit(d, now, max_age=1200) for d in data.get("devices", [])]
 
     async def refresh(self, now: Optional[float] = None) -> List[Dict[str, Any]]:
         now = now or time.time()

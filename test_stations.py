@@ -115,3 +115,29 @@ def test_disabled_without_config(tmp_path):
 def test_fmt_minutes():
     t = TEXTS["uk"]
     assert fmt_minutes(125, t) == "2 год 5 хв" and fmt_minutes(60, t) == "1 год" and fmt_minutes(0.2, t) == "1 хв"
+
+
+def test_idle_station_with_unchanged_values_stays_online(monkeypatch):
+    """A full, idle F3800 sends the same values every time; each new message must still count as fresh."""
+    import importlib.util, sys, types
+    from pathlib import Path
+    stubs = {"aiohttp": {"ClientSession": object}, "dotenv": {"load_dotenv": lambda *a, **k: None},
+             "anker_solix_api": {}, "anker_solix_api.api": {"AnkerSolixApi": object},
+             "anker_solix_api.mqtt_factory": {"SolixMqttDeviceFactory": object}}
+    for name, attrs in stubs.items():   # fresh stand-ins, put back after the test; real modules stay untouched
+        m = types.ModuleType(name)
+        m.__dict__.update(attrs)
+        monkeypatch.setitem(sys.modules, name, m)
+    spec = importlib.util.spec_from_file_location("_anker_reader_t", Path(__file__).with_name("anker_reader.py"))
+    ar = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ar)
+    api = types.SimpleNamespace(devices={"F1": {"alias": "F3800", "mqtt_data": {"battery_soc": 100, "last_update": "1"}}})
+    seen = {}
+    clock = [1000.0]
+    monkeypatch.setattr(ar.time, "time", lambda: clock[0])
+    assert ar.describe(api, ["F1"], seen)[0]["updated"] == 1000.0
+    clock[0] = 1500.0
+    api.devices["F1"]["mqtt_data"]["last_update"] = "2"        # new message, same values
+    assert ar.describe(api, ["F1"], seen)[0]["updated"] == 1500.0
+    clock[0] = 1600.0                                          # no new message
+    assert ar.describe(api, ["F1"], seen)[0]["updated"] == 1500.0

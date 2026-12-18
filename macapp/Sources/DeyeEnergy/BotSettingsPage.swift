@@ -32,6 +32,11 @@ struct BotSettingsPage: View {
                         .font(.caption2).foregroundStyle(.tertiary).monospacedDigit()
                         .frame(maxWidth: .infinity, alignment: .center)
                 }
+                // NEPTUN credit: here only, not on alert screens (owner 2026-12-18, knowing its terms ask for it by the data)
+                Link("Дані про загрози частково: NEPTUN (neptun.in.ua), неофіційно",
+                     destination: URL(string: "https://neptun.in.ua/")!)
+                    .font(.caption2).foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity, alignment: .center)
             } else {
                 EmptyState(missing: store.botSettingsMissing)
             }

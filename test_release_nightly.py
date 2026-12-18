@@ -29,6 +29,9 @@ def test_sends_tarball_and_enables_timer(tmp_path, monkeypatch):
     release.deploy_nightly()
     assert "src.tgz" in calls[0][0] and calls[0][1][:2] == b"\x1f\x8b"     # a gzip of git archive HEAD
     assert "enable -q --now deye-nightly.timer" in calls[1][0]
+    import io, tarfile                                                 # the units travel with the command
+    names = tarfile.open(fileobj=io.BytesIO(calls[1][1])).getnames()
+    assert sorted(names) == ["deye-nightly.service", "deye-nightly.timer"]
     assert said and said[-1].startswith("nightly: tarball sent") and "units updated" in said[-1]
 
 

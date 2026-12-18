@@ -162,12 +162,16 @@ struct AirAlert: Equatable, Sendable {
         var km: Double?
         var heading: Double?        // degrees, 0 = north
         var headingText: String?    // when the bot gives a word instead of a number
+        var toward = false          // heading at Dnipro (±30°)
+        var etaMin: Int?            // minutes to Dnipro at its speed, when heading at us
 
         init?(_ any: Any?) {
             guard let d = any as? [String: Any] else { return nil }
             type = (d["type"] as? String ?? "").lowercased()
             text = (d["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             km = num(d["km"]).flatMap { $0 >= 0 && $0 < 100_000 ? $0 : nil }
+            toward = d["toward"] as? Bool ?? false
+            etaMin = num(d["eta_min"]).flatMap { $0 >= 0 && $0 < 24 * 60 ? Int($0.rounded()) : nil }
             if let h = num(d["heading"]) { heading = h.truncatingRemainder(dividingBy: 360) }
             else if let h = d["heading"] as? String {
                 let t = h.trimmingCharacters(in: .whitespaces)

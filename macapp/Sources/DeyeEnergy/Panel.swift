@@ -562,7 +562,7 @@ struct TrackRow: View {
                 .lineLimit(2).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: Space.s)
             if let km = track.km {
-                Text("~\(Int(km.rounded())) км")
+                Text("~\(Int(km.rounded())) км" + (track.toward ? (track.etaMin.map { " · ≈\($0) хв" } ?? " · на нас") : ""))
                     .font(.caption.weight(.semibold)).monospacedDigit().foregroundStyle(.white)
             }
             if let h = track.heading {
@@ -589,7 +589,8 @@ struct AlertQuietRow: View {
         HStack(spacing: Space.s) {
             Image(systemName: "checkmark.shield.fill").foregroundStyle(Palette.green).symbolRenderingMode(.hierarchical)
                 .accessibilityHidden(true)
-            Text(alert.place.isEmpty ? "Тривоги немає" : "Тривоги немає · \(alert.place)")
+            // old data never reads as «no alert» (owner 2026-12-18): past 3 min it says so
+            Text(alert.staleNote ?? (alert.place.isEmpty ? "Тривоги немає" : "Тривоги немає · \(alert.place)"))
                 .font(.caption.weight(.medium))
             Spacer(minLength: Space.s)
             if let e = alert.error {
