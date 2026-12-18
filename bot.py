@@ -2052,6 +2052,15 @@ class GridBot:
             nxt = self.schedule_next()
             if nxt:
                 lines.append(nxt)
+            self._relay_wait = None
+            if changed == "on" and grid_unusable(r) == "relay":
+                # voltage is back but the inverter keeps its relay open (Dec 16/18: 150-190 V): the house is still
+                # on the battery. Say so now, and say again when it really connects (relay_tick).
+                self._relay_wait = at
+                lines.append(("⚠️ Інвертор ще не під'єднався до мережі (реле розімкнене): будинок поки живе від батареї. "
+                              "Напишу, коли під'єднається." if self.cfg.lang == "uk" else
+                              "⚠️ The inverter has not connected to the grid yet (relay open): the house still runs on "
+                              "the battery. I'll say when it connects."))
             msg = head + "\n" + " · ".join(sub) + "".join("\n" + x for x in lines)
             self.state.battery_alerted = []
             self.state.volt_alert = self.state.volt_pending = None
@@ -2061,6 +2070,7 @@ class GridBot:
             if outage_decision:
                 await self.apply_charge(context, outage_decision)
             return
+        await self.relay_tick(context, r, v, now)
         await self.flicker_settle(context, now)
         await self.release_night(context)
         await self.check_pause_end(context)
@@ -2286,6 +2296,23 @@ class GridBot:
         if getattr(r, "alarm", False):
             why += " · інвертор у стані аварії" if uk else " · the inverter reports an alarm"
         return {"ok": False, "reason": bad or "not_charging", "text": why, "soc": b.soc}
+
+    async def relay_tick(self, context, r: Reading, v: float, now: float) -> None:
+        """After «світло з'явилося» with the relay open: one quiet line when the inverter really connects."""
+        at = getattr(self, "_relay_wait", None)
+        if not at:
+            return
+        if self.state.grid != "on":
+            self._relay_wait = None
+            return
+        if grid_unusable(r) is None:
+            self._relay_wait = None
+            uk = self.cfg.lang == "uk"
+            await self.broadcast(context, (f"🔌 Інвертор під'єднався до мережі ({self.fmt_v(v)}), через "
+                                           f"{fmt_duration(now - at, self.t)} після появи світла" if uk else
+                                           f"🔌 The inverter connected to the grid ({self.fmt_v(v)}), "
+                                           f"{fmt_duration(now - at, self.t)} after the power came back"),
+                                 kind="grid", silent=True)
 
     async def check_charging(self, context, r: Reading, v: float, now: float) -> None:
         """Warn the owner once when the grid is back but the battery still isn't charging after a few minutes,
@@ -4345,7 +4372,11 @@ class GridBot:
             if self.state.grid == "off":                      # already on battery: say how long is left
                 text = f"Батареї вистачить ще на ≈ {d}" if uk else f"Battery lasts ≈ {d} more"
             else:
-                text = f"Якщо світло зникне зараз: ≈ {d}" if uk else f"If the grid drops now: ≈ {d}"
+                if grid_unusable(r) == "relay":           # voltage there, but the house still runs on the battery
+                    text = (f"Інвертор не під'єднався до мережі, батарея: ≈ {d}" if uk else
+                            f"The inverter is not on the grid, battery lasts ≈ {d}")
+                else:
+                    text = f"Якщо світло зникне зараз: ≈ {d}" if uk else f"If the grid drops now: ≈ {d}"
         return {"hours": round(h, 1) if h is not None else None, "text": text, "soc": b.soc,
                 "usable_kwh": round(usable, 2), "basis": basis, "house_off": ho,
                 "if_on_hours": round(on_secs / 3600, 1) if ho and on_secs else None,
