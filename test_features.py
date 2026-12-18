@@ -2772,5 +2772,26 @@ def test_grid_back_with_relay_closed_has_no_relay_caveat(server, tmp_path):
             ctx.tasks.clear()
         assert b.state.grid == "on" and ctx.bot.sent
         assert not any("під'єднався" in t for _, t in ctx.bot.sent)
+
+
+def test_status_says_what_the_battery_has_by_a_planned_cut(server, tmp_path):
+    """Dec 18: «повна ≈ 18:00» while the schedule cuts the power at 16:30 promised a full battery it won't get."""
+    async def go():
+        b = _bot(server, tmp_path)
+        b.state.grid = "on"
+        r = _reading(205, soc=31, batt=-1600, relay="Pull-in")
+        now = time.time()
+        b.charge_forecast = lambda *a, **k: {"at": now + 4 * 3600, "target": 100, "basis": "pace", "text": "x"}
+        b.next_outage = lambda: (now + 2 * 3600, now + 6 * 3600)
+        cut = b.soc_before_cut(r)
+        assert cut and 60 <= cut["soc"] <= 70 and cut["at"] == now + 2 * 3600     # halfway: 31 -> 100 ≈ 65 %
+        line = b.status_line(r)
+        assert f"≈ {cut['soc']}% до відключення о {b.clock(now + 2 * 3600)}" in line and "повна ≈" not in line
+        b.next_outage = lambda: (now + 5 * 3600, now + 7 * 3600)             # the cut after full: as before
+        assert b.soc_before_cut(r) is None and "повна ≈" in b.status_line(r)
+        b.next_outage = lambda: None
+        assert b.soc_before_cut(r) is None
+        b.state.grid = "off"
+        assert b.soc_before_cut(r) is None
         await b.deye.close()
     asyncio.run(go())

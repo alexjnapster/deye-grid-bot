@@ -1532,7 +1532,12 @@ class GridBot:
             fc = self.charge_forecast(r)           # owner's pick 9: to the preset target at this pace (an estimate)
         except Exception as e:
             log.debug("charge forecast: %s", e)
-        if fc and fc.get("at") and fc.get("basis") != "reached":
+        cut = self.soc_before_cut(r, fc) if fc else None
+        if cut:                                        # a planned cut comes before full: what the battery will have
+            full = (f"≈ {cut['soc']}% до відключення о {self.clock(cut['at'])}" if cfg.lang == "uk" else
+                    f"≈ {cut['soc']}% by the outage at {self.clock(cut['at'])}")
+            charge = f"{charge} · {full}" if charge else full
+        elif fc and fc.get("at") and fc.get("basis") != "reached":
             tgt = int(fc.get("target") or 100)
             full = (((f"повна ≈ {self.clock(fc['at'])}") if tgt >= 100 else f"{tgt}% ≈ {self.clock(fc['at'])}")
                     if cfg.lang == "uk" else
@@ -1641,6 +1646,27 @@ class GridBot:
         t = self.t
         return self.status_line(r) + "\n" + t["dash_caption"].format(t=datetime.now(self.cfg.tz).strftime("%H:%M"))
 
+    def soc_before_cut(self, r: Reading | None, fc: dict | None = None) -> dict | None:
+        """While charging: when a planned outage starts before the battery reaches its target, the SOC it will have
+        then («≈ 85% до відключення о 16:30»), so «повна ≈ 18:00» doesn't promise a full battery that the cut
+        will interrupt. A straight line from now to the forecast (an estimate, like the forecast itself)."""
+        if r is None or self.state.grid != "on":
+            return None
+        try:
+            fc = fc or self.charge_forecast(r)
+            out = self.next_outage()
+        except Exception:
+            return None
+        if not fc or not fc.get("at") or fc.get("basis") == "reached" or not out:
+            return None
+        b = battery_info(r, self.cfg)
+        now, start, done = time.time(), float(out[0]), float(fc["at"])
+        if b.soc is None or not (now < start < done):
+            return None
+        tgt = float(fc.get("target") or 100)
+        soc = b.soc + (tgt - b.soc) * (start - now) / (done - now)
+        return {"at": start, "soc": int(round(min(tgt, max(b.soc, soc)))), "target": int(tgt)}
+
     def status_line(self, r: Reading) -> str:
         """One glance: light now and since when, battery, how long it lasts or time to full, next outage."""
         c = self.card_data(r)
@@ -1668,7 +1694,11 @@ class GridBot:
                     fc = self.charge_forecast(r)
                 except Exception:
                     pass
-                if fc and fc.get("at") and fc.get("basis") != "reached":
+                cut = self.soc_before_cut(r, fc)
+                if cut:                                  # the planned cut comes first: say what the battery will have
+                    b += (f" · ≈ {cut['soc']}% до відключення о {self.clock(cut['at'])}" if uk else
+                          f" · ≈ {cut['soc']}% by the outage at {self.clock(cut['at'])}")
+                elif fc and fc.get("at") and fc.get("basis") != "reached":
                     tgt = int(fc.get("target") or 100)
                     b += ((" · повна ≈ " if tgt >= 100 else f" · {tgt}% ≈ ") if uk else
                           (" · full ≈ " if tgt >= 100 else f" · {tgt}% ≈ ")) + self.clock(fc["at"])
@@ -1841,6 +1871,7 @@ class GridBot:
                   "hold_minutes": cfg.charge_hold_minutes, "bands": cfg.charge_bands,
                   "eta_full": d.get("eta_full"),
                   "eta": self.charge_forecast(r),          # owner's pick 9: to the preset target (else 100 %)
+                  "before_cut": self.soc_before_cut(r) if r else None,   # {at, soc, target}: a cut comes first
                   # the rule actually in force (the old voltage bands are not used while CHARGE_UP_VOLTS is set)
                   "rules": {"up": cfg.charge_up_volts, "floor": cfg.charge_floor_volts, "hard": cfg.charge_hard_volts,
                             "start": max(5, int(cfg.charge_min_amps or 0)), "step": cfg.charge_step_amps or 5,
