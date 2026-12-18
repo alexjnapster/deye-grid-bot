@@ -608,7 +608,7 @@ def test_max_a_charge_is_read_back_and_resent(server, tmp_path):
         b._verify_seq += 1
         await b.verify_max(ctx, 10, b._verify_seq)
         assert not b._max_verified["ok"] and b._applied_amps is None
-        assert "не прийняв Max A Charge = 10" in ctx.bot.sent[-1][1]
+        assert "не прийняв ліміт заряду 10 А" in ctx.bot.sent[-1][1]      # copy 2026-12-18: no "Max A Charge"
         # a failed command is retried on the next reading
         async def boom(sn, param, value):
             raise RuntimeError("Deye down")

@@ -334,15 +334,15 @@ TEXTS = {
         "btn_batt": "🔋 Батарея",
         "btn_more": "⋯ Ще",
         "btn_app": "✨ Застосунок",
-        "air_on": "🚨 <b>{k}</b> · {p}\nПрямуйте в укриття.",
+        "air_on": "🚨 <b>{k}</b> · {p}\n<b>Прямуйте в укриття.</b>",
         "btn_air_on": "🚨 Тривоги: увімкнено ✓", "btn_air_off": "🔕 Тривоги: вимкнено",
         "air_pref_on": "🚨 Сповіщення про повітряні тривоги в Дніпрі увімкнено для цього чату.",
         "air_pref_off": "🔕 Сповіщення про тривоги вимкнено для цього чату. Увімкнути знову: ⋯ Ще або /alerts on.",
         "air_group_owner": "У групі тривоги вмикає чи вимикає власник бота.",
         "air_not_set": "(Тривоги почнуть приходити, щойно власник підключить джерело.)",
         "air_threat": "Загроза: {x}",
-        "air_more": "⚠️ <b>Нова загроза</b>: {x}",
-        "air_off": "✅ <b>Відбій тривоги</b> · {p}\nТривала {d}.",
+        "air_more": "🚨 <b>Нова загроза</b>: {x}",
+        "air_off": "✅ <b>Відбій тривоги</b> · {p}\nТривала {d}",
         "air_now": "🚨 <b>{k}</b> · {p} з {s}",
         "btn_week": "📊 Підсумок тижня",
         "btn_weather": "🌤 Погода",
@@ -410,12 +410,12 @@ TEXTS = {
         "discharging": "⬇️ віддає {p}",
         "load": "🏠 будинок {p}",
         "left": "⏳ вистачить ≈ на {d}",
-        "low_batt": "🪫 <b>Батарея {soc}%</b>, світла немає вже {d}",
-        "batt_short": "⚠️ <b>Батареї може не вистачити</b> до {t}: при такому споживанні сяде ≈ о {e}",
-        "batt_ok_till": "✅ Батареї вистачить до {t}, коли за графіком повернеться світло",
-        "volt_low": "⚠️ <b>Низька напруга в мережі: {v}</b>",
-        "volt_high": "⚠️ <b>Висока напруга в мережі: {v}</b>",
-        "volt_ok": "✅ Напруга знову в нормі: {v}",
+        "low_batt": "🪫 <b>Батарея {soc}%</b>\nСвітла немає {d}",
+        "batt_short": "⚠️ <b>Може не вистачити</b>\nСяде ≈ {e}, світло о {t}\nПорада: /economy",
+        "batt_ok_till": "✅ Вистачить до світла о {t}",
+        "volt_low": "📶 <b>Низька напруга: {v}</b>",
+        "volt_high": "📶 <b>Висока напруга: {v}</b>",
+        "volt_ok": "✅ <b>Напруга в нормі</b> · {v}",
         "stats_title": "📊 <b>Статистика відключень</b>",
         "stats_line": "<b>{name}:</b> без світла {d}",
         "stats_count": " ({n} відкл., найдовше {l})",
@@ -507,7 +507,7 @@ TEXTS = {
         "data_time": "<i>Дані інвертора {d} тому · {t}</i>",
         "stale": "⚠️ Дані старі: інвертор не оновлювався {d}. Можливо, немає зв'язку з Deye Cloud.",
         "offline": "⚠️ Deye Cloud показує інвертор офлайн.",
-        "stale_alert": "⚠️ Немає свіжих даних від інвертора вже {d}. Сповіщення про світло можуть затримуватися.",
+        "stale_alert": "📡 <b>Немає даних {d}</b>\nСповіщення можуть запізнитися",
         "stale_ok": "✅ Дані від інвертора знову надходять.",
         "error": "❗ Не вдалося отримати дані з Deye Cloud: {e}",
         "start": "Привіт! Я надсилатиму сповіщення, коли світло з'являється і зникає.\nНатисніть «💡 Світло» або /voltage, щоб перевірити напругу зараз.\n/stop — вимкнути сповіщення.",
@@ -720,6 +720,41 @@ def num(x: float, d: int = 1, uk: bool = True) -> str:
     """A number for people: Ukrainian copy uses the decimal comma (design audit 2026-12-18 #2): 1,4 · 16,2 · 50."""
     s = f"{float(x):.{d}f}"
     return s.replace(".", ",") if uk else s
+
+
+_NBSP_UNITS = re.compile(r"(\d) (кВт·год|кВт|Вт|В|А|Гц|грн|год|хв|дн|°C|kWh|kW|W|V|A|Hz|h|min)(?![\w·])")
+
+
+def nbsp_units(text):
+    """Design audit 2026-12-18 §2.2: a number never splits from its unit at a line break (1,4 кВт, 203 В, 2 год 13 хв),
+    and «≈» keeps to its number. Applied to every text the bot sends to Telegram (TgBot), so the tests keep reading
+    plain spaces."""
+    if not isinstance(text, str) or not text:
+        return text
+    return _NBSP_UNITS.sub("\\1\u00a0\\2", text).replace("≈ ", "≈\u00a0")
+
+
+def tg_bot_class():
+    """telegram.ext.ExtBot that puts non-breaking spaces between numbers and units in every text and caption."""
+    from telegram.ext import ExtBot
+
+    class TgBot(ExtBot):
+        async def send_message(self, chat_id, text, *a, **kw):
+            return await super().send_message(chat_id, nbsp_units(text), *a, **kw)
+
+        async def edit_message_text(self, text, *a, **kw):
+            return await super().edit_message_text(nbsp_units(text), *a, **kw)
+
+        async def edit_message_caption(self, *a, **kw):
+            if "caption" in kw:
+                kw["caption"] = nbsp_units(kw["caption"])
+            return await super().edit_message_caption(*a, **kw)
+
+        async def send_photo(self, chat_id, photo, *a, **kw):
+            if "caption" in kw:
+                kw["caption"] = nbsp_units(kw["caption"])
+            return await super().send_photo(chat_id, photo, *a, **kw)
+    return TgBot
 
 
 def fmt_duration(seconds: float, t: dict) -> str:
@@ -2282,7 +2317,7 @@ class GridBot:
                          "restore": ("Початкові налаштування інвертора", "Original inverter settings"),
                          "CHARGE_NOW": ("⚡ Зарядити зараз", "⚡ Charge now"),
                          "CHARGE_RAMP": ("Почати зарядку з 5 А", "Restart charging from 5 A"),
-                         "MAX_CHARGE_CURRENT": ("Max A Charge", "Max A Charge"),
+                         "MAX_CHARGE_CURRENT": ("Ліміт заряду, А", "Max A Charge"),
                          "GRID_CHARGE_AMPS": ("Заряд від мережі, А", "Grid charge, A"),
                          "PEAK_SHAVING_W": ("Ліміт мережі, Вт", "Grid limit, W")}
 
@@ -3975,7 +4010,7 @@ class GridBot:
             return
         if abs(int(cur) - int(self._applied_amps)) >= 5:
             uk = self.cfg.lang == "uk"
-            msg = await self.pause_control(context, "manual", (f"Max A Charge на інверторі змінено вручну: {int(cur)} А "
+            msg = await self.pause_control(context, "manual", (f"Ліміт заряду на інверторі змінено вручну: {int(cur)} А "
                                                                f"(я ставив {self._applied_amps} А)" if uk else
                                                                f"Max A Charge was changed by hand: {int(cur)} A "
                                                                f"(I had set {self._applied_amps} A)"))
@@ -4558,6 +4593,10 @@ class GridBot:
             await self.backup_settings()
             if self.cfg.charge_setting == "max":
                 # the owner's choice (22:47): the ramp sets the battery's Max A Charge, the limit the inverter obeys
+                # a read-back of the previous value still running must stop now, not after this order (~6 s): it
+                # would read the new value and "resend" the old one (server log 2026-12-18 10:42: 10 A sent, then
+                # reverted to 5 A by the read-back of the earlier 5 A order)
+                self._verify_seq = getattr(self, "_verify_seq", 0) + 1
                 res = await self.deye.set_battery_param(sn, "MAX_CHARGE_CURRENT", int(d.amps))
                 try:                      # keep the grid charge current in step, so it never caps lower
                     await self.deye.set_grid_charge(sn, d.amps)
@@ -4677,7 +4716,7 @@ class GridBot:
         self._verify_pending = None
         self._max_verified = {"amps": amps, "at": time.time(), "ok": False}
         self._applied_amps = None                       # the next reading tries again
-        await self.notify_owners(context, ("⚠️ Інвертор не прийняв Max A Charge = {a} А (перевірив 3 рази). Спробую ще." if
+        await self.notify_owners(context, ("⚠️ Інвертор не прийняв ліміт заряду {a} А (перевірив 3 рази). Спробую ще." if
                                            self.cfg.lang == "uk" else
                                            "⚠️ The inverter did not take Max A Charge = {a} A (checked 3 times). Will retry.")
                                  .format(a=amps))
@@ -4740,7 +4779,7 @@ class GridBot:
             # 2026-12-17: an owner-visible setting is never raised by the bot itself: tell, change nothing
             log.info("Max charge current %s A is under the top band %s A: told the owner, nothing written", cur, want)
             uk = self.cfg.lang == "uk"
-            await self.notify_owners(context, (f"Max A Charge на інверторі {cur} А, нижче за верхній крок бота {want} А. "
+            await self.notify_owners(context, (f"Ліміт заряду на інверторі {cur} А, нижче за верхній крок бота {want} А. "
                                                f"Я нічого не змінював." if uk else
                                                f"Max A Charge on the inverter is {cur} A, under the bot's top step {want} A. "
                                                f"I changed nothing."), kind=None)
@@ -7672,7 +7711,12 @@ class GridBot:
         summary, sugg, src = self.review_local_text(facts), [], "local"
         if self.cfg.deepseek_key:
             try:
-                out = await self.review_llm(facts)
+                try:
+                    out = await self.review_llm(facts)
+                except ValueError as e:            # JSON mode now and then answers empty (log 2026-12-18 06:50)
+                    log.info("Nightly review LLM answered no JSON (%s): asking once more", e)
+                    await asyncio.sleep(getattr(self, "_review_retry_s", 10))
+                    out = await self.review_llm(facts)
                 if out and out.get("summary"):
                     summary, src = str(out["summary"])[:900], "deepseek"
                 sugg = self.clean_suggestions((out or {}).get("suggestions"))
@@ -8189,6 +8233,60 @@ class GridBot:
             text = self.t["error"].format(e=e)
         await update.effective_message.reply_html(text, reply_markup=self.keyboard(update.effective_chat.id))
 
+    SLOW_REPLY_S = 2.0
+
+    @staticmethod
+    def update_label(update) -> str:
+        """What was tapped or typed, for the timing log (never the text of a question)."""
+        q = getattr(update, "callback_query", None)
+        if q is not None:
+            return "button " + str(q.data or "")[:24]
+        m = getattr(update, "effective_message", None)
+        t = (getattr(m, "text", None) or "") if m is not None else ""
+        if t.startswith("/"):
+            return t.split()[0][:24]
+        labels = {v for lang in TEXTS.values() for k, v in lang.items() if k.startswith("btn") and isinstance(v, str)}
+        return "menu " + t if t in labels else "message"
+
+    async def _timing_start(self, update, context) -> None:
+        self._t_upd = getattr(self, "_t_upd", {})
+        uid = getattr(update, "update_id", None)
+        if uid is not None:
+            self._t_upd[uid] = time.monotonic()
+            if len(self._t_upd) > 500:
+                self._t_upd.clear()
+
+    async def _timing_end(self, update, context) -> None:
+        t0 = getattr(self, "_t_upd", {}).pop(getattr(update, "update_id", None), None)
+        if t0 is None:
+            return
+        ms = (time.monotonic() - t0) * 1000
+        times = self._reply_ms = (getattr(self, "_reply_ms", []) + [ms])[-200:]
+        if ms >= self.SLOW_REPLY_S * 1000:
+            log.info("Slow reply: %s took %.1f s", self.update_label(update), ms / 1000)
+        if len(times) % 50 == 0:
+            srt = sorted(times)
+            log.info("Reply times (last %d): median %.0f ms, 90%% %.0f ms, max %.0f ms", len(srt),
+                     srt[len(srt) // 2], srt[int(len(srt) * 0.9)], srt[-1])
+
+    def error_reply(self, err) -> tuple[str, str | None]:
+        """(log level, reply or None) for an error in a handler. Telegram's own hiccups (Bad Gateway, timeouts) are
+        one log line and a plain "tap again", a repeat tap ("message is not modified") is nothing; a real bug is
+        logged in full and the person gets a plain apology, never the raw English error (server log 2026-12-18:
+        «❗ Bad Gateway» was sent to the chat)."""
+        uk = self.cfg.lang == "uk"
+        name = type(err).__name__
+        msg = str(err).lower()
+        if name == "BadRequest" and ("not modified" in msg or "query is too old" in msg or "query id is invalid" in msg):
+            return "debug", None
+        if name in ("RetryAfter", "Forbidden"):
+            return "warning", None
+        if name in ("NetworkError", "TimedOut", "BadGateway") or "bad gateway" in msg or "timed out" in msg:
+            return "warning", ("⚠️ Telegram не відповів вчасно. Натисніть ще раз." if uk else
+                               "⚠️ Telegram did not answer in time. Please tap again.")
+        return "error", ("❗ Щось пішло не так, я записав помилку. Спробуйте ще раз за хвилину." if uk else
+                         "❗ Something went wrong; it is logged. Please try again in a minute.")
+
     @staticmethod
     def _cb(fn):
         async def run(update, context):
@@ -8273,7 +8371,7 @@ class GridBot:
 
     def run(self) -> None:
         from telegram import BotCommand, Update
-        from telegram.ext import Application, CallbackQueryHandler, CommandHandler, MessageHandler, filters
+        from telegram.ext import Application, CallbackQueryHandler, CommandHandler, MessageHandler, TypeHandler, filters
 
         async def post_init(app):
             self._tg_bot = app.bot
@@ -8332,7 +8430,7 @@ class GridBot:
             await self.stations.close()
             self.history.close()
 
-        app = (Application.builder().token(self.cfg.telegram_token)
+        app = (Application.builder().bot(tg_bot_class()(self.cfg.telegram_token))
                .post_init(post_init).post_shutdown(post_shutdown).build())
         app.add_handler(CommandHandler("start", self.cmd_start))
         app.add_handler(CommandHandler("stop", self.cmd_stop))
@@ -8430,14 +8528,25 @@ class GridBot:
                     safeio.write_json(self.cfg.state_file.with_name("failover_yield.json"), {"at": time.time()})
                     context.application.stop_running()
                 return
-            log.error("Handler error: %s", context.error, exc_info=context.error)
+            level, text = self.error_reply(context.error)
+            if level == "error":
+                log.error("Handler error: %s", context.error, exc_info=context.error)
+            elif level == "warning":
+                log.warning("Telegram: %s: %s", type(context.error).__name__, context.error)
+            else:
+                log.debug("Telegram: %s", context.error)
             try:
-                if update is not None and getattr(update, "effective_message", None):
-                    await update.effective_message.reply_text(f"❗ {context.error}"[:300])
+                if text and update is not None and getattr(update, "effective_message", None):
+                    await update.effective_message.reply_text(text)
             except Exception:
                 pass
 
         app.add_error_handler(on_error)
+        # every update is timed from the first handler group to the last: slow replies are logged with what was
+        # tapped, and every 50 updates a median / 90% / max line (2026-12-18: there was no timing at all)
+        from telegram import Update as _Upd
+        app.add_handler(TypeHandler(_Upd, self._timing_start), group=-100)
+        app.add_handler(TypeHandler(_Upd, self._timing_end), group=100)
         # anything else typed in a private chat is a question
         app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & filters.ChatType.PRIVATE, self.on_question), group=1)
         if self.ramp and self.cfg.tune != "off":
