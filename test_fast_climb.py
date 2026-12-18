@@ -1,5 +1,5 @@
 """Owner's card 2026-12-18 "Shorter hold + fast return": still +5 A per step and never a jump; the hold is 40 s when
-every fresh reading in it is >= 180 V (100 s at 158-179 V), needs at least 2 fresh readings, and after a short drop
+every fresh reading in it is >= 175 V (owner's card 2026-12-18 03:54; was 180) (100 s at 158-174 V), needs at least 2 fresh readings, and after a short drop
 the climb goes back to the last level that held 5 min. Under 158 V still −10 A; grid-off still means 5 A."""
 from __future__ import annotations
 
@@ -55,13 +55,13 @@ def test_weak_grid_keeps_the_100_s_hold():
     assert all(b - a >= 100 for a, b in zip([0] + times, times)) and len(sent) <= 4
 
 
-def test_one_reading_under_180_in_the_hold_makes_it_slow():
+def test_one_reading_under_175_in_the_hold_makes_it_slow():
     p = StepPolicy(None, hold_s=100)
     p.rules_on = False                       # a 25 V swing would also fail rule 17 (test_climb_rules.py)
     _obs(p, 0)
     p.sent(K, 5, 0 + T0)
     _obs(p, 20, 200)
-    _obs(p, 30, 175)                                        # still >= 158: not unstable, but not a strong grid
+    _obs(p, 30, 172)                                        # still >= 158: not unstable, but not a strong grid
     _obs(p, 45, 200)
     assert p.decide(K, 10, 45 + T0)[0] == "hold"
     need, fresh, fast = p.hold_needed(K, 45 + T0)
@@ -205,7 +205,7 @@ def test_fast_return_at_172_v_uses_40_s_only_up_to_the_last_stable_level():
     sent, times = _climb(p, 1, 900, 10, v=172, want=95)
     gaps = [b - a for a, b in zip([1] + times, times)]
     below = [g for s_, g in zip(sent, gaps) if s_ <= 20]            # 10, 15, 20: the way back
-    above = [g for s_, g in zip(sent, gaps) if s_ > 20]             # 25, 30, ...: the normal rule (172 V < 180 V)
+    above = [g for s_, g in zip(sent, gaps) if s_ > 20]             # 25, 30, ...: the normal rule (172 V < 175 V)
     assert sent[:3] == [10, 15, 20] and all(40 <= g < 100 for g in below)
     assert above and all(g >= 100 for g in above)
     assert all(b - a == 5 for a, b in zip([5] + sent, sent))

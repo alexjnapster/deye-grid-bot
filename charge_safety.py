@@ -30,7 +30,7 @@ HOLD_MIN_VOLTS = 158.0
 MIN_HZ, MAX_HZ = 47.5, 51.5
 # owner's card 2026-12-18 "Shorter hold + fast return": a strong grid earns a short hold, still +5 A per step
 FAST_HOLD_S = 40.0              # HOLD_FAST_SECONDS: the hold when every reading in it is >= FAST_MIN_VOLTS
-FAST_MIN_VOLTS = 180.0          # HOLD_FAST_MIN_VOLTS
+FAST_MIN_VOLTS = 175.0          # HOLD_FAST_MIN_VOLTS (owner's card 2026-12-18 03:54: 175 V, was 180)
 FAST_RETURN_MIN_VOLTS = 170.0   # owner's card 2026-12-18 02:19: on the way back to the last stable level, 40 s from 170 V
 MIN_FRESH = 2                   # a hold needs at least 2 fresh readings (Deye data can lag): never step on one
 STABLE_LEVEL_S = 300            # a level held this long counts as "last stable"
@@ -225,7 +225,7 @@ class StepPolicy:
         # readings after the last step (the one it was decided on doesn't count again); only stable ones are kept, so
         # the first reading after a problem, or the very first reading after a start, does count
         win = [v for _, v in self.window(k, at)]
-        # below the remembered stable level (fast return) a 170 V grid is enough; above it the normal 180 V
+        # below the remembered stable level (fast return) a 170 V grid is enough; above it the normal 175 V
         floor = self.fast_return_min_volts if self.fast_return_to(k, at) is not None else self.fast_min_volts
         fast = bool(win) and all(v >= floor for v in win)
         cur = self.last.get(k)

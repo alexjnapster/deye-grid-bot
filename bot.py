@@ -171,7 +171,7 @@ class Config:
     charge_hard_volts: float = 150     # user 23:56: below 150 V straight to CHARGE_MIN_AMPS; 150-160 only -5 A
     hold_min_volts: float = 158        # owner 2026-12-17: a +5 A step only after a hold with every reading >= this
     hold_fast_seconds: float = 40.0    # owner's card 2026-12-18: the hold when every reading in it is >= hold_fast_min_volts
-    hold_fast_min_volts: float = 180.0
+    hold_fast_min_volts: float = 175.0  # owner's card 2026-12-18 03:54 (was 180)
     fast_return: str = "on"            # after a short drop, climb back to the last stable level with the fast hold
     fast_return_min_volts: float = 170.0   # owner's card 02:19: on the way back, the 40 s hold from 170 V
     climb_rules: str = "on"            # owner's picks 2026-12-18 (climb_rules.py)
@@ -299,7 +299,7 @@ class Config:
             charge_hard_volts=float(os.getenv("CHARGE_HARD_VOLTS", "150") or 0),
             hold_min_volts=float(os.getenv("HOLD_MIN_VOLTS", "158") or 158),
             hold_fast_seconds=float(os.getenv("HOLD_FAST_SECONDS", "40") or 40),
-            hold_fast_min_volts=float(os.getenv("HOLD_FAST_MIN_VOLTS", "180") or 180),
+            hold_fast_min_volts=float(os.getenv("HOLD_FAST_MIN_VOLTS", "175") or 175),
             fast_return=(os.getenv("FAST_RETURN", "on") or "on").strip().lower(),
             fast_return_min_volts=float(os.getenv("FAST_RETURN_MIN_VOLTS", "170") or 170),
             climb_rules=(os.getenv("CLIMB_RULES", "on") or "on").strip().lower(),
@@ -2853,7 +2853,7 @@ class GridBot:
         self.steps.hold_s = charge_safety.hold_seconds(self.cfg.charge_hold_minutes)   # settings changed live
         self.steps.min_volts = float(self.cfg.hold_min_volts or charge_safety.HOLD_MIN_VOLTS)
         self.steps.fast_hold_s = max(20.0, float(getattr(self.cfg, "hold_fast_seconds", 40) or 40))
-        self.steps.fast_min_volts = max(self.steps.min_volts, float(getattr(self.cfg, "hold_fast_min_volts", 180) or 180))
+        self.steps.fast_min_volts = max(self.steps.min_volts, float(getattr(self.cfg, "hold_fast_min_volts", 175) or 175))
         self.steps.fast_return = getattr(self.cfg, "fast_return", "on") != "off"
         self.steps.step_a = self.charge_now_step()     # +15 A only while Charge now is active, else +5 A
         self.steps.fast_return_min_volts = max(self.steps.min_volts,
@@ -3593,11 +3593,11 @@ class GridBot:
         have = getattr(self, "_applied_amps", None)
         det.append((f"⚙️ Ліміт заряду {have if have is not None else '?'} А" if uk else
                     f"⚙️ Charge limit {have if have is not None else '?'} A"))
-        det.append((f"📐 Крок +{st.get('step_a', 5)} А: {int(st.get('fast_hold_s') or 40)} с при ≥ {st.get('fast_min_volts', 180):g} В,\n"
+        det.append((f"📐 Крок +{st.get('step_a', 5)} А: {int(st.get('fast_hold_s') or 40)} с при ≥ {st.get('fast_min_volts', 175):g} В,\n"
                     f"   інакше {int(st.get('hold_s') or 0)} с; завжди ≥ {st.get('min_volts', 158):g} В,\n"
                     f"   мінімум 2 свіжі заміри"
                     + (" · зараз швидко" if st.get("fast") else "") if uk else
-                    f"📐 +{st.get('step_a', 5)} A step: {int(st.get('fast_hold_s') or 40)} s at ≥ {st.get('fast_min_volts', 180):g} V,\n"
+                    f"📐 +{st.get('step_a', 5)} A step: {int(st.get('fast_hold_s') or 40)} s at ≥ {st.get('fast_min_volts', 175):g} V,\n"
                     f"   else {int(st.get('hold_s') or 0)} s; always ≥ {st.get('min_volts', 158):g} V"
                     + (" · fast now" if st.get("fast") else "")))
         if st.get("fast_return_to"):
