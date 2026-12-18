@@ -1,5 +1,5 @@
 """orangepi/home: the server-side gate for the Pi's key, and mirror's stream-only mode."""
-import importlib.util, json, shlex, sys
+import importlib.util, json, os, shlex, sys
 from pathlib import Path
 
 HERE = Path(__file__).parent
@@ -244,3 +244,79 @@ def test_pi_sends_church_once_and_retries_after_a_failure(tmp_path, monkeypatch)
     u.tick(1011.0)                     # retried and sent
     u.tick(1020.0)                     # unchanged: nothing more
     assert calls == [(["church.json"], True), (["church.json"], True)]
+
+
+# ---------- the Pi's nightly backup through the gate (--pi-backup) ----------
+
+def test_gate_runs_the_pi_backup_exactly(monkeypatch):
+    b = f"cd {R} && /usr/bin/python3 cloud/snapshot.py --pi-backup"
+    assert _gate_runs(monkeypatch, b) == ["/usr/bin/python3", "cloud/snapshot.py", "--pi-backup"]
+    for bad in (b + " x", b + "; id", b.replace("--pi-backup", "--pi-backup=1"), b + " --up-pi"):
+        assert _gate_runs(monkeypatch, bad) is None, bad
+
+
+def test_server_keeps_only_age_files_and_names_them_itself(tmp_path, monkeypatch):
+    import hashlib
+    snap = _snapshot(tmp_path, monkeypatch)
+    monkeypatch.setattr(snap, "PI_BACKUP_DIR", tmp_path / "in")
+    for bad in (b"plain tar", b"", b"age-encryption.org/v1" + b"x" * 100):
+        if len(bad) > 50:
+            monkeypatch.setattr(snap, "PI_BACKUP_MAX", 50)
+        try:
+            snap.take_pi_backup(bad)
+            assert False, bad
+        except ValueError:
+            pass
+    monkeypatch.setattr(snap, "PI_BACKUP_MAX", 1 << 20)
+    got, real_gmtime = [], snap.time.gmtime
+    for i in range(5):
+        body = b"age-encryption.org/v1\n" + bytes([i]) * 10
+        monkeypatch.setattr(snap.time, "gmtime", lambda t=None, i=i: real_gmtime(1_800_000_000 + i))
+        name, md5 = snap.take_pi_backup(body).split()
+        assert md5 == hashlib.md5(body).hexdigest() and name.startswith("deye-pi-") and "/" not in name
+        got.append(name)
+    left = sorted(p.name for p in (tmp_path / "in").iterdir())
+    assert left == got[-3:]                              # newest 3 wait for Drive
+    assert all(oct((tmp_path / "in" / n).stat().st_mode)[-3:] == "600" for n in left)
+
+
+FAKE_RCLONE = r'''#!/bin/bash
+# stands in for rclone: "gdrive:" is the folder $FAKE_DRIVE
+p() { echo "${1/gdrive:/$FAKE_DRIVE/}"; }
+case "$1" in
+  copyto) mkdir -p "$(dirname "$(p "$3")")"; cp "$2" "$(p "$3")" ;;
+  moveto) mv "$(p "$2")" "$(p "$3")" ;;
+  md5sum) d="$(p "$2")"; n="$4"; [ -f "$d/$n" ] && echo "$(md5 -q "$d/$n" 2>/dev/null || md5sum < "$d/$n" | cut -c1-32)  $n" ;;
+  lsf) d="$(p "$3")"; pat="$5"; ls "$d" 2>/dev/null | grep -E "^$(echo "$pat" | sed 's/\./\\./g; s/\*/.*/g')$" || true ;;
+  deletefile) rm -f "$(p "$2")" ;;
+esac
+'''
+
+
+def test_server_drive_backup_also_uploads_the_pi_bundles(tmp_path):
+    import shutil, subprocess
+    if not shutil.which("age"):
+        import pytest; pytest.skip("age not installed")
+    bot = tmp_path / "bot"; (bot / "cloud").mkdir(parents=True)
+    (bot / ".env").write_text("A=1\n"); (bot / "live.json").write_text("{}")
+    home = tmp_path / "home"; (home / ".config/deye-backup").mkdir(parents=True)
+    key = subprocess.run(["age-keygen"], capture_output=True, text=True).stdout
+    pub = [l.split(": ")[1] for l in key.splitlines() if l.startswith("# public key")][0]
+    (home / ".config/deye-backup/recipient.txt").write_text(pub + "\n")
+    pin = home / "deye-pi-backup"; pin.mkdir()
+    (pin / "deye-pi-20261218-013000.tar.gz.age").write_bytes(b"age-encryption.org/v1\nPIDATA")
+    (pin / "deye-pi-20261218-013500.tar.gz.age").write_bytes(b"not age")
+    fakebin = tmp_path / "bin"; fakebin.mkdir()
+    (fakebin / "rclone").write_text(FAKE_RCLONE); (fakebin / "rclone").chmod(0o755)
+    drive = tmp_path / "drive"
+    # PATH_FIRST puts the fake rclone ahead of a real one; RCLONE_CONFIG points nowhere, so even a real rclone that
+    # slipped through could never reach the owner's Drive (2026-12-18: it did once, before PATH_FIRST existed).
+    env = dict(os.environ, PATH_FIRST=str(fakebin), RCLONE_CONFIG=str(tmp_path / "no-rclone.conf"),
+               FAKE_DRIVE=str(drive), BOT_DIR=str(bot),
+               BACKUP_HOME=str(home), SYSROOT=str(tmp_path / "nosys"), NO_TELEGRAM="1", RCLONE_DEST="gdrive:DeyeBackup/server")
+    r = subprocess.run(["bash", str(HERE / "cloud/server-drive-backup.sh")], capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stderr
+    assert (drive / "DeyeBackup/pi/deye-pi-20261218-013000.tar.gz.age").read_bytes() == b"age-encryption.org/v1\nPIDATA"
+    assert not (pin / "deye-pi-20261218-013000.tar.gz.age").exists()          # uploaded and checked: gone here
+    assert (pin / "deye-pi-20261218-013500.tar.gz.age").exists() and "not an age file" in r.stderr
+    assert len(list((drive / "DeyeBackup/server").glob("deye-server-*.age"))) == 1

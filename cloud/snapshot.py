@@ -15,7 +15,8 @@ Shared down: live.json, schedule.json, stations.json, tuning_suggestion.json, cl
 Up (--up): the menu bar's request files (any name.request / name.dismiss, e.g. charge_restore.request =
 "Повернути мої налаштування", charge_ramp_reset.request, charge_bands.request / .dismiss) and
 church.json / anker.json, which home processes write.
-Up from the Orange Pi (--up-pi, the only upload its key may run): church.json and camera frames (cams/*), nothing else.
+Up from the Orange Pi (its key may run only these two uploads): --up-pi: church.json and camera frames (cams/*);
+--pi-backup: its age-encrypted nightly bundle into ~/deye-pi-backup (the Drive backup takes it from there).
 """
 from __future__ import annotations
 import gzip, io, json, os, re, sqlite3, struct, sys, tarfile, tempfile, time
@@ -29,6 +30,8 @@ REQUEST = re.compile(r"^[a-z0-9_]+\.(request|dismiss)$")   # menu bar requests, 
 CAM_UP = re.compile(r"^cams/(cams\.json|[0-9]{1,2}\.jpg|door\.json|door\.jpg)$")   # camera frames from home for the server page
 PI_UP = re.compile(r"^(church\.json|cams/(cams\.json|[0-9]{1,2}\.jpg|door\.json|door\.jpg))$")   # --up-pi: the Orange Pi's key
 PI_UP_MAX = 8 * 1024 * 1024                                    # one --up-pi tar at most (a few JPEGs + JSON)
+PI_BACKUP_DIR = Path.home() / "deye-pi-backup"                 # --pi-backup: the Pi's encrypted bundles wait here
+PI_BACKUP_MAX, PI_BACKUP_KEEP = 64 * 1024 * 1024, 3            # cloud/server-drive-backup.sh moves them to Drive
 CAMS = BOT / "cloud" / "hub" / "cams"
 CAM_WANTED = CAMS / "wanted.json"                              # the server page asks home for frames
 DB = BOT / "history.db"
@@ -75,6 +78,22 @@ def take_up(raw: bytes, only: "re.Pattern | None" = None) -> list[str]:
             os.replace(tmp, BOT / m.name)
             got.append(m.name)
     return got
+
+
+def take_pi_backup(raw: bytes) -> str:
+    """The Orange Pi's nightly bundle, already age-encrypted there (orangepi/home/pi-backup.sh). Kept only if it is
+    an age file under the size cap; the server picks the name; the newest PI_BACKUP_KEEP wait for the Drive upload.
+    Answers "<name> <md5>" so the Pi can check what arrived."""
+    import hashlib
+    if len(raw) > PI_BACKUP_MAX or not raw.startswith(b"age-encryption.org/v1"):
+        raise ValueError("not an age file, or too big")
+    PI_BACKUP_DIR.mkdir(mode=0o700, exist_ok=True)
+    name = time.strftime("deye-pi-%Y%m%d-%H%M%S.tar.gz.age", time.gmtime())
+    tmp = PI_BACKUP_DIR / ("." + name + ".tmp")
+    tmp.write_bytes(raw); os.chmod(tmp, 0o600); os.replace(tmp, PI_BACKUP_DIR / name)
+    for old in sorted(PI_BACKUP_DIR.glob("deye-pi-*.tar.gz.age"))[:-PI_BACKUP_KEEP]:
+        old.unlink()
+    return f"{name} {hashlib.md5(raw).hexdigest()}"
 
 
 def db_snapshot() -> bytes | None:
@@ -252,6 +271,14 @@ def note_home_ip(env: dict | None = None) -> str | None:
 
 
 def main(argv: list[str]) -> int:
+    if argv == ["--pi-backup"]:                  # the Orange Pi's encrypted nightly bundle (stream-gate.py)
+        raw = sys.stdin.buffer.read(PI_BACKUP_MAX + 1)
+        try:
+            print(take_pi_backup(raw))
+        except ValueError as e:
+            print(f"--pi-backup: {e}", file=sys.stderr)
+            return 1
+        return 0
     if argv == ["--up-pi"]:                      # the Orange Pi (orangepi/home/stream-gate.py): church.json + camera frames
         raw = sys.stdin.buffer.read(PI_UP_MAX + 1)
         if len(raw) > PI_UP_MAX:

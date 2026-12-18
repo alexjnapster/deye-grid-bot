@@ -1,0 +1,14 @@
+[Unit]
+Description=Encrypted nightly backup of the Orange Pi, sent to the server for Drive (orangepi/home/pi-backup.sh)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=oleksandr
+Environment=DEYE_CLOUD_KEY=/home/oleksandr/.ssh/deye_orangepi
+ExecStart=/bin/bash /opt/deye-home/pi-backup.sh
+Nice=15
+IOSchedulingClass=idle
+MemoryMax=100M
+TimeoutStartSec=900

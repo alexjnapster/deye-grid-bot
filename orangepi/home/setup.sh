@@ -64,6 +64,15 @@ run "for d in ssh.service.d systemd-logind.service.d; do sudo install -d /etc/sy
      sudo install -m 644 $DEST/systemd/deye-home-health.service $DEST/systemd/deye-home-health.timer /etc/systemd/system/ &&
      sudo systemctl daemon-reload && sudo systemctl enable --now deye-home-health.timer"
 
+say "nightly backup: age-encrypted here, sent to the server through the gate (snapshot.py --pi-backup)"
+rsync -av $DRY "$REPO/orangepi/home/pi-backup.sh" "$PI:$DEST/"
+RECIP="$(grep -Eo 'age1[0-9a-z]+' "$HOME/.config/deye-backup/backup.conf" 2>/dev/null | head -1 || true)"   # PUBLIC key only
+if [ -n "$RECIP" ]; then run "echo $RECIP > $DEST/backup-recipient.txt && chmod 644 $DEST/backup-recipient.txt"
+else echo "no age public key in ~/.config/deye-backup/backup.conf: copy recipient.txt by hand"; fi
+run "command -v age >/dev/null || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq age;
+     sudo install -m 644 $DEST/systemd/deye-home-backup.service $DEST/systemd/deye-home-backup.timer /etc/systemd/system/ &&
+     sudo systemctl daemon-reload && sudo systemctl enable --now deye-home-backup.timer"
+
 say "checks"
 run "$DEST/.venv/bin/python -c 'import pychromecast, httpx, zeroconf; print(\"imports ok\")';
      cd $DEST && timeout 60 $DEST/.venv/bin/python hubcast.py --list;

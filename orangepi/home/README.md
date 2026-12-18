@@ -142,3 +142,14 @@ are made on the Pi. The Pi's mirror (`stream` mode, `PiUp`) sends them through t
    `DEYE_PI_UP=0` in the unit turns it off.
 The Mac's mirror keeps sending frames it fetches from the Pi's hubcast too (harmless duplicates) until its own
 CamRelay is retired.
+
+## Nightly backup of the Pi (added 18 Dec 2026)
+
+`pi-backup.sh` (deye-home-backup.timer, 03:30) packs /opt/deye-home (no venvs/logs; sqlite as consistent copies), the
+deye units and drop-ins, the hardening and apt/sudoers rules, the Pi's server key and the collector/AirConnect config,
+encrypts it ON THE PI with age to the same PUBLIC key as the Mac/server backups (`backup-recipient.txt`), and sends
+it through the gate: `snapshot.py --pi-backup` keeps only an age file (64 MB cap) in the server's ~/deye-pi-backup
+(newest 3). The server's Drive backup (03:45) uploads those to `gdrive:DeyeBackup/pi`, checks Drive's MD5, deletes
+the local copy and keeps 30. No Drive login on the Pi. `DRY=1 bash /opt/deye-home/pi-backup.sh` lists what goes in.
+Restore: decrypt on the Mac like the other backups (`age -d -i identity`), then `tar -xzf`; files are under
+`deye-pi/state/opt/deye-home` and `deye-pi/system/...` (paths from /).
