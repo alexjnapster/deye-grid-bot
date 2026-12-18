@@ -69,8 +69,14 @@ def die(msg: str) -> "None":
 
 
 def run(cmd, check=True, cwd=BOT, timeout=900, env=None, quiet=False) -> subprocess.CompletedProcess:
-    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env,
-                       shell=isinstance(cmd, str))
+    try:
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env,
+                           shell=isinstance(cmd, str))
+    except subprocess.TimeoutExpired as e:
+        # A hung step (2026.12.18.5: the Pi took SSH but never answered) must fail like any other, not crash the
+        # release between deploy steps with no rollback: check=False callers get exit code 124 and decide.
+        r = subprocess.CompletedProcess(cmd, 124, e.stdout if isinstance(e.stdout, str) else "",
+                                        f"timed out after {timeout} s")
     if check and r.returncode:
         out = (r.stdout + r.stderr).strip()
         die(f"{cmd if isinstance(cmd, str) else ' '.join(map(str, cmd))} failed:\n{out[-3000:]}")
