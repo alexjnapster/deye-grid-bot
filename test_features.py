@@ -3,6 +3,8 @@ hints, schedule accuracy, morning brief, family links, unusable-grid detection a
 from __future__ import annotations
 
 import asyncio
+
+import pytest
 import json
 import sqlite3
 import time
@@ -1775,10 +1777,14 @@ def test_attack_pattern_and_temperature_slope():
     assert smart.temp_slope(days[:3]) is None
 
 
-def test_evening_outlook_button_and_quick_answer(server, tmp_path):
+@pytest.mark.parametrize("hour", [1, 6, 9, 12, 15, 17, 19, 21, 23])   # 06:20: a 40-min "until morning" window
+def test_evening_outlook_button_and_quick_answer(server, tmp_path, monkeypatch, hour):
+    """Pinned to fixed clocks (it used to depend on the time of day it ran)."""
     from datetime import datetime as _dt, timedelta as _td
     b = _bot(server, tmp_path)
     tz = b.cfg.tz
+    fixed = _dt.now(tz).replace(hour=hour, minute=20, second=0, microsecond=0).timestamp()
+    monkeypatch.setattr(bot.time, "time", lambda: fixed)
     noon = _dt.now(tz).replace(hour=12, minute=0, second=0, microsecond=0).timestamp()
     s, e, night = b.evening_window(noon)
     assert not night and _dt.fromtimestamp(s, tz).hour == 17 and e - s == 14 * 3600
@@ -1788,7 +1794,8 @@ def test_evening_outlook_button_and_quick_answer(server, tmp_path):
     b._cache = (time.monotonic(), _reading(225, soc=90, batt=-1000, load=800))
     b.state.grid = "on"
     s, e, _ = b.evening_window(now)
-    cut = (max(now + 1800, s + 3600), max(now + 1800, s + 3600) + 3 * 3600)
+    start = max(now, s) + min(1800, (e - max(now, s)) / 2)      # inside the window even when it is short (06:20)
+    cut = (start, start + 3 * 3600)
     b.outage_prediction = lambda: {"cuts": [{"start": cut[0], "end": cut[1], "confidence": 19}], "unplanned": [], "history": 14}
     b.planned_off = lambda a, z: [cut]
     b.sched = _Sched({})
