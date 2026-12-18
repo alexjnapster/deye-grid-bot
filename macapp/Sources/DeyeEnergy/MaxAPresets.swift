@@ -84,7 +84,9 @@ extension Store {
                now.timeIntervalSince1970 - at < MaxACap.startTTL { target = n }
             if let t = target, let x = ampsNow, x >= t { target = nil }   // reached: normal auto from here
         }
-        let choices = (a?.choices).flatMap { $0.isEmpty ? nil : $0 } ?? MaxACap.values
+        var choices = (a?.choices).flatMap { $0.isEmpty ? nil : $0 } ?? MaxACap.values
+        let top = a?.max ?? MaxACap.max
+        if top >= MaxACap.max, !choices.contains(where: { $0 >= MaxACap.max }) { choices.append(top) }   // the bot lists 5..80 and max 95: «Макс» always ends the row
         return AmpsInfo(mode: mode, level: mode == .manual ? held : nil, target: target,
                         ends: mode == .manual ? (a?.ends ?? p?.capEnds) : nil, choices: choices, max: a?.max ?? MaxACap.max)
     }
