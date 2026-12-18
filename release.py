@@ -607,7 +607,11 @@ lock="$(git rev-parse --git-common-dir)/release.lock"
 [ -f "$lock" ] || exit 0
 [ "$(git branch --show-current)" = main ] || exit 0
 pid=$(head -1 "$lock" 2>/dev/null)
-kill -0 "$pid" 2>/dev/null || exit 0
+# alive? ps reads, it sends no signal: a sandboxed session may be refused a signal and must not read that as "dead"
+if ps -p "$pid" >/dev/null 2>&1; then :
+elif ps -p 1 >/dev/null 2>&1; then exit 0          # ps works here and the release's process is gone: a stale lock
+elif [ -z "$(find "$lock" -mmin +45 2>/dev/null)" ]; then :   # can't tell: a lock under 45 min old still counts
+else exit 0; fi
 echo "release in progress ($(sed -n 2p "$lock")): wait for it to finish, then commit/merge on main" >&2
 exit 1
 """
@@ -764,8 +768,34 @@ def ship(args: list[str], rollback_to: str | None = None) -> None:
              + (("\nТВ: " + "; ".join(notes)) if notes else "") + status_link())
 
 
+def climb_line(d: dict, now: float) -> str:
+    """live.json -> one line to time a bot restart by: «70 A · climbing, next step in 0 s · grid 198 V · 12 s old».
+    A restart mid-climb costs the climb (before RESTART_KEEP), so status says whether it is climbing."""
+    if not d:
+        return "no live.json"
+    age = int(now - float(d.get("written") or 0))
+    st = (d.get("safety") or {}).get("steps") or {}
+    amps = st.get("amps")
+    if d.get("grid") != "on":
+        return f"grid {d.get('grid') or '?'} · no charging · {age} s old"
+    cap = min([c for c in ((st.get("rules") or {}).get("cap"), (st.get("rules") or {}).get("ceiling"), 95) if c])
+    vv = d.get("voltages") if isinstance(d.get("voltages"), dict) else {}
+    v = next((x for k, x in vv.items() if k.startswith("GridVoltage") and isinstance(x, (int, float))), None)
+    vs = f" · grid {v:.0f} V" if v else ""
+    if amps is None or not st.get("connected"):
+        return f"{amps or '?'} A · inverter not connected ({st.get('last_problem') or '?'}){vs} · {age} s old"
+    nxt = st.get("next_step_in_s")
+    state = (f"climbing, next step in {int(nxt)} s" if amps < cap and nxt is not None else
+             f"at its ceiling {cap} A" if amps >= cap else "holding")
+    return f"{amps} A · {state}{vs} · {age} s old"
+
+
 def status(quiet=False) -> dict:
     s = {"repo": current()}
+    try:
+        s["charging"] = climb_line(json.loads((BOT / "live.json").read_text()), time.time())
+    except Exception as e:
+        s["charging"] = f"? ({type(e).__name__})"
     try:
         st = server_state()
         s["server"] = st["version"] or "?"

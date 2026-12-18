@@ -68,6 +68,29 @@ def test_stale_lock_from_a_dead_release_does_not_block(repo):
     release.unguard_main()
 
 
+def test_worktree_done_merge_waits_for_the_release(repo):
+    """2026-12-18 13:20: `tools/worktree.sh done` merged wt/neptun-test-guard into main mid-release. The same
+    merge from another session (a branch made in its own worktree, merged on main) is refused while the lock lives."""
+    wt = repo.parent / (repo.name + "-wt")
+    sh(repo, "git", "worktree", "add", "-q", "-b", "wt/y", str(wt))
+    assert commit(wt, "work in a worktree").returncode == 0      # a worktree branch is never blocked
+    release.guard_main()
+    try:
+        e = dict(os.environ); e.pop("DEYE_RELEASE", None)
+        r = sh(repo, "git", "-c", "user.email=t@t", "-c", "user.name=t", "merge", "--no-ff", "--no-edit", "wt/y", env=e)
+        assert r.returncode != 0 and "release in progress" in r.stderr
+        sh(repo, "git", "merge", "--abort")
+    finally:
+        release.unguard_main()
+    r = sh(repo, "git", "-c", "user.email=t@t", "-c", "user.name=t", "merge", "--no-ff", "--no-edit", "wt/y")
+    assert r.returncode == 0
+
+
+def test_hook_does_not_rely_on_signals():
+    """A sandboxed session may be refused kill -0 (it read as "release gone" and let a merge through): the hook asks ps."""
+    assert "kill -0" not in release.GUARD and 'ps -p "$pid"' in release.GUARD and "-mmin +45" in release.GUARD
+
+
 def test_own_hooks_are_not_overwritten_when_foreign(repo):
     h = repo / ".git" / "hooks" / "pre-commit"
     h.parent.mkdir(exist_ok=True)
@@ -97,3 +120,17 @@ def test_status_pi_caster_off_on_purpose(monkeypatch):
     monkeypatch.setattr(release.urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(OSError("offline")))
     s = release.status(quiet=True)
     assert s["Hub (Pi)"].startswith("off (the Mac casts")
+
+
+def test_status_climb_line():
+    base = {"written": 1000, "grid": "on", "voltages": {"GridVoltageL1L2": 198.7},
+            "safety": {"steps": {"amps": 45, "connected": True, "next_step_in_s": 12, "rules": {"cap": None, "ceiling": None}}}}
+    assert release.climb_line(base, 1005) == "45 A · climbing, next step in 12 s · grid 199 V · 5 s old"
+    top = {**base, "safety": {"steps": {**base["safety"]["steps"], "amps": 95}}}
+    assert "at its ceiling 95 A" in release.climb_line(top, 1005)
+    capped = {**base, "safety": {"steps": {**base["safety"]["steps"], "rules": {"cap": 40}}}}
+    assert "at its ceiling 40 A" in release.climb_line(capped, 1005)
+    assert release.climb_line({**base, "grid": "off"}, 1005).startswith("grid off")
+    off = {**base, "safety": {"steps": {"amps": 5, "connected": False, "last_problem": "relay open"}}}
+    assert "not connected (relay open)" in release.climb_line(off, 1005)
+    assert release.climb_line({}, 0) == "no live.json"
