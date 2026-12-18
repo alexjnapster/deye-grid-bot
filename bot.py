@@ -3362,7 +3362,10 @@ class GridBot:
         except Exception:
             d = None
         big = int(getattr(self.cfg, "charge_now_step_amps", 15) or 5)
+        # the automatic low-SOC reserve request stays gentle (+5 A, as its log line says): only a person's Charge now
+        # climbs +15 A (server log 2026-12-18 10:53: the auto request at 14% went 5 -> 20 -> 30 A, then the trip)
         if (d and d.get("active") and d.get("status") in ("requested", "active", "confirmed")
+                and d.get("source") != "auto"
                 and not self._cn_paused() and big == charge_safety.CHARGE_NOW_STEP_A):
             return big
         return charge_safety.STEP_A
