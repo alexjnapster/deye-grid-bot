@@ -1802,6 +1802,7 @@ struct FooterView: View {
                 AlertQuietRow(alert: a)
             }
             BotRow()
+            SystemStatusRow()
         }
         .animation(.easeInOut(duration: 0.25), value: warning)
     }
