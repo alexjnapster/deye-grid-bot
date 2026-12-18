@@ -877,6 +877,7 @@ body.gl:not(.night) #g.solo { grid-template-columns: minmax(0,1fr) 0; column-gap
 .gbig.m { font-size: 96px; } .gbig.s { font-size: 80px; letter-spacing: -.045em; }
 .gmid { font-size: 44px; font-weight: 700; letter-spacing: -.028em; line-height: 1.04; }
 .gsub { font-size: 21px; font-weight: 520; color: var(--ink2); margin-top: 12px; line-height: 1.3; }
+.gnight { font-size: 17px; font-weight: 560; color: var(--ink2); margin-top: 10px; line-height: 1.3; text-wrap: pretty; }   /* batch 9: the night in one line */
 .gsub b { color: var(--ink); font-weight: 680; }
 /* charging check / house off: a calm amber note, never a red alarm (the bot's own words) */
 .gsub .chk { color: #ffc46b; font-weight: 640; } .gsub .chk::before { content: ''; display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #ffb340; box-shadow: 0 0 10px rgba(255,179,64,.8); margin: 0 9px 2px 2px; vertical-align: middle; }
@@ -2982,7 +2983,7 @@ function gBatt(p, amber) {
 const tile = (k, icon, v, s, act) => `<div class="gtile glass" data-act="g-open" data-k="${act}"><i class="chev"></i><div class="gk">${ico(icon, 15)}${esc(k)}</div><div class="v">${esc(v)}</div><div class="s">${esc(s)}</div></div>`;
 function gTiles(st, now) {
   const p = D.power || {}, w = D.weather || {}, out = [];
-  const nx = txt('next').replace(/^Наступне відключення\s*/, '') || '—';
+  const nx = txt('next').replace(/^Наступне відключення\s*/, '').replace(/\s*·\s*через [^·]*/, '') || '—';   // the countdown is the tile's own line (batch 9: was shown twice in the last hour)
   if (st === 'outage') {
     out.push(tile('Дім споживає', 'bolt', kw(p.load_w), D.smart && D.smart.appliance_hint && D.smart.appliance_hint.kind !== 'go' ? D.smart.appliance_hint.text : 'вимикайте зайве — додасть часу', 'power'));
     out.push(tile('Не вмикайте', 'boltoff', 'Пральку, праску', 'поки світла немає', 'power'));
@@ -2993,6 +2994,20 @@ function gTiles(st, now) {
   if (out.length < 3 && famHas()) out.push(tile('Громада', 'people', 'Святкуємо разом', 'дні народження й молитви', 'family'));
   if (out.length < 3 && st !== 'outage') { const p = D.power || {}, rd = (D.smart || {}).readiness; out.push(tile('Батарея', 'batt', `${Math.round(p.soc || 0)}%`, rd && rd.hours ? `якщо світло зникне — ${dur(rd.hours * 3600)}` : txt('left'), 'power')); }
   return out.slice(0, 3).join('');
+}
+// The night in one line for the morning card (batch 9): outages between 22:00 and 06:00, the battery's low point, and the
+// alerts of the last 24 h from the bot's alert history. Only what the data shows; nothing when it does not cover the night.
+function nightSum() {
+  const [h, m] = fTime.format(new Date()).split(':').map(Number), now = Date.now() / 1000;
+  const end = now - (h * 60 + m - 360) * 60, start = end - 8 * 3600, hs = D.history || {}, bits = [];
+  const pts = (hs.points || []).filter(x => x[0] >= start && x[0] <= end && x[2] != null);
+  if (!pts.length) return '';
+  const offs = (hs.off_spans || []).map(([a, b]) => [Math.max(a, start), Math.min(b || now, end)]).filter(([a, b]) => b > a + 300);
+  bits.push(offs.length ? `світло зникало ${offs.length} ${plural(offs.length, 'раз', 'рази', 'разів')}, ${dur(offs.reduce((t, [a, b]) => t + b - a, 0))}` : 'світло було всю ніч');
+  const lo = pts.reduce((a, b) => b[2] < a[2] ? b : a);
+  bits.push(`батарея мін. ${Math.round(lo[2])}% о ${hm(lo[0])}`);
+  const ah = D.air && D.air.hist; if (ah && ah.count_24h) bits.push(`тривог за добу ${ah.count_24h}, ${String(ah.hours_24h).replace('.', ',')} год`);
+  return 'Уночі ' + bits.join(' · ');
 }
 function gHero(st, now) {
   const p = D.power || {}, sm = D.smart || {};
@@ -3035,7 +3050,8 @@ function gHero(st, now) {
   if (st === 'morning') {
     const today = (D.schedule || {}).today || [], mb = sm.morning_brief;
     const head = mb && mb.text ? String(mb.text).split('\n')[0] : today.length ? `Сьогодні ${today.length} ${plural(today.length, 'відключення', 'відключення', 'відключень')}` : 'Сьогодні без відключень';
-    return `<div class="gk">Доброго ранку</div><div><div class="gmid">${esc(head)}</div><div class="gsub">${today.length ? spans(today).join(' · ') : 'світло за графіком увесь день'}</div></div>${gBatt(p)}`;
+    const ns = nightSum();
+    return `<div class="gk">Доброго ранку</div><div><div class="gmid">${esc(head)}</div><div class="gsub">${today.length ? spans(today).join(' · ') : 'світло за графіком увесь день'}</div>${ns ? `<div class="gnight">${esc(ns)}</div>` : ''}</div>${gBatt(p)}`;
   }
   if (st === 'evening') {
     const tm = (D.schedule || {}).tomorrow || [], pts = (sm.soc_forecast && sm.soc_forecast.points) || [];
