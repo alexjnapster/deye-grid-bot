@@ -169,6 +169,9 @@ class Config:
     charge_recover_volts: float = 10
     charge_hard_volts: float = 150     # user 23:56: below 150 V straight to CHARGE_MIN_AMPS; 150-160 only -5 A
     hold_min_volts: float = 158        # owner 2026-12-17: a +5 A step only after a hold with every reading >= this
+    hold_fast_seconds: float = 40.0    # owner's card 2026-12-18: the hold when every reading in it is >= hold_fast_min_volts
+    hold_fast_min_volts: float = 180.0
+    fast_return: str = "on"            # after a short drop, climb back to the last stable level with the fast hold
     standby_alert_min: float = 5       # grid present but the inverter's relay open this long -> tell the owner
     reserve_soc: float = 30            # below this with the grid connected: an automatic "Charge now" (gentle pace)
     peak_safe: str = "off"             # owner 17:50: optional safe grid peak shaving (needs a watched test first)
@@ -285,6 +288,9 @@ class Config:
             charge_recover_volts=float(os.getenv("CHARGE_RECOVER_VOLTS", "10") or 0),
             charge_hard_volts=float(os.getenv("CHARGE_HARD_VOLTS", "150") or 0),
             hold_min_volts=float(os.getenv("HOLD_MIN_VOLTS", "158") or 158),
+            hold_fast_seconds=float(os.getenv("HOLD_FAST_SECONDS", "40") or 40),
+            hold_fast_min_volts=float(os.getenv("HOLD_FAST_MIN_VOLTS", "180") or 180),
+            fast_return=(os.getenv("FAST_RETURN", "on") or "on").strip().lower(),
             standby_alert_min=float(os.getenv("STANDBY_ALERT_MIN", "5") or 5),
             reserve_soc=float(os.getenv("RESERVE_SOC", "30") or 0),
             peak_safe=os.getenv("PEAK_SAFE", "off").strip().lower(),
@@ -2628,6 +2634,9 @@ class GridBot:
         self._safety_mode = mode
         self.steps.hold_s = charge_safety.hold_seconds(self.cfg.charge_hold_minutes)   # settings changed live
         self.steps.min_volts = float(self.cfg.hold_min_volts or charge_safety.HOLD_MIN_VOLTS)
+        self.steps.fast_hold_s = max(20.0, float(getattr(self.cfg, "hold_fast_seconds", 40) or 40))
+        self.steps.fast_min_volts = max(self.steps.min_volts, float(getattr(self.cfg, "hold_fast_min_volts", 180) or 180))
+        self.steps.fast_return = getattr(self.cfg, "fast_return", "on") != "off"
         try:
             self.steps.observe(grid_on=self.state.grid == "on" and v > 100, relay_closed=bad is None, volts=v,
                                hz=r.number("GridFrequency"), alarm=bool(self.hold_reason()),
@@ -3244,8 +3253,15 @@ class GridBot:
         if wait and wait.get("want"):
             lines.append((f"⬆️ Ціль {wait['want']} А, наступний крок +5 А через ~{st.get('next_step_in_s', '?')} с"
                           if uk else f"⬆️ Target {wait['want']} A, next +5 A step in ~{st.get('next_step_in_s', '?')} s"))
-        lines.append((f"⏳ Пауза перед кроком {int(st.get('hold_s') or 0)} с, напруга весь час ≥ {st.get('min_volts', 158):g} В"
-                      if uk else f"⏳ Hold before a step {int(st.get('hold_s') or 0)} s, voltage always ≥ {st.get('min_volts', 158):g} V"))
+        lines.append((f"⏳ Пауза перед кроком: {int(st.get('fast_hold_s') or 40)} с, якщо мережа ≥ {st.get('fast_min_volts', 180):g} В, "
+                      f"інакше {int(st.get('hold_s') or 0)} с (весь час ≥ {st.get('min_volts', 158):g} В, мінімум 2 свіжі заміри)"
+                      + (" · зараз швидка" if st.get("fast") else "") if uk else
+                      f"⏳ Hold before a step: {int(st.get('fast_hold_s') or 40)} s at ≥ {st.get('fast_min_volts', 180):g} V, "
+                      f"else {int(st.get('hold_s') or 0)} s (always ≥ {st.get('min_volts', 158):g} V, 2 fresh readings at least)"
+                      + (" · fast now" if st.get("fast") else "")))
+        if st.get("fast_return_to"):
+            lines.append((f"↩️ Швидке повернення до {st['fast_return_to']} А (останній стабільний рівень)" if uk else
+                          f"↩️ Fast return to {st['fast_return_to']} A (the last stable level)"))
         hold = self.hold_live() if hasattr(self, "hold_live") else None
         why = (hold or {}).get("label") or st.get("last_problem") or (wait or {}).get("why")
         if why:
