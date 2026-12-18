@@ -442,7 +442,7 @@ TEXTS = {
         "auto_resume_hint": "Увімкнути знову: /auto on",
         "restore_btn": "↩️ Повернути мої налаштування",
         "restore_ask": "Вимкнути автокерування зарядкою і повернути налаштування інвертора, які були до нього?",
-        "restore_yes": "Так, повернути",
+        "restore_yes": "Так",
         "restore_no": "Скасувати",
         "restore_cancel": "Гаразд, нічого не змінюю.",
         "restore_owner_only": "Тільки власник бота може це зробити.",
@@ -1311,6 +1311,11 @@ class GridBot:
         elif eta:
             full = ("до 100% ≈ " if cfg.lang == "uk" else "to 100% ≈ ") + eta["short"]
             charge = f"{charge} · {full}" if charge else full
+        pz = self.pause_live()
+        if pz and st.grid == "on":                     # ⏸ the pause is visible on the card too (owner 2026-12-18)
+            short = (f"⏸ авто на паузі з {self.clock(pz['since'])}" if cfg.lang == "uk" else
+                     f"⏸ auto paused since {self.clock(pz['since'])}") if pz.get("since") else "⏸"
+            charge = f"{short} · {charge}" if charge else short
         return CardData(
             grid=st.grid, voltage=max(volts.values()) if volts else None,
             since=self.clock(st.since) if st.since else None,
@@ -1608,6 +1613,8 @@ class GridBot:
                 d["grid_preset"] = self.grid_preset_live()
                 d["presets"] = self.presets.live(self.cfg.lang == "uk")
                 d["night"] = self.night_live(r)
+                d["pause"] = self.pause_live()             # ⏸ auto paused: since when, why (owner 2026-12-18)
+                d["restore_question"] = self.restore_question()   # the confirm text the widget / Mini App show
                 d["orders"] = self.orders_summary(15)
                 d["measured"] = self.measured_live()
             except Exception as e:
@@ -2741,6 +2748,7 @@ class GridBot:
                          ("outside change", lambda: self.check_outside_change(context, now)),
                          ("daily drift", lambda: self.check_daily_drift(context, now)),
                          ("f56 cycles", lambda: self.f56_note_tick(context, b)),
+                         ("pause reminder", lambda: self.pause_reminder_tick(context, b, self.state.grid == "on")),
                          ("night log", lambda: self.night_tick(context, r, b, v, at))):
             try:
                 res = fn()
@@ -3376,7 +3384,10 @@ class GridBot:
         why = (hold or {}).get("label") or st.get("last_problem") or (wait or {}).get("why")
         if why:
             lines.append(("⏸ Чекаю: " if uk else "⏸ Waiting: ") + str(why))
-        if self._cn_paused():
+        pz = self.pause_live()
+        if pz:
+            lines.append(pz["text"] + " — ▶ /auto on")
+        elif self._cn_paused():
             lines.append("⏸ Бот на паузі" if uk else "⏸ Bot paused")
         cn = self.charge_now_live()
         if cn and cn.get("active"):
@@ -3511,9 +3522,13 @@ class GridBot:
     def preset_done_kb(self):
         from telegram import InlineKeyboardButton, InlineKeyboardMarkup
         uk = self.cfg.lang == "uk"
-        return InlineKeyboardMarkup([[InlineKeyboardButton("✖️ Скасувати" if uk else "✖️ Cancel", callback_data="cp:undo"),
-                                      InlineKeyboardButton("🎛 Пресети" if uk else "🎛 Presets", callback_data="cp:menu"),
-                                      InlineKeyboardButton("❓ Як зараз?" if uk else "❓ Now?", callback_data="cp:status")]])
+        rows = [[InlineKeyboardButton("✖️ Скасувати" if uk else "✖️ Cancel", callback_data="cp:undo"),
+                 InlineKeyboardButton("🎛 Пресети" if uk else "🎛 Presets", callback_data="cp:menu"),
+                 InlineKeyboardButton("❓ Як зараз?" if uk else "❓ Now?", callback_data="cp:status")]]
+        if self.pause_live():                                # ⏸ paused: one tap to resume (owner only)
+            rows.insert(0, [InlineKeyboardButton("▶ Відновити авто-зарядку" if uk else "▶ Resume auto charging",
+                                                 callback_data="autoresume")])
+        return InlineKeyboardMarkup(rows)
 
     def presets_title(self) -> str:
         uk = self.cfg.lang == "uk"
@@ -4484,6 +4499,84 @@ class GridBot:
             amps = int(os.getenv("CHARGE_RESTORE_AMPS").strip())  # Deye does not report it on every model
         return on, amps
 
+    # ---- the pause, made visible (owner 2026-12-18: restore was pressed 4 times in 25 min and auto stayed paused) ---
+    PAUSE_REMIND_S = 30 * 60
+
+    def restore_question(self) -> str:
+        """The confirmation for «Повернути мої налаштування», with what it will actually write."""
+        uk = self.cfg.lang == "uk"
+        amps = self._backup_value("battery", "maxChargeCurrent")
+        on, gc = self._backup_grid_amps()
+        bits = []
+        if amps is not None:
+            bits.append(f"{int(amps)} А" if uk else f"{int(amps)} A")
+        if gc is not None:
+            bits.append((f"мережу {int(gc)} А" if uk else f"grid {int(gc)} A"))
+        what = " / ".join(bits) if bits else ("збережені налаштування" if uk else "the saved settings")
+        return (f"Це призупинить авто-зарядку і поверне {what}. Продовжити?" if uk else
+                f"This pauses automatic charging and puts back {what}. Continue?")
+
+    def pause_live(self) -> dict | None:
+        """Auto charging paused: since when, why, and the one-tap resume (owner only). None when not paused."""
+        if not getattr(self, "_live_mode", False) or self.cfg.charge_mode == "on":
+            return None
+        p = safeio.read_json(self._pause_file, None) or {}
+        uk = self.cfg.lang == "uk"
+        why = p.get("why") or "manual"
+        label = {"restore": ("відновлення налаштувань" if uk else "settings restored"),
+                 "pause1h": ("пауза на 1 год" if uk else "1 h pause")}.get(why, "ручна пауза" if uk else "manual pause")
+        since = p.get("paused_at")
+        when = self.clock(since) if since else "?"
+        text = (f"⏸ Авто-зарядка на паузі з {when} ({label})" if uk else f"⏸ Auto charging paused since {when} ({label})")
+        if p.get("resume_at"):
+            text += (f", сама відновиться о {self.clock(p['resume_at'])}" if uk else f", resumes at {self.clock(p['resume_at'])}")
+        return {"paused": True, "since": since, "why": why, "source": p.get("source"), "resume_at": p.get("resume_at"),
+                "text": text}
+
+    def resume_kb(self):
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+        uk = self.cfg.lang == "uk"
+        return InlineKeyboardMarkup([[InlineKeyboardButton("▶ Відновити авто-зарядку" if uk else "▶ Resume auto charging",
+                                                           callback_data="autoresume")]])
+
+    def resume_auto(self, source: str) -> str:
+        """Owner's one-tap resume: auto on again through the normal safe path (the next reading starts at 5 A and
+        climbs +5 A after each stable hold: safety_tick resets the ramp on the off -> on edge)."""
+        if not self._live_mode:
+            return self.t["auto_not_live"]
+        was = self.cfg.charge_mode
+        self._pause_file.unlink(missing_ok=True)
+        self.cfg.charge_mode = "on"
+        self._limit_applied = False
+        if was != "on":
+            self.control_action("auto_on", source, [{"key": "AUTO", "old": False, "new": True}])
+        self._pause_reminded = None
+        self.write_live()
+        return self.t["auto_on"] + (" Почну з 5 А, далі +5 А після стабільної паузи." if self.cfg.lang == "uk"
+                                    else " Starting at 5 A, then +5 A after each stable hold.")
+
+    async def on_autoresume(self, update, context) -> None:
+        q = update.callback_query
+        uid = update.effective_user.id if update.effective_user else None
+        if uid not in self.state.owners:
+            return await q.answer(self.t["restore_owner_only"], show_alert=True)
+        await q.answer()
+        await q.edit_message_text(html.escape(self.resume_auto("telegram")), parse_mode="HTML")
+
+    async def pause_reminder_tick(self, context, b, grid_on: bool) -> None:
+        """Auto paused 30 min while the grid is on and the battery is under 90 %: one note per pause, with ▶."""
+        pl = self.pause_live()
+        if not pl or pl.get("resume_at") or not grid_on or b.soc is None or b.soc >= 90:
+            return
+        since = pl.get("since")
+        if not since or time.time() - since < self.PAUSE_REMIND_S or getattr(self, "_pause_reminded", None) == since:
+            return
+        self._pause_reminded = since
+        uk = self.cfg.lang == "uk"
+        text = pl["text"] + (f". Мережа є, батарея {b.soc:.0f} %: бот не заряджає сам, поки пауза." if uk else
+                             f". The grid is on, battery {b.soc:.0f}%: the bot isn't steering while paused.")
+        await self.notify_owners(context, html.escape(text), kind=None, markup=self.resume_kb())
+
     async def restore_settings(self, source: str = "telegram") -> str:
         """Stop real changes and put back the settings saved before the first one. source: who asked (widget,
         miniapp, telegram, hub, watchdog): logged with every order (B2)."""
@@ -4825,7 +4918,7 @@ class GridBot:
         if q.data == "restore?":
             kb = InlineKeyboardMarkup([[InlineKeyboardButton(t["restore_yes"], callback_data="restore!"),
                                         InlineKeyboardButton(t["restore_no"], callback_data="restore_no")]])
-            return await q.message.reply_html(t["restore_ask"], reply_markup=kb)
+            return await q.message.reply_html(html.escape(self.restore_question()), reply_markup=kb)
         if q.data == "restore_no":
             return await q.edit_message_text(t["restore_cancel"])
         if not self._live_mode or self.cfg.charge_mode != "on":
@@ -4895,10 +4988,7 @@ class GridBot:
         if not self._live_mode:
             return await update.effective_message.reply_html(t["auto_not_live"])
         if arg == "on":
-            self._pause_file.unlink(missing_ok=True)
-            self.cfg.charge_mode = "on"
-            self._limit_applied = False
-            return await update.effective_message.reply_html(t["auto_on"])
+            return await update.effective_message.reply_html(html.escape(self.resume_auto("telegram")))
         if arg != "off":
             state = t["auto_state_on"] if self.cfg.charge_mode == "on" else t["auto_state_off"]
             return await update.effective_message.reply_html(state)
@@ -8026,6 +8116,7 @@ class GridBot:
         app.add_handler(CallbackQueryHandler(self.on_revoke, pattern=r"^revoke:-?\d+$"))
         app.add_handler(MessageHandler(filters.Text([TEXTS["uk"]["btn_more"], TEXTS["en"]["btn_more"]]), self.cmd_menu))
         app.add_handler(CallbackQueryHandler(self.on_restore, pattern=r"^restore"))
+        app.add_handler(CallbackQueryHandler(self.on_autoresume, pattern=r"^autoresume$"))
         app.add_handler(CallbackQueryHandler(self.on_pause1h, pattern=r"^pause1h$"))
         app.add_handler(CallbackQueryHandler(self.on_charge_now, pattern=r"^cn:(\d{1,3}|cancel|menu)$"))
         app.add_handler(CallbackQueryHandler(self.on_preset, pattern=r"^cp:[a-z0-9:]{1,24}$"))

@@ -1712,9 +1712,11 @@ struct ChargeCard: View {
                                                   : "Повернути мої налаштування")
                     }
                 }
-                .buttonStyle(TintedButtonStyle(color: Palette.off))
+                .buttonStyle(.link)                       // quiet: rarely needed, it pauses auto charging
+                .font(.caption)
+                .padding(.top, Space.m)
                 .disabled(store.restorePending || store.busy != nil)
-                .help("Записує на інвертор налаштування, збережені до реального режиму")
+                .help("Рідко потрібне: зупиняє авто-зарядку і записує на інвертор налаштування, збережені до реального режиму")
                 if let at = c.backupAt {
                     Text("Початкові налаштування збережено \(Fmt.clock(at, tz: store.tz, now: store.now))"
                          + (c.backupAmps.map { " · \($0) А" } ?? "")

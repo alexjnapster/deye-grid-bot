@@ -216,9 +216,13 @@
         <div class="row between"><b data-t="gpTitle">Обмеження мережі</b><span id="gpNow" class="sub"></span></div>
         <div id="gpChips" class="chips"></div>
       </div>
+      <div id="pauseBox" class="cn" style="display:none">
+        <div id="pauseText"></div>
+        <button id="resumeBtn" class="go" data-t="resume">▶ Відновити авто-зарядку</button>
+      </div>
       <button id="rampResetBtn" class="go">🔁 Почати зарядку з 5 А</button>
-      <button id="restoreBtn" class="warn" data-t="restore">↩️ Повернути мої налаштування</button>
-      <button id="resumeBtn" class="go" style="display:none" data-t="resume">Увімкнути автокерування</button>
+      <div class="sub" style="margin-top:18px" data-t="restoreNote">Рідко потрібне: зупиняє бота і записує старі налаштування.</div>
+      <button id="restoreBtn" class="chipBtn ghost" data-t="restore">↩️ Повернути мої налаштування</button>
     </div>
   </section>
 
@@ -260,7 +264,7 @@ let LANG = (tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsa
 const T = {
   uk: { on: 'Світло є', off: 'Світла немає', unk: 'Немає даних', since: 'з', volts: 'вольт', battery: 'Батарея', house: 'Будинок',
         day: 'Остання доба', lv: 'напруга', ls: 'батарея', lo: 'без світла', charging: 'Зарядка від мережі',
-        restore: '↩️ Повернути мої налаштування', resume: 'Увімкнути автокерування', cnTitle: '⚡ Зарядити зараз', cnCancel: 'Скасувати', cnHelp: 'Бот лише поспішає в межах усіх захистів: нічого вручну, жодних прямих команд.', cnMin: 'хв', gpTitle: 'Обмеження мережі', gpOff: 'без обмеження', gpNow: 'зараз', cnSent: 'Запит надіслано', today: 'Сьогодні', tomorrow: 'Завтра',
+        restore: '↩️ Повернути мої налаштування', resume: '▶ Відновити авто-зарядку', restoreNote: 'Рідко потрібне: зупиняє бота і записує старі налаштування.', cnTitle: '⚡ Зарядити зараз', cnCancel: 'Скасувати', cnHelp: 'Бот лише поспішає в межах усіх захистів: нічого вручну, жодних прямих команд.', cnMin: 'хв', gpTitle: 'Обмеження мережі', gpOff: 'без обмеження', gpNow: 'зараз', cnSent: 'Запит надіслано', today: 'Сьогодні', tomorrow: 'Завтра',
         offFor: 'без світла', h: 'год', m: 'хв', chargingNow: 'заряджається', giving: 'віддає', lasts: 'вистачить на',
         auto: 'авто', paused: 'на паузі', test: 'тест', step: 'крок', of: 'з', cap: 'Ліміт з мережі', week: ['відключень за 7 днів', 'год без світла', 'середня, В'],
         confirmRestore: 'Вимкнути автокерування зарядкою і повернути налаштування інвертора, які були до нього?',
@@ -269,7 +273,7 @@ const T = {
         nobody: 'Поки що лише ви', groupsN: 'груп', now: 'триває', removeQ: 'Забрати доступ у', inviteText: 'Запрошення до бота про світло й батарею', fcTitle: 'Прогноз · 24 год', d: 'д', yesterday: 'вчора', justNow: 'щойно', ifLost: 'без світла', full: 'повна', cams: 'Камери', camWait: 'вмикаю…', camOff: 'немає кадру', camSec: 'с тому', camShared: 'бачать усі, кому ви дали доступ', liveBtn: '▶ Наживо (домашній Wi-Fi)', liveHome: 'Наживо лише в домашній Wi-Fi', liveOpen: 'Відкриваю в браузері…', liveFail: 'Не вдалося відкрити наживо', srcLocal: 'Локально (домашній Wi-Fi)', srcCloud: 'Хмара', fcMin: 'мінімум', fcEmpty: 'За цим прогнозом батарея сяде о', fcFull: 'Повна о', fcOk: 'Вистачить до кінця всіх відключень за графіком', fcAssumed: 'якщо світла не буде весь час', fcLegend: 'червоне: без світла за графіком', kw: 'кВт', A: 'А', months: ['січня','лютого','березня','квітня','травня','червня','липня','серпня','вересня','жовтня','листопада','грудня'] },
   en: { on: 'Power on', off: 'Power off', unk: 'No data', since: 'since', volts: 'volts', battery: 'Battery', house: 'House',
         day: 'Last 24 hours', lv: 'voltage', ls: 'battery', lo: 'outage', charging: 'Grid charging',
-        restore: '↩️ Restore my settings', resume: 'Resume automatic control', cnTitle: '⚡ Charge now', cnCancel: 'Cancel', cnHelp: 'The bot only hurries within every protection: no manual mode, no direct commands.', cnMin: 'min', gpTitle: 'Grid cap', gpOff: 'no cap', gpNow: 'now', cnSent: 'Request sent', today: 'Today', tomorrow: 'Tomorrow',
+        restore: '↩️ Restore my settings', resume: '▶ Resume auto charging', restoreNote: 'Rarely needed: stops the bot and writes the old settings.', cnTitle: '⚡ Charge now', cnCancel: 'Cancel', cnHelp: 'The bot only hurries within every protection: no manual mode, no direct commands.', cnMin: 'min', gpTitle: 'Grid cap', gpOff: 'no cap', gpNow: 'now', cnSent: 'Request sent', today: 'Today', tomorrow: 'Tomorrow',
         offFor: 'off', h: 'h', m: 'min', chargingNow: 'charging', giving: 'supplying', lasts: 'lasts',
         auto: 'auto', paused: 'paused', test: 'test', step: 'step', of: 'of', cap: 'Grid limit', week: ['outages in 7 days', 'hours off', 'avg, V'],
         confirmRestore: 'Turn off automatic charge control and put back the inverter settings you had before?',
@@ -460,7 +464,9 @@ function render() {
     renderChargeNow(d);
     renderSafety(d);
     $('restoreBtn').style.display = paused ? 'none' : '';
-    $('resumeBtn').style.display = paused ? '' : 'none';
+    const pz = d.pause;                                 // ⏸ since when and why (owner 2026-12-18)
+    $('pauseBox').style.display = paused || pz ? '' : 'none';
+    $('pauseText').textContent = pz && pz.text ? pz.text : (paused ? t.paused : '');
   }
   // recent outages
   const outs = d.outages || [];
@@ -636,7 +642,8 @@ $('restoreBtn').onclick = () => {
     tg ? tg.showAlert(r.message || 'OK') : alert(r.message);
     load();
   };
-  tg ? tg.showConfirm(t.confirmRestore, go) : go(confirm(t.confirmRestore));
+  const q = (D && D.restore_question) || t.confirmRestore;   // "…поверне 70 А / мережу 50 А. Продовжити?"
+  tg ? tg.showConfirm(q, go) : go(confirm(q));
 };
 $('resumeBtn').onclick = async () => {
   const r = await api('/api/action', { action: 'auto_on' });
