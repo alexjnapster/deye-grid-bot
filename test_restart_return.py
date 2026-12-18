@@ -9,7 +9,7 @@ from charge_safety import StepPolicy
 K = "MAX_CHARGE_CURRENT"
 
 
-def _obs(p, at, v=175.0, grid=True, relay=True):
+def _obs(p, at, v=172.0, grid=True, relay=True):
     p.observe(grid_on=grid, relay_closed=relay, volts=v, hz=50.0, at=at)
 
 
@@ -46,7 +46,7 @@ def test_restart_goes_back_fast_to_the_level_that_held_and_no_further(tmp_path):
     _obs(q, t + 20)
     _obs(q, t + 41)
     need, fresh, fast = q.hold_needed(K, t + 41)
-    assert fast and need == 40 and fresh >= 2                  # 175 V is enough on the way back (normally 180 V)
+    assert fast and need == 40 and fresh >= 2                  # 172 V is enough on the way back (normally 175 V)
     assert q.decide(K, 95, t + 41)[1] == 10                    # still +5 A per step
     amps, at = 5, t + 41
     while amps < 55:
@@ -57,7 +57,7 @@ def test_restart_goes_back_fast_to_the_level_that_held_and_no_further(tmp_path):
         at += 41
     assert amps == 55 and q.fast_return_to(K, at) is None      # capped at the level that held
     need, _, fast = q.hold_needed(K, at)
-    assert not fast and need == 100                            # above it at 175 V: the normal hold
+    assert not fast and need == 100                            # above it at 172 V: the normal hold
 
 
 def test_restart_with_a_stale_level_climbs_normally(tmp_path):
