@@ -336,7 +336,9 @@ class StepPolicy:
         nxt = min(want, last + step)
         back = self.fast_return_to(k, at)
         hw = self.window(k, at)
-        if self.high_min_v and len(hw) >= MIN_FRESH and all(v >= self.high_min_v for _, v in hw):
+        steady = bool(hw) and max(v for _, v in hw) - min(v for _, v in hw) < self.rules.max_swing
+        # +15 A only on a strong AND steady grid: a hold that fell 214 -> 193 V (replay 2026-12-18 02:52) gets +5 A
+        if self.high_min_v and len(hw) >= MIN_FRESH and steady and all(v >= self.high_min_v for _, v in hw):
             step = max(step, CHARGE_NOW_STEP_A)     # owner 2026-12-18: a strong grid (all >= 190 V) climbs +15 A
             nxt = min(want, last + step)
         if back is not None and last < back and self.fm_recover_s and at <= self.recover_until:
