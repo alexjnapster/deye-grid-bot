@@ -15,6 +15,7 @@ Shared down: live.json, schedule.json, stations.json, tuning_suggestion.json, cl
 Up (--up): the menu bar's request files (any name.request / name.dismiss, e.g. charge_restore.request =
 "Повернути мої налаштування", charge_ramp_reset.request, charge_bands.request / .dismiss) and
 church.json / anker.json, which home processes write.
+Up from the Orange Pi (--up-pi, the only upload its key may run): church.json and camera frames (cams/*), nothing else.
 """
 from __future__ import annotations
 import gzip, io, json, os, re, sqlite3, struct, sys, tarfile, tempfile, time
@@ -26,6 +27,8 @@ SHARED = ["live.json", "schedule.json", "stations.json", "cloud-health.json", "t
 UP = {"church.json", "anker.json", "local.json", "peaks.json", "watchdog.json", "nightly.json", "livelan_status.json"}   # local.json: home Wi-Fi inverter reads (read only); peaks.json: their per-minute peak grid load (cloud/peaks.py); watchdog/nightly: Mac checks for the status page
 REQUEST = re.compile(r"^[a-z0-9_]+\.(request|dismiss)$")   # menu bar requests, any kind
 CAM_UP = re.compile(r"^cams/(cams\.json|[0-9]{1,2}\.jpg|door\.json|door\.jpg)$")   # camera frames from home for the server page
+PI_UP = re.compile(r"^(church\.json|cams/(cams\.json|[0-9]{1,2}\.jpg|door\.json|door\.jpg))$")   # --up-pi: the Orange Pi's key
+PI_UP_MAX = 8 * 1024 * 1024                                    # one --up-pi tar at most (a few JPEGs + JSON)
 CAMS = BOT / "cloud" / "hub" / "cams"
 CAM_WANTED = CAMS / "wanted.json"                              # the server page asks home for frames
 DB = BOT / "history.db"
@@ -33,12 +36,15 @@ FULL_EVERY = 7 * 86400
 LOOK_EVERY = float(os.getenv("DEYE_STREAM_LOOK", "0.25"))   # seconds between mtime checks (a stat each: ~free)
 
 
-def take_up(raw: bytes) -> list[str]:
+def take_up(raw: bytes, only: "re.Pattern | None" = None) -> list[str]:
+    """only: a name pattern every member must match (the Pi's --up-pi); anything else in the tar is skipped."""
     got = []
     if not raw:
         return got
     with tarfile.open(fileobj=io.BytesIO(raw)) as tar:
         for m in tar.getmembers():
+            if only is not None and not (m.isfile() and only.match(m.name)):
+                continue
             if m.isfile() and CAM_UP.match(m.name) and m.size < 2_000_000:
                 data = tar.extractfile(m).read()
                 if m.name.endswith(".json"):
@@ -246,6 +252,13 @@ def note_home_ip(env: dict | None = None) -> str | None:
 
 
 def main(argv: list[str]) -> int:
+    if argv == ["--up-pi"]:                      # the Orange Pi (orangepi/home/stream-gate.py): church.json + camera frames
+        raw = sys.stdin.buffer.read(PI_UP_MAX + 1)
+        if len(raw) > PI_UP_MAX:
+            print("--up-pi: too big", file=sys.stderr)
+            return 1
+        take_up(raw, only=PI_UP)
+        return 0
     if "--up" in argv:
         take_up(sys.stdin.buffer.read())
         note_home_ip()

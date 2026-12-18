@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Forced command for the Orange Pi's SSH key on the server (authorized_keys: command="... stream-gate.py DIR").
 
-The Pi's key may run exactly three read-only things:
+The Pi's key may run exactly these (three read-only, one narrow upload):
   * the down stream that `cloud/mirror.py stream` asks for:
         cd DIR && exec /usr/bin/python3 cloud/snapshot.py --stream [--full | --since JSON]
   * cloud/failover.py's probe, byte for byte (is the server bot active, how old is its live.json)
   * the standby's daily state copy: cd DIR && /usr/bin/python3 cloud/snapshot.py --state
+  * the Pi's upload: cd DIR && /usr/bin/python3 cloud/snapshot.py --up-pi (tar on stdin; snapshot.py keeps only
+    church.json and cams/* frames, at most 8 MB)
 Anything else (a shell, --up, push, backup, scp) is refused. The stream's arguments are checked and handed to
 execv; the two fixed commands run as constants, so nothing in a request can run a second command.
 """
@@ -48,6 +50,9 @@ def main() -> int:
     if cmd == f"cd {rdir} && {PY} cloud/snapshot.py --state":
         os.chdir(rdir)
         os.execv(PY, [PY, "cloud/snapshot.py", "--state"])
+    if cmd == f"cd {rdir} && {PY} cloud/snapshot.py --up-pi":
+        os.chdir(rdir)
+        os.execv(PY, [PY, "cloud/snapshot.py", "--up-pi"])
     args = allowed(cmd, rdir)
     if args is None:
         print("orangepi-home key: only the data stream is allowed", file=sys.stderr)

@@ -127,3 +127,18 @@ and `rm ~/Developer/deye-grid-bot/cloud/orangepi.txt` so the Mac stops deferring
 ```bash
 ssh oleksandr@192.168.86.216 'sudo systemctl disable --now deye-home-hubcast deye-home-tv deye-home-mirror deye-home-standby; sudo rm -f /etc/systemd/system/deye-home-*.service; sudo rm -rf /etc/systemd/system/deye-home-tv.service.d; sudo systemctl daemon-reload; sudo rm -rf /opt/deye-home'
 ```
+
+## The Pi's upload (church.json + camera frames), added 18 Dec 2026
+
+With hubcast on the Pi, church.json (the bot's morning brief) and the camera frames / doorbell for the server page
+are made on the Pi. The Pi's mirror (`stream` mode, `PiUp`) sends them through the one upload its key may run:
+`cd deye-grid-bot && /usr/bin/python3 cloud/snapshot.py --up-pi` (tar on stdin, at most 8 MB; snapshot.py keeps only
+`church.json` and `cams/*`). Install order: server first, then the Pi.
+1. Release (snapshot.py with `--up-pi` reaches the server).
+2. On the server: back up and replace the gate:
+   `cp ~/.ssh/deye-stream-gate.py ~/.ssh/deye-stream-gate.py.bak-$(date +%Y%m%d-%H%M)` then copy
+   `orangepi/home/stream-gate.py` over it (mode 700).
+3. The Pi's mirror (cloud/mirror.py from the release) starts sending; log line `up-pi failed` means the gate is old.
+   `DEYE_PI_UP=0` in the unit turns it off.
+The Mac's mirror keeps sending frames it fetches from the Pi's hubcast too (harmless duplicates) until its own
+CamRelay is retired.

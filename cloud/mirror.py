@@ -262,13 +262,19 @@ def up_files(sent: dict, mtimes: dict, moving: list[str] | None = None) -> dict:
     return out
 
 
-def send_up(up: dict) -> None:
+def up_tar(up: dict) -> bytes:
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
         for n, b in up.items():
             ti = tarfile.TarInfo(n); ti.size = len(b); ti.mtime = int(time.time())
             tar.addfile(ti, io.BytesIO(b))
-    r = ssh(f"cd {rdir()} && /usr/bin/python3 cloud/snapshot.py --up", buf.getvalue(), timeout=60)
+    return buf.getvalue()
+
+
+def send_up(up: dict, pi: bool = False) -> None:
+    """pi: the Orange Pi's key, whose server gate allows only this exact --up-pi command (orangepi/home/stream-gate.py)."""
+    r = ssh(f"cd {rdir()} && /usr/bin/python3 cloud/snapshot.py {'--up-pi' if pi else '--up'}", up_tar(up),
+            timeout=30 if pi else 60)
     if r.returncode:
         raise RuntimeError(r.stderr.decode(errors="replace")[-300:])
 
@@ -448,6 +454,52 @@ class CamRelay:
         if listed:
             up["cams/cams.json"] = json.dumps(listed, ensure_ascii=False).encode()
         return up
+
+
+class PiUp:
+    """The Orange Pi (stream-only mode, hubcast on the Pi): what its hubcast makes goes to the server through the
+    one upload its key may run (snapshot.py --up-pi): church.json when it changes (the bot's morning brief), the
+    doorbell at once, and camera frames while a screen looks (cams_wanted.json comes down the stream)."""
+
+    def __init__(self):
+        self.cams = CamRelay()
+        self.church_sent: float | None = None
+        self.fails = 0
+        self.next_try = 0.0
+
+    def collect(self, now: float) -> tuple[dict, float | None]:
+        up, church_m = {}, None
+        p = BOT / "church.json"
+        try:
+            m = p.stat().st_mtime
+            if m != self.church_sent:
+                up["church.json"], church_m = p.read_bytes(), m
+        except OSError:
+            pass
+        up.update(self.cams.door())
+        if self.cams.due(now):
+            up.update(self.cams.collect(now))
+        return up, church_m
+
+    def tick(self, now: float) -> None:
+        if now < self.next_try:
+            return
+        up, church_m = self.collect(now)
+        if not up:
+            return
+        try:
+            send_up(up, pi=True)
+        except Exception as e:
+            self.fails += 1
+            self.next_try = now + min(300, 10 * self.fails)
+            if self.fails in (1, 5) or self.fails % 50 == 0:
+                log(f"up-pi failed ({self.fails}x): {str(e)[:200]}")
+            return
+        if church_m is not None:
+            self.church_sent = church_m
+        if self.fails:
+            log(f"up-pi works again after {self.fails} failures")
+        self.fails = 0
 
 
 # ---------- loop ----------
@@ -764,9 +816,11 @@ def loop() -> None:
 
 
 def stream_only() -> None:
-    """Data only (the Orange Pi, orangepi/home/): keeps the down stream running and does nothing else.
-    No standby bot, nothing sent up, no code push, no backups; safe to run beside the Mac's mirror."""
+    """Data only (the Orange Pi, orangepi/home/): keeps the down stream running. The only thing sent up is what the
+    Pi's own hubcast makes (PiUp: church.json, camera frames), and only while hubcast runs here. No standby bot, no
+    code push, no backups; safe to run beside the Mac's mirror."""
     st, fails = Stream(), 0
+    up = PiUp() if os.getenv("DEYE_PI_UP", "1") != "0" else None
     log("mirror started (stream only)")
     while True:
         now = time.time()
@@ -784,6 +838,8 @@ def stream_only() -> None:
                 write_status(error=str(e)[:300], failed_at=now)
         elif now - st.started > 60 and fails:
             log(f"link back after {fails} tries"); fails = 0
+        if up is not None and hubcast_base().startswith("http://127.0.0.1"):
+            up.tick(now)
         time.sleep(TICK)
 
 

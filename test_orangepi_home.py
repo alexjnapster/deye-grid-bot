@@ -163,3 +163,84 @@ def test_mac_takes_over_when_the_pi_heartbeat_is_stale(tmp_path, monkeypatch):
     monkeypatch.setattr(mirror, "_pi", lambda *a, **k: R())
     fo, clock, started = _silent_failover(tmp_path, monkeypatch, peer=lambda: mirror.pi_standby_ok("pi"))
     assert _run(fo, clock, 300)[-1] == "leading"                     # heartbeat from long ago: the Pi is not covering
+
+
+# ---------- the Pi's one upload (--up-pi): church.json + camera frames from the Pi's hubcast ----------
+
+def _gate_runs(monkeypatch, cmd):
+    """What the gate would exec for SSH_ORIGINAL_COMMAND=cmd (None: refused)."""
+    ran = []
+    monkeypatch.setenv("SSH_ORIGINAL_COMMAND", cmd)
+    monkeypatch.setattr(gate.sys, "argv", ["stream-gate.py", R])
+    monkeypatch.setattr(gate.os, "chdir", lambda p: None)
+    monkeypatch.setattr(gate.os, "execv", lambda path, args: ran.append(args) or (_ for _ in ()).throw(SystemExit(0)))
+    try:
+        rc = gate.main()
+    except SystemExit:
+        rc = 0
+    return ran[0] if ran else None
+
+
+def test_gate_runs_the_pi_upload_exactly(monkeypatch):
+    up = f"cd {R} && /usr/bin/python3 cloud/snapshot.py --up-pi"
+    assert _gate_runs(monkeypatch, up) == ["/usr/bin/python3", "cloud/snapshot.py", "--up-pi"]
+    for bad in (up + " ", up + "; id", up.replace("--up-pi", "--up"), up + " --stream",
+                f"cd {R} && /usr/bin/python3 cloud/snapshot.py --up-pi --db", up.replace(R, "/etc")):
+        assert _gate_runs(monkeypatch, bad) is None, bad
+
+
+def test_pi_upload_command_is_what_the_gate_allows(monkeypatch):
+    sent = []
+    monkeypatch.setattr(mirror, "conf", lambda: {"REMOTE_DIR": R})
+    monkeypatch.setattr(mirror, "ssh", lambda remote, data=None, timeout=60: sent.append(remote) or
+                        __import__("subprocess").CompletedProcess([], 0, b"", b""))
+    mirror.send_up({"church.json": b"{}"}, pi=True)
+    assert _gate_runs(monkeypatch, sent[0]) == ["/usr/bin/python3", "cloud/snapshot.py", "--up-pi"]
+
+
+def _snapshot(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("snapshot_t", HERE / "cloud/snapshot.py")
+    snap = importlib.util.module_from_spec(spec); spec.loader.exec_module(snap)
+    monkeypatch.setattr(snap, "BOT", tmp_path)
+    monkeypatch.setattr(snap, "CAMS", tmp_path / "cloud/hub/cams")
+    return snap
+
+
+def test_up_pi_keeps_only_church_and_camera_frames(tmp_path, monkeypatch):
+    snap = _snapshot(tmp_path, monkeypatch)
+    raw = mirror.up_tar({"church.json": b'{"items": []}', "cams/0.jpg": b"\xff\xd8jpeg", "cams/cams.json": b"[]",
+                         "cams/door.json": b"{}", "charge_restore.request": b"x", "local.json": b"{}",
+                         "settings.json": b"{}", "watchdog.json": b"{}", "cams/1.jpg": b"not a jpeg",
+                         "../x.json": b"{}"})
+    got = snap.take_up(raw, only=snap.PI_UP)
+    assert sorted(got) == ["cams/0.jpg", "cams/cams.json", "cams/door.json", "church.json"]
+    assert not (tmp_path / "charge_restore.request").exists() and not (tmp_path / "local.json").exists()
+    assert not (tmp_path / "settings.json").exists() and (tmp_path / "church.json").exists()
+
+
+def test_up_pi_refuses_a_too_big_upload(tmp_path, monkeypatch):
+    snap = _snapshot(tmp_path, monkeypatch)
+    monkeypatch.setattr(snap, "PI_UP_MAX", 10)
+    import io
+    monkeypatch.setattr(snap.sys, "stdin", type("S", (), {"buffer": io.BytesIO(mirror.up_tar({"church.json": b"{}" * 50}))})())
+    assert snap.main(["--up-pi"]) == 1 and not (tmp_path / "church.json").exists()
+
+
+def test_pi_sends_church_once_and_retries_after_a_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr(mirror, "BOT", tmp_path)
+    (tmp_path / "church.json").write_text("{}")
+    calls, fail = [], [True]
+
+    def send(up, pi=False):
+        calls.append((sorted(up), pi))
+        if fail[0]:
+            raise RuntimeError("gate says no")
+    monkeypatch.setattr(mirror, "send_up", send)
+    monkeypatch.setattr(mirror, "log", lambda *a: None)
+    u = mirror.PiUp()
+    u.tick(1000.0)                     # fails: church.json stays pending
+    u.tick(1005.0)                     # backing off: nothing sent
+    fail[0] = False
+    u.tick(1011.0)                     # retried and sent
+    u.tick(1020.0)                     # unchanged: nothing more
+    assert calls == [(["church.json"], True), (["church.json"], True)]
