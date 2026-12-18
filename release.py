@@ -346,11 +346,16 @@ def deploy_nightly() -> None:
         if r.returncode:
             say("⚠ nightly: tarball not sent: " + (r.stderr or b"").decode(errors="replace")[-300:])
             return
-        rd = mirror.rdir()
-        r = mirror.ssh(f"cd {rd}/cloud && ch=0; for u in deye-nightly.service deye-nightly.timer; do "
+        # the units go from the release itself: the mirror's code push carries .service but not .timer files
+        units = io.BytesIO()
+        with tarfile.open(fileobj=units, mode="w") as t:
+            for u in ("deye-nightly.service", "deye-nightly.timer"):
+                t.add(SRC / "cloud" / u, arcname=u)
+        r = mirror.ssh(f"d=$(mktemp -d) && cd $d && tar -x && ch=0; for u in deye-nightly.service deye-nightly.timer; do "
                        f"cmp -s $u /etc/systemd/system/$u || {{ sudo -n install -m 644 $u /etc/systemd/system/$u && ch=1; }}; done; "
+                       f"cd / && rm -rf $d; "
                        f"[ $ch = 1 ] && sudo -n systemctl daemon-reload; sudo -n systemctl enable -q --now deye-nightly.timer; "
-                       f"echo timer=$(systemctl is-active deye-nightly.timer) changed=$ch", timeout=60)
+                       f"echo timer=$(systemctl is-active deye-nightly.timer) changed=$ch", data=units.getvalue(), timeout=60)
         out = (r.stdout or b"").decode(errors="replace").strip()
         if "timer=active" in out:
             ok(f"nightly: tarball sent ({len(tgz) // 1024} KB), server timer active" + (" (units updated)" if "changed=1" in out else ""))
