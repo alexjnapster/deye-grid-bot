@@ -2297,3 +2297,49 @@ def test_not_charging_alert_states_relay_and_measured_voltage(server, tmp_path):
         assert "нижча за його захист" not in msg[-1]
         await b.deye.close()
     asyncio.run(go())
+
+
+# ---- air alerts: alerts.in.ua puts the location's own uid in location_oblast_uid (2026-12-18) ----------------------
+def _live_rec(i, title, typ, uid, oblast="Дніпропетровська область", raion=None, level="red", started=None,
+              finished=None, oblast_uid="same"):
+    a = {"id": i, "location_title": title, "location_type": typ, "location_uid": uid, "location_oblast": oblast,
+         "location_raion": raion, "alert_type": "air_raid", "alert_level": level, "started_at": started,
+         "finished_at": finished, "updated_at": started, "notes": None}
+    if oblast_uid == "same":
+        a["location_oblast_uid"] = int(uid)          # as the API sent it on 2026-12-18: 332 for м. Дніпро, 44 for its raion
+    elif oblast_uid is not None:
+        a["location_oblast_uid"] = oblast_uid
+    return a
+
+
+def test_air_matches_oblast_by_title_when_uid_is_the_locations_own():
+    import airalert
+    from datetime import datetime, timezone
+    now = datetime(2026, 12, 18, 3, 30, tzinfo=timezone.utc).timestamp()
+    iso = lambda h: datetime.fromtimestamp(now - h * 3600, timezone.utc).isoformat().replace("+00:00", "Z")
+    live = [
+        _live_rec(1, "м. Дніпро", "city", "5332", started=iso(0.2), oblast_uid=332),
+        _live_rec(2, "Дніпровський район", "raion", "44", started=iso(0.2)),
+        _live_rec(3, "м. Дніпро", "city", "5332", started=iso(0.2), oblast_uid=None),     # field missing
+        _live_rec(4, "м. Київ", "city", "31", oblast="м. Київ", started=iso(0.2)),        # another oblast
+    ]
+    st = airalert.summarize(live, "9", "Дніпро", now)
+    assert st.active
+
+    # Нікополь is in our oblast but is not our place: never an alert for us
+    nik = [_live_rec(5, "м. Нікополь", "city", "5351", started=iso(1)),
+           _live_rec(6, "Нікопольська територіальна громада", "hromada", "351", raion="Нікопольський район",
+                     started=iso(1))]
+    assert not airalert.summarize(nik, "9", "Дніпро", now).active
+    # a "Дніпровський район" of another oblast (Kyiv's) is not ours either
+    assert not airalert.summarize([_live_rec(7, "Дніпровський район", "raion", "700", oblast="м. Київ",
+                                             started=iso(1))], "9", "Дніпро", now).active
+
+    hist = [
+        _live_rec(10, "Дніпровська територіальна громада", "hromada", "332", raion="Дніпровський район",
+                  started=iso(3), finished=iso(1)),
+        _live_rec(11, "м. Дніпро", "city", "5332", started=iso(30), finished=iso(29)),
+        _live_rec(12, "м. Нікополь", "city", "5351", started=iso(10), finished=iso(9)),
+    ]
+    h = airalert.history_summary(hist, "9", "Дніпро", now)
+    assert h["count_24h"] == 1 and h["count_7d"] == 2 and h["count_30d"] == 2
