@@ -400,7 +400,7 @@ struct MainPage: View {
             }
             ScheduleStrip()
             if let f = store.live.forecast { ForecastCard(f: f) }
-            EnergyFlowView().frame(height: 140).card(padding: Space.m)
+            EnergyFlowView().frame(height: 140).opacity(store.dataIsOld ? 0.5 : 1).card(padding: Space.m)
             CamerasRow(dir: store.dir)
             VStack(spacing: Space.m) {
                 DetailsHeader(open: $detailsOpen)
@@ -1131,7 +1131,7 @@ struct EnergyFlowView: View {
         let hasSolar = l.solar != nil
         let off = l.grid == "off"
         // dots move only while the panel is on screen (and never with Reduce Motion): ~0% CPU when closed
-        let paused = !store.panelVisible || reduceMotion
+        let paused = !store.panelVisible || reduceMotion || store.dataIsOld   // old numbers never animate as if live
         GeometryReader { geo in
             let w = geo.size.width, h = geo.size.height
             let midY: CGFloat = hasSolar ? 64 : 46
