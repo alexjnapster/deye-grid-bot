@@ -27,7 +27,12 @@ case "$cmd" in
     need
     [[ -z "$(git -C "$WT/$name" status --porcelain | grep -v " \.venv$")" ]] || { echo "$WT/$name has uncommitted changes: commit them first"; exit 1; }
     [[ "$(git branch --show-current)" == main ]] || { echo "the main folder is not on main"; exit 1; }
-    git merge --no-ff --no-edit "wt/$name"
+    if ! git merge --no-ff --no-edit "wt/$name"; then
+      # refused (a release is running: the hook says so) or a conflict: leave main as it was, keep the working copy
+      git merge --abort 2>/dev/null
+      echo "not merged: main is unchanged and $WT/$name is kept. A release running: wait for it and run this again. A conflict: tools/worktree.sh sync '$name', resolve it in your copy, then done."
+      exit 1
+    fi
     git worktree remove "$WT/$name" && git branch -d "wt/$name"
     echo "wt/$name merged into main. Ship it with ./release.sh";;
   *) sed -n 2,10p "$0"; exit 1;;
