@@ -9,6 +9,6 @@ L=/opt/deye-home/logs/health.log
   cat /proc/pressure/memory /proc/pressure/io 2>/dev/null | sed 's/^/psi /'
   ps -eo rss,pcpu,stat,etime,comm --sort=-rss | head -6
   echo "sessions: $(timeout 10 loginctl list-sessions --no-legend 2>&1 | wc -l) (logind $(timeout 10 loginctl list-sessions >/dev/null 2>&1 && echo ok || echo STUCK))"
-  dmesg 2>/dev/null | tail -n 200 | grep -iE 'oom|killed process|mmc|i/o error|hung_task|blocked for' | tail -4
+  dmesg 2>/dev/null | tail -n 200 | grep -iE 'out of memory|oom-kill|killed process|mmc[0-9]+:.*(error|timeout|retry)|i/o error|hung_task|blocked for more' | tail -4
 } >> "$L" 2>&1
 sync "$L" 2>/dev/null || sync
