@@ -13,7 +13,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 
+import json
+import logging
 import math
+import os
+import time
 
 import httpx
 
@@ -21,6 +25,20 @@ API = "https://api.alerts.in.ua/v1/alerts/active.json"
 # Alert history of one location (own limit: 2 requests a minute; we ask once in 3 hours). Global: 8-10 a minute per IP.
 HISTORY_API = "https://api.alerts.in.ua/v1/regions/{uid}/alerts/month_ago.json"
 HISTORY_EVERY = 3 * 3600
+# A red alert that ends and comes back within this time is one alert (7-day replay, Dec 2026: 8 such flickers of
+# 2-3 min, each a needless all-clear + new alert pair). The cost: the all-clear comes this much later.
+END_GRACE_S = 180
+# Cross-check: ubilling (free) at most this often, and only while alerts.in.ua has no record for the whole oblast.
+CROSS_CHECK_EVERY = 60
+CROSS_CHECK_AFTER_S = 180              # ubilling must be on this long before alerts.in.ua is called suspect
+STATE_MAX_AGE_S = 6 * 3600             # a saved alert older than this is not restored after a restart
+MISMATCH_UK = "alerts.in.ua: дані не збігаються з резервом"
+log = logging.getLogger("airalert")
+
+
+class AirSuspect(RuntimeError):
+    """The source answered, but its data can't be trusted (format drift, disagrees with the backup):
+    the next source is used and the reason stays visible on the state."""
 UA_ALARM_API = "https://api.ukrainealarm.com/api/v3/alerts"
 UBILLING_API = "https://ubilling.net.ua/aerialalerts/"
 UA_ALARM_TYPES = {"AIR": "air_raid", "ARTILLERY": "artillery_shelling", "URBAN_FIGHTS": "urban_fights",
@@ -140,6 +158,9 @@ class AirState:
     areas: list[dict] = field(default_factory=list)       # each active record for us: {title, type, level, kind, since, uid}
     threat_items: list[dict] = field(default_factory=list)  # {type, level, since, text (source_message)}
     notes: str = ""                      # the alert's notes («За повідомленням голови ОВА»)
+    # when a red alert really ended: the moment the source first said so, before the END_GRACE_S hold.
+    # Set only on the check that reports the end; the all-clear's time and duration use it.
+    ended: float | None = None
     updated: float | None = None         # newest updated_at of our records
     history: dict | None = None          # month history summary, see history_summary()
 
@@ -242,15 +263,31 @@ def _ts(s: str | None) -> float | None:
         return None
 
 
+def in_oblast(alert: dict, oblast_uid: str) -> bool:
+    """alerts.in.ua puts the location's own uid in location_oblast_uid (м. Дніпро: 332, Дніпровський район: 44),
+    so the oblast id alone matched nothing from Dec 2026; the oblast title still names it."""
+    return (str(alert.get("location_oblast_uid")) == str(oblast_uid)
+            or (OBLASTS.get(str(oblast_uid)) is not None
+                and str(alert.get("location_oblast") or "").strip() == OBLASTS[str(oblast_uid)]))
+
+
+def check_format(alerts: list) -> None:
+    """Raise AirSuspect when active.json has alerts but not the fields every match depends on."""
+    recs = [a for a in alerts if isinstance(a, dict)]
+    if not alerts:
+        return
+    if not recs:
+        raise AirSuspect("alerts.in.ua: змінився формат даних (записи не є об'єктами)")
+    if not any(("location_oblast" in a or "location_oblast_uid" in a) for a in recs):
+        raise AirSuspect("alerts.in.ua: змінився формат даних (немає location_oblast)")
+    if not any(("location_title" in a and "started_at" in a) for a in recs):
+        raise AirSuspect("alerts.in.ua: змінився формат даних (немає location_title/started_at)")
+
+
 def relevant(alert: dict, oblast_uid: str, place: str) -> bool:
     """Our oblast as a whole, or the raion/hromada/city whose title contains our place
     (e.g. 'Дніпро' matches 'м. Дніпро', 'Дніпровський район', 'Дніпровська територіальна громада')."""
-    # alerts.in.ua now puts the location's own uid in location_oblast_uid (м. Дніпро: 332, Дніпровський район: 44),
-    # so the oblast id alone matched nothing from Dec 2026; the oblast title still names it.
-    in_oblast = (str(alert.get("location_oblast_uid")) == str(oblast_uid)
-                 or (OBLASTS.get(str(oblast_uid)) is not None
-                     and str(alert.get("location_oblast") or "").strip() == OBLASTS[str(oblast_uid)]))
-    if not in_oblast:
+    if not in_oblast(alert, oblast_uid):
         return False
     if alert.get("location_type") == "oblast":
         return True
@@ -435,7 +472,8 @@ def summarize_ubilling(data: dict, oblast: str, tz, now: float) -> AirState:
 
 class AirAlerts:
     def __init__(self, token: str = "", oblast_uid: str = "9", place: str = "Дніпро", ua_alarm_key: str = "",
-                 ua_alarm_regions: str = "", free_source: bool = True, tz=None):
+                 ua_alarm_regions: str = "", free_source: bool = True, tz=None, state_path=None,
+                 end_grace_s: float = END_GRACE_S):
         self.token, self.oblast_uid, self.place = token, oblast_uid, place
         self.ua_alarm_key = ua_alarm_key
         self.ua_alarm_regions = {x.strip() for x in (ua_alarm_regions or oblast_uid).split(",") if x.strip()}
@@ -447,6 +485,16 @@ class AirAlerts:
         self.client: httpx.AsyncClient | None = None   # the bot's shared client; a fresh one if not set
         self.history: dict | None = None
         self._history_at = 0.0
+        self.end_grace_s = end_grace_s
+        self._end_seen: float | None = None    # when the source first said a red alert ended (grace running)
+        self._ub_at, self._ub_state = 0.0, None  # cross-check: last ubilling answer and when
+        self._suspect = False
+        # state_path: the last alert survives a restart, so a restart during an alert neither repeats
+        # «тривога» nor loses the all-clear (the bot restarts on every deploy, several times an alert).
+        self.state_path = state_path
+        self._saved_key = None
+        if state_path:
+            self.state = self._restore(time.time())
 
     async def _get(self, url: str, **kw) -> httpx.Response:
         if self.client is not None:
@@ -466,7 +514,15 @@ class AirAlerts:
         return out
 
     async def fetch(self, now: float) -> AirState:
-        last = None
+        """The state to show and announce: the first source that answers and can be trusted, a red alert held
+        through a short gap (END_GRACE_S), saved for the next start."""
+        st = await self._fetch_raw(now)
+        st = self._steady(st, now)
+        self._save(st)
+        return st
+
+    async def _fetch_raw(self, now: float) -> AirState:
+        last, suspect = None, None
         for name in self.sources:
             try:
                 st = await getattr(self, "_fetch_" + name.replace(".", "_"))(now)
@@ -474,11 +530,99 @@ class AirAlerts:
                 if st.active and not st.level:
                     st.level = "red"               # sources without levels only report declared alerts
                 self.errors.pop(name, None)
+                if suspect and not st.error:
+                    st.error = suspect             # visible: why the backup answers
                 return st
             except Exception as e:
                 self.errors[name] = str(e)[:200]
+                if isinstance(e, AirSuspect) and suspect is None:
+                    suspect = str(e)[:200]
                 last = e
         raise last or RuntimeError("no air alert source")
+
+    def _steady(self, st: AirState, now: float) -> AirState:
+        """A red alert that the source ends is held for end_grace_s: if it comes back meanwhile, it is the same
+        alert (same start), not an all-clear plus a new alert."""
+        prev = self.state
+        if st.active:
+            if prev.active and self._end_seen is not None and prev.since and st.since and prev.since < st.since:
+                st.since = prev.since              # came back within the grace: one alert, one duration
+            self._end_seen = None
+            return st
+        if not prev.active or self.end_grace_s <= 0:
+            self._end_seen = None
+            return st
+        if self._end_seen is None:
+            self._end_seen = now
+        if now - self._end_seen >= self.end_grace_s:
+            st.ended, self._end_seen = self._end_seen, None
+            return st
+        held = AirState(active=True, place=prev.place, since=prev.since, kinds=list(prev.kinds),
+                        threats=list(prev.threats), level=prev.level or "red", checked=now, source=st.source,
+                        threat_source=prev.threat_source, history=st.history or prev.history, areas=prev.areas,
+                        threat_items=prev.threat_items, notes=prev.notes, updated=prev.updated, error=st.error)
+        return held
+
+    def _restore(self, now: float) -> AirState:
+        try:
+            with open(self.state_path, encoding="utf-8") as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            return AirState()
+        if not isinstance(d, dict) or not d.get("active") or now - float(d.get("checked") or 0) > STATE_MAX_AGE_S:
+            return AirState()
+        self._saved_key = (True, d.get("level"), d.get("since"))
+        return AirState(active=True, level=d.get("level") or "red", since=d.get("since"), place=d.get("place") or "",
+                        kinds=list(d.get("kinds") or []), threats=list(d.get("threats") or []),
+                        source=d.get("source") or "", checked=float(d.get("checked") or now))
+
+    def _save(self, st: AirState) -> None:
+        """Written only when the alert starts, ends or changes level, not every check."""
+        if not self.state_path:
+            return
+        key = (bool(st.active), st.level if st.active else None, st.since if st.active else None)
+        if key == self._saved_key:
+            return
+        d = {"active": st.active, "level": st.level, "since": st.since, "place": st.place, "kinds": st.kinds,
+             "threats": st.threats, "source": st.source, "checked": st.checked}
+        try:
+            tmp = f"{self.state_path}.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(d, f, ensure_ascii=False)
+            os.replace(tmp, self.state_path)
+            self._saved_key = key
+        except OSError as e:
+            self.errors["air state file"] = str(e)[:200]
+
+    async def _cross_check(self, alerts: list, now: float) -> None:
+        """alerts.in.ua answered but has no record for our whole oblast. If the free backup has had the oblast on
+        alert for CROSS_CHECK_AFTER_S, alerts.in.ua is suspect (Dec 2026: a format change hid every alert behind
+        HTTP 200). Only this direction: alerts.in.ua on and the backup calm is normal (it is more local)."""
+        if not (self.free_source and self.oblast_uid in OBLASTS):
+            return
+        if any(isinstance(a, dict) and in_oblast(a, self.oblast_uid) for a in alerts):
+            self._clear_suspect()
+            return
+        if now - self._ub_at >= CROSS_CHECK_EVERY:
+            self._ub_at = now
+            try:
+                self._ub_state = await self._fetch_ubilling(now)
+            except Exception as e:
+                self.errors["ubilling cross-check"] = str(e)[:200]
+                self._ub_state = None
+        ub = self._ub_state
+        if ub is not None and ub.active and now - (ub.since or now) >= CROSS_CHECK_AFTER_S:
+            if not self._suspect:
+                log.warning("%s: ubilling has %s on alert since %s, alerts.in.ua has no record for it",
+                            MISMATCH_UK, OBLASTS[self.oblast_uid], ub.since)
+                self._suspect = True
+            raise AirSuspect(MISMATCH_UK)
+        self._clear_suspect()
+
+    def _clear_suspect(self) -> None:
+        if self._suspect:
+            log.info("alerts.in.ua agrees with the backup again")
+            self._suspect = False
 
     async def _fetch_alerts_in_ua(self, now: float) -> AirState:
         headers = {"Authorization": f"Bearer {self.token}", "Accept": "application/json"}
@@ -489,11 +633,14 @@ class AirAlerts:
             alerts = self._cached
         elif r.status_code == 200:
             self._last_modified = r.headers.get("Last-Modified")
-            alerts = self._cached = r.json().get("alerts") or []
+            alerts = r.json().get("alerts") or []
+            check_format(alerts)               # before caching: a bad list is never reused on 304
+            self._cached = alerts
         elif r.status_code in (401, 403):
             raise RuntimeError(f"alerts.in.ua refused the token (HTTP {r.status_code})")
         else:
             raise RuntimeError(f"alerts.in.ua HTTP {r.status_code}")
+        await self._cross_check(alerts, now)
         st = summarize(alerts, self.oblast_uid, self.place, now)
         await self._refresh_history(now)
         st.history = self.history
