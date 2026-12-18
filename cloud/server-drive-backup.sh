@@ -13,11 +13,13 @@
 # then the MD5 Drive reports is compared with the local file. Newest 30 are kept.
 # On failure: Telegram to the first ALLOWED_CHAT_IDS with the bot's token (never printed).
 #
+# Also uploads the Orange Pi's bundles waiting in ~/deye-pi-backup (orangepi/home/pi-backup.sh) to DeyeBackup/pi.
 # Overrides (for tests on a copy): BOT_DIR, BACKUP_HOME, RECIPIENT_FILE, RCLONE_DEST, STATUS_FILE,
-# SYSROOT (where etc/ is read from; a missing dir skips the system part), KEEP, NO_TELEGRAM=1.
+# SYSROOT (where etc/ is read from; a missing dir skips the system part), KEEP, NO_TELEGRAM=1,
+# PI_BACKUP_DIR, PI_RCLONE_DEST, PATH_FIRST (a folder searched first: a fake rclone in tests).
 # Plain bash; also runs under macOS bash 3.2 for local tests.
 set -euo pipefail
-export PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:$PATH"
+export PATH="${PATH_FIRST:+$PATH_FIRST:}/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:$PATH"   # PATH_FIRST: tests (fake rclone)
 export RCLONE_LOG_LEVEL="${RCLONE_LOG_LEVEL:-ERROR}"
 umask 077
 
@@ -138,6 +140,29 @@ if (( N > KEEP )); then
   N="$KEEP"
 fi
 rclone lsf --files-only "$DEST" --include '*.part' | while IFS= read -r p; do if [[ "$p" != "$NAME.part" ]]; then rclone deletefile "$DEST/$p" || true; fi; done
+
+# --- the Orange Pi's bundles (already age-encrypted on the Pi, sent by its gated key into ~/deye-pi-backup):
+# upload each, check Drive's MD5, then delete it here. A problem here never fails the server's own backup.
+PI_IN="${PI_BACKUP_DIR:-$HOMEDIR/deye-pi-backup}"; PI_DEST="${PI_RCLONE_DEST:-${DEST%/server}/pi}"; PI_NOTE=""
+pi_upload() {
+  local f n m r
+  for f in "$PI_IN"/deye-pi-*.tar.gz.age; do
+    [[ -f "$f" ]] || continue
+    n="$(basename "$f")"
+    [[ "$(head -c 21 "$f")" == "age-encryption.org/v1" ]] || { PI_NOTE="$n is not an age file"; continue; }
+    rclone copyto "$f" "$PI_DEST/$n.part" && rclone moveto "$PI_DEST/$n.part" "$PI_DEST/$n" || { PI_NOTE="upload of $n failed"; continue; }
+    m="$(md5f "$f")"; r="$(rclone md5sum "$PI_DEST" --include "$n" 2>/dev/null | awk '{print $1}' | head -1)"
+    if [[ -n "$r" && "$r" == "$m" ]]; then rm -f "$f"; else PI_NOTE="Drive copy of $n differs"; fi
+  done
+  local list cnt
+  list="$(rclone lsf --files-only "$PI_DEST" --include 'deye-pi-*.tar.gz.age' 2>/dev/null | LC_ALL=C sort)"
+  cnt="$(printf '%s\n' "$list" | grep -c . || true)"
+  if (( cnt > KEEP )); then printf '%s\n' "$list" | head -n $(( cnt - KEEP )) | while IFS= read -r old; do rclone deletefile "$PI_DEST/$old" || true; done; fi
+}
+if [[ -d "$PI_IN" ]]; then
+  trap - ERR; set +e; pi_upload; set -e; trap 'fail "step failed at line $LINENO"' ERR
+  if [[ -n "$PI_NOTE" ]]; then echo "warning: Pi backup: $PI_NOTE" >&2; telegram "⚠️ Копія Orange Pi в Google Drive: $PI_NOTE"; fi
+fi
 
 printf '{"last_ok":"%s","file":"%s","size":%s,"md5":"%s","kept":%s,"dest":"%s"}\n' \
   "$(date -u +%FT%TZ)" "$NAME" "$SIZE" "$LOCAL_MD5" "$N" "$DEST" > "$STATUS"

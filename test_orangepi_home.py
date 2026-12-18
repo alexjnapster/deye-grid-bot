@@ -1,5 +1,5 @@
 """orangepi/home: the server-side gate for the Pi's key, and mirror's stream-only mode."""
-import importlib.util, json, shlex, sys
+import importlib.util, json, os, shlex, sys
 from pathlib import Path
 
 HERE = Path(__file__).parent
@@ -163,3 +163,176 @@ def test_mac_takes_over_when_the_pi_heartbeat_is_stale(tmp_path, monkeypatch):
     monkeypatch.setattr(mirror, "_pi", lambda *a, **k: R())
     fo, clock, started = _silent_failover(tmp_path, monkeypatch, peer=lambda: mirror.pi_standby_ok("pi"))
     assert _run(fo, clock, 300)[-1] == "leading"                     # heartbeat from long ago: the Pi is not covering
+
+
+# ---------- the Pi's one upload (--up-pi): church.json + camera frames from the Pi's hubcast ----------
+
+def _gate_runs(monkeypatch, cmd):
+    """What the gate would exec for SSH_ORIGINAL_COMMAND=cmd (None: refused)."""
+    ran = []
+    monkeypatch.setenv("SSH_ORIGINAL_COMMAND", cmd)
+    monkeypatch.setattr(gate.sys, "argv", ["stream-gate.py", R])
+    monkeypatch.setattr(gate.os, "chdir", lambda p: None)
+    monkeypatch.setattr(gate.os, "execv", lambda path, args: ran.append(args) or (_ for _ in ()).throw(SystemExit(0)))
+    try:
+        rc = gate.main()
+    except SystemExit:
+        rc = 0
+    return ran[0] if ran else None
+
+
+def test_gate_runs_the_pi_upload_exactly(monkeypatch):
+    up = f"cd {R} && /usr/bin/python3 cloud/snapshot.py --up-pi"
+    assert _gate_runs(monkeypatch, up) == ["/usr/bin/python3", "cloud/snapshot.py", "--up-pi"]
+    for bad in (up + " ", up + "; id", up.replace("--up-pi", "--up"), up + " --stream",
+                f"cd {R} && /usr/bin/python3 cloud/snapshot.py --up-pi --db", up.replace(R, "/etc")):
+        assert _gate_runs(monkeypatch, bad) is None, bad
+
+
+def test_pi_upload_command_is_what_the_gate_allows(monkeypatch):
+    sent = []
+    monkeypatch.setattr(mirror, "conf", lambda: {"REMOTE_DIR": R})
+    monkeypatch.setattr(mirror, "ssh", lambda remote, data=None, timeout=60: sent.append(remote) or
+                        __import__("subprocess").CompletedProcess([], 0, b"", b""))
+    mirror.send_up({"church.json": b"{}"}, pi=True)
+    assert _gate_runs(monkeypatch, sent[0]) == ["/usr/bin/python3", "cloud/snapshot.py", "--up-pi"]
+
+
+def _snapshot(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("snapshot_t", HERE / "cloud/snapshot.py")
+    snap = importlib.util.module_from_spec(spec); spec.loader.exec_module(snap)
+    monkeypatch.setattr(snap, "BOT", tmp_path)
+    monkeypatch.setattr(snap, "CAMS", tmp_path / "cloud/hub/cams")
+    return snap
+
+
+def test_up_pi_keeps_only_church_and_camera_frames(tmp_path, monkeypatch):
+    snap = _snapshot(tmp_path, monkeypatch)
+    raw = mirror.up_tar({"church.json": b'{"items": []}', "cams/0.jpg": b"\xff\xd8jpeg", "cams/cams.json": b"[]",
+                         "cams/door.json": b"{}", "charge_restore.request": b"x", "local.json": b"{}",
+                         "settings.json": b"{}", "watchdog.json": b"{}", "cams/1.jpg": b"not a jpeg",
+                         "../x.json": b"{}"})
+    got = snap.take_up(raw, only=snap.PI_UP)
+    assert sorted(got) == ["cams/0.jpg", "cams/cams.json", "cams/door.json", "church.json"]
+    assert not (tmp_path / "charge_restore.request").exists() and not (tmp_path / "local.json").exists()
+    assert not (tmp_path / "settings.json").exists() and (tmp_path / "church.json").exists()
+
+
+def test_up_pi_refuses_a_too_big_upload(tmp_path, monkeypatch):
+    snap = _snapshot(tmp_path, monkeypatch)
+    monkeypatch.setattr(snap, "PI_UP_MAX", 10)
+    import io
+    monkeypatch.setattr(snap.sys, "stdin", type("S", (), {"buffer": io.BytesIO(mirror.up_tar({"church.json": b"{}" * 50}))})())
+    assert snap.main(["--up-pi"]) == 1 and not (tmp_path / "church.json").exists()
+
+
+def test_pi_sends_church_once_and_retries_after_a_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr(mirror, "BOT", tmp_path)
+    (tmp_path / "church.json").write_text("{}")
+    calls, fail = [], [True]
+
+    def send(up, pi=False):
+        calls.append((sorted(up), pi))
+        if fail[0]:
+            raise RuntimeError("gate says no")
+    monkeypatch.setattr(mirror, "send_up", send)
+    monkeypatch.setattr(mirror, "log", lambda *a: None)
+    u = mirror.PiUp()
+    u.tick(1000.0)                     # fails: church.json stays pending
+    u.tick(1005.0)                     # backing off: nothing sent
+    fail[0] = False
+    u.tick(1011.0)                     # retried and sent
+    u.tick(1020.0)                     # unchanged: nothing more
+    assert calls == [(["church.json"], True), (["church.json"], True)]
+
+
+# ---------- the Pi's nightly backup through the gate (--pi-backup) ----------
+
+def test_gate_runs_the_pi_backup_exactly(monkeypatch):
+    b = f"cd {R} && /usr/bin/python3 cloud/snapshot.py --pi-backup"
+    assert _gate_runs(monkeypatch, b) == ["/usr/bin/python3", "cloud/snapshot.py", "--pi-backup"]
+    for bad in (b + " x", b + "; id", b.replace("--pi-backup", "--pi-backup=1"), b + " --up-pi"):
+        assert _gate_runs(monkeypatch, bad) is None, bad
+
+
+def test_server_keeps_only_age_files_and_names_them_itself(tmp_path, monkeypatch):
+    import hashlib
+    snap = _snapshot(tmp_path, monkeypatch)
+    monkeypatch.setattr(snap, "PI_BACKUP_DIR", tmp_path / "in")
+    for bad in (b"plain tar", b"", b"age-encryption.org/v1" + b"x" * 100):
+        if len(bad) > 50:
+            monkeypatch.setattr(snap, "PI_BACKUP_MAX", 50)
+        try:
+            snap.take_pi_backup(bad)
+            assert False, bad
+        except ValueError:
+            pass
+    monkeypatch.setattr(snap, "PI_BACKUP_MAX", 1 << 20)
+    got, real_gmtime = [], snap.time.gmtime
+    for i in range(5):
+        body = b"age-encryption.org/v1\n" + bytes([i]) * 10
+        monkeypatch.setattr(snap.time, "gmtime", lambda t=None, i=i: real_gmtime(1_800_000_000 + i))
+        name, md5 = snap.take_pi_backup(body).split()
+        assert md5 == hashlib.md5(body).hexdigest() and name.startswith("deye-pi-") and "/" not in name
+        got.append(name)
+    left = sorted(p.name for p in (tmp_path / "in").iterdir())
+    assert left == got[-3:]                              # newest 3 wait for Drive
+    assert all(oct((tmp_path / "in" / n).stat().st_mode)[-3:] == "600" for n in left)
+
+
+FAKE_RCLONE = r'''#!/bin/bash
+# stands in for rclone: "gdrive:" is the folder $FAKE_DRIVE
+p() { echo "${1/gdrive:/$FAKE_DRIVE/}"; }
+case "$1" in
+  copyto) mkdir -p "$(dirname "$(p "$3")")"; cp "$2" "$(p "$3")" ;;
+  moveto) mv "$(p "$2")" "$(p "$3")" ;;
+  md5sum) d="$(p "$2")"; n="$4"; [ -f "$d/$n" ] && echo "$(md5 -q "$d/$n" 2>/dev/null || md5sum < "$d/$n" | cut -c1-32)  $n" ;;
+  lsf) d="$(p "$3")"; pat="$5"; ls "$d" 2>/dev/null | grep -E "^$(echo "$pat" | sed 's/\./\\./g; s/\*/.*/g')$" || true ;;
+  deletefile) rm -f "$(p "$2")" ;;
+esac
+'''
+
+
+def test_server_drive_backup_also_uploads_the_pi_bundles(tmp_path):
+    import shutil, subprocess
+    if not shutil.which("age"):
+        import pytest; pytest.skip("age not installed")
+    bot = tmp_path / "bot"; (bot / "cloud").mkdir(parents=True)
+    (bot / ".env").write_text("A=1\n"); (bot / "live.json").write_text("{}")
+    home = tmp_path / "home"; (home / ".config/deye-backup").mkdir(parents=True)
+    key = subprocess.run(["age-keygen"], capture_output=True, text=True).stdout
+    pub = [l.split(": ")[1] for l in key.splitlines() if l.startswith("# public key")][0]
+    (home / ".config/deye-backup/recipient.txt").write_text(pub + "\n")
+    pin = home / "deye-pi-backup"; pin.mkdir()
+    (pin / "deye-pi-20261218-013000.tar.gz.age").write_bytes(b"age-encryption.org/v1\nPIDATA")
+    (pin / "deye-pi-20261218-013500.tar.gz.age").write_bytes(b"not age")
+    fakebin = tmp_path / "bin"; fakebin.mkdir()
+    (fakebin / "rclone").write_text(FAKE_RCLONE); (fakebin / "rclone").chmod(0o755)
+    drive = tmp_path / "drive"
+    # PATH_FIRST puts the fake rclone ahead of a real one; RCLONE_CONFIG points nowhere, so even a real rclone that
+    # slipped through could never reach the owner's Drive (2026-12-18: it did once, before PATH_FIRST existed).
+    env = dict(os.environ, PATH_FIRST=str(fakebin), RCLONE_CONFIG=str(tmp_path / "no-rclone.conf"),
+               FAKE_DRIVE=str(drive), BOT_DIR=str(bot),
+               BACKUP_HOME=str(home), SYSROOT=str(tmp_path / "nosys"), NO_TELEGRAM="1", RCLONE_DEST="gdrive:DeyeBackup/server")
+    r = subprocess.run(["bash", str(HERE / "cloud/server-drive-backup.sh")], capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stderr
+    assert (drive / "DeyeBackup/pi/deye-pi-20261218-013000.tar.gz.age").read_bytes() == b"age-encryption.org/v1\nPIDATA"
+    assert not (pin / "deye-pi-20261218-013000.tar.gz.age").exists()          # uploaded and checked: gone here
+    assert (pin / "deye-pi-20261218-013500.tar.gz.age").exists() and "not an age file" in r.stderr
+    assert len(list((drive / "DeyeBackup/server").glob("deye-server-*.age"))) == 1
+def test_stream_keeps_busy_files_in_ram_behind_a_symlink(tmp_path, monkeypatch):
+    """On the Pi the stream rewrote history.db/live.json ~450 MB a day on the SD card; they now live in /run."""
+    import json as _j
+    bot, ram = tmp_path / "bot", tmp_path / "run"
+    bot.mkdir(); ram.mkdir()
+    monkeypatch.setattr(mirror, "BOT", bot)
+    monkeypatch.setenv("DEYE_VOLATILE_DIR", str(ram))
+    (bot / "live.json").write_text("{}")             # the old copy on the SD card
+    for n in range(2):
+        assert mirror.put_file("live.json", _j.dumps({"n": n}).encode(), None)
+    assert (bot / "live.json").is_symlink() and _j.loads((bot / "live.json").read_text()) == {"n": 1}
+    assert (ram / "live.json").exists() and not list(bot.glob("*tmp"))
+    assert mirror.put_file("schedule.json", b"{}", None)
+    assert not (bot / "schedule.json").is_symlink()   # slow-changing files stay on the card
+    monkeypatch.delenv("DEYE_VOLATILE_DIR")
+    assert mirror.put_file("cloud-health.json", b"{}", None) and not (bot / "cloud-health.json").is_symlink()

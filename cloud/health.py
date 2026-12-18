@@ -160,6 +160,9 @@ def check(heal: bool = True) -> dict:
         mem = {}
     cut_over = (BOT / ".cutover-done").exists()
     active = sh("systemctl", "is-active", SERVICE) == "active"
+    if not active and sh("systemctl", "is-active", SERVICE) in ("activating", "deactivating", "reloading"):
+        time.sleep(20)   # caught mid-restart (a release, a code update): look again before calling it down
+        active = sh("systemctl", "is-active", SERVICE) == "active"
     live_age = None
     try:
         live_age = now - float(json.loads((BOT / "live.json").read_text()).get("written") or 0)

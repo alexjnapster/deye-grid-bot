@@ -9,6 +9,12 @@ User=oleksandr
 WorkingDirectory=/opt/deye-home
 # Its own key, which the server lets run only the stream (orangepi/home/stream-gate.py).
 Environment=DEYE_CLOUD_KEY=/home/oleksandr/.ssh/deye_orangepi
+# history.db, live.json, cloud-health.json in RAM (mirror.py VOLATILE): ~450 MB a day less on the SD card.
+# Kept across a restart of this unit (hubcast reads them); gone after a reboot until the stream resends them.
+RuntimeDirectory=deye-home
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+Environment=DEYE_VOLATILE_DIR=/run/deye-home
 ExecStart=/usr/bin/python3 -I /opt/deye-home/cloud/mirror.py stream
 StandardOutput=append:/opt/deye-home/logs/mirror.log
 StandardError=append:/opt/deye-home/logs/mirror.log

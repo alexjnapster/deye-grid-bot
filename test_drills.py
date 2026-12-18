@@ -181,3 +181,50 @@ def test_peaks_real_power_estimate_from_cloud_power_factor(tmp_path):
     assert pk.update_pf(live(2000, 0, 0, 0), t0 + 1900) is None                 # over 30 min: none
     pk.add(t0 + 1900, 30.0, 200.0)
     assert pk.rows[-1][5] is None and pk.now["pf"] is None
+
+
+def test_photo_frame_over_our_page_brings_the_page_back(monkeypatch):
+    """18 Dec: the Hub kept our app running under its photo frame for hours; the page's heartbeat said hidden."""
+    import hubcast
+    class Cast:
+        quits = 0
+        def quit_app(self): Cast.quits += 1
+    class Hub:
+        def want_cast(self): return True
+    s = hubcast.Supervisor.__new__(hubcast.Supervisor) if hasattr(hubcast, "Supervisor") else None
+    if s is None:
+        import pytest; pytest.skip("no Supervisor")
+    s.cast, s.hub, s.ours_since, s.hold_until, s.last_cast = Cast(), Hub(), 1.0, 0, 5.0
+    s._alive_h = 1
+    assert not s.hidden_check(1000, 30)             # one hidden heartbeat: wait
+    assert s.hidden_check(1060, 30) and Cast.quits == 1 and s.ours_since is None
+    s._alive_h = 1
+    assert not s.hidden_check(1120, 30)             # within 3 min of the last relaunch: no
+    s._alive_h = 0
+    assert not s.hidden_check(1500, 30) and s._hidden_n == 0
+    s._alive_h = 1                                    # stale heartbeat: unknown, nothing done
+    assert not s.hidden_check(2000, 400)
+def test_keepalive_is_off_by_default_and_never_counts_as_someone_playing(tmp_path, monkeypatch):
+    """HUB_KEEPAWAKE (R&D 18 Dec): the receiver's silent track must not make the Hub look busy to hubcast."""
+    import hubcast
+    class MS:
+        def __init__(self, cid, ps="PLAYING"): self.content_id, self.player_state = cid, ps
+    assert not hubcast.real_media(MS("hub-keepalive")) and hubcast.real_media(MS("https://radio/x.mp3"))
+    page = (Path(hubcast.__file__).parent / "hub.html").read_text()
+    assert "mi.contentId = 'hub-keepalive'" in page and "el.volume = 0" in page and "D.night" in page
+    snd = hubcast.SILENCE_MP3   # in code, so it ships with hubcast.py to the cloud page server and the Pi
+    assert len(snd) == 72 * 1669 and snd[:2] == b"\xff\xe3" and len(set(snd[i:i + 72] for i in range(0, len(snd), 72))) == 1
+def test_keepalive_never_passes_for_our_radio(monkeypatch):
+    """Review fixes: real radio after the silence is not muted; the silence never counts as our radio PLAYING or as a song."""
+    import hubcast
+    page = (Path(hubcast.__file__).parent / "hub.html").read_text()
+    assert "el.muted = quiet; el.volume = quiet ? 0 : 1;" in page
+    assert "quiet ? cast.framework.messages.StreamType.BUFFERED" in page
+    class St:
+        content_id, player_state, media_session_id = "hub-keepalive", "PLAYING", 9
+    class Media:
+        status = St()
+    m = hubcast.Music.__new__(hubcast.Music)
+    import time as _t
+    t0 = _t.time(); m._wait(Media(), 0.3, old=1)
+    assert _t.time() - t0 >= 0.29   # the silence's PLAYING never ends the wait early as if our load played
