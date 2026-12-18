@@ -121,7 +121,7 @@ def test_f56_note_once_with_owner_button_and_protection_line(server, tmp_path):
         assert nl["f56_tonight"] == 2 and "не бот" in nl["protection"]
         b._cache = (time.time(), r)
         st = b.preset_status_text()
-        assert "🛡" in st and "F56 за ніч: 2" in st
+        assert "🛡" in st and "Захист інвертора за ніч: 2" in st          # no "F56" jargon (design audit 2026-12-18)
         await b.deye.close()
     asyncio.run(go())
 
@@ -194,7 +194,7 @@ def test_quick_words_in_chat_owner_only(server, tmp_path):
         b.state.approved = getattr(b.state, "approved", {}) or {}
         u = U("чайник", 1)
         await b.on_question(u, Ctx())
-        assert u.effective_message.replies[0].startswith("✓") and b.presets.load()["cap"]["key"] == "kettle"
+        assert "☕ <b>Чайник" in u.effective_message.replies[0] and b.presets.load()["cap"]["key"] == "kettle"
         u = U("пресети", 1)
         await b.on_question(u, Ctx())
         assert "пресети" in u.effective_message.replies[0].lower()

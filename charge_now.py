@@ -23,7 +23,7 @@ from pathlib import Path
 MAX_MINUTES = 120
 MIN_MINUTES = 5
 DEFAULT_MINUTES = 30
-CHOICES = (15, 30, 60)
+CHOICES = (30, 60, 120)        # the same durations as the presets (design audit 2026-12-18 §3.5)
 FRESH_S = 180                 # telemetry older than this is "unknown"
 CHARGING_W = 50               # battery power below -50 W = charging (Deye sign: negative = charge)
 SOURCES = ("widget", "miniapp", "telegram", "hub", "auto")
@@ -235,23 +235,27 @@ class ChargeNow:
 def status_text(r: Request, now: float, uk: bool = True, t: Telemetry | None = None) -> str:
     left = max(0, int((r.expires - now) // 60))
     if r.status == "requested":
-        return "Запит надіслано" if uk else "Request sent"
+        return "Запускаю заряд…" if uk else "Starting the charge…"
     if r.status == "active":
-        return (f"Бот виконує · ще {left} хв" if uk else f"Bot is on it · {left} min left")
+        return (f"Заряд увімкнено · ще {left} хв" if uk else f"Charge on · {left} min left")
     if r.status == "confirmed":
         kw = f"{abs(t.batt_w) / 1000:.1f}" if t and t.batt_w else None
+        if kw and uk:
+            kw = kw.replace(".", ",")                           # decimal comma in Ukrainian copy (design audit #2)
         age = int((now - t.at) / 60) if t and t.at else None
-        tail = (f" ({kw} кВт, {age} хв тому)" if uk else f" ({kw} kW, {age} min ago)") if kw and age is not None else ""
-        return (f"Заряджається ✓{tail} · ще {left} хв" if uk else f"Charging ✓{tail} · {left} min left")
+        what = (f"Заряджається {kw} кВт" if uk else f"Charging {kw} kW") if kw else ("Заряджається" if uk else "Charging")
+        tail = ((" · дані щойно" if uk else " · data just now") if age == 0 else
+                (f" · дані {age} хв тому" if uk else f" · data {age} min ago")) if kw and age is not None and age >= 0 else ""
+        return (f"{what} · ще {left} хв{tail}" if uk else f"{what} · {left} min left{tail}")
     if r.status == "blocked":
         why = REASONS.get(r.reason or "", (r.reason or "?", r.reason or "?"))[0 if uk else 1]
-        return (f"Заблоковано: {why}" if uk else f"Blocked: {why}")
+        return (f"Заряд чекає: {why}" if uk else f"Charge waiting: {why}")
     if r.status == "unknown":
         return "Невідомо: немає свіжих даних" if uk else "Unknown: no fresh data"
     if r.status == "expired":
-        return "Скінчився" if uk else "Finished"
+        return "Заряд завершено" if uk else "Charge finished"
     if r.status == "cancelled" and r.reason == "target":       # a 🎛 target preset reached its SOC
         return "Ціль досягнута ✓" if uk else "Target reached ✓"
     if r.status == "cancelled":
-        return "Скасовано" if uk else "Cancelled"
+        return "Заряд скасовано" if uk else "Charge cancelled"
     return r.status

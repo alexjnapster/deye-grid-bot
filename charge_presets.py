@@ -46,14 +46,14 @@ PRESETS: tuple[Preset, ...] = (
     Preset("n30", "⚡", "30 хв", "30 min", "now", 30),
     Preset("n60", "⚡", "1 год", "1 h", "now", 60),
     Preset("n120", "⚡", "2 год", "2 h", "now", 120),
-    Preset("out", "⏱", "До відключення", "Until the outage", "outage",
+    Preset("out", "⏱", "До відкл.", "Until the outage", "outage",
            note_uk="до початку наступного відключення за графіком (≤ 2 год)",
            note_en="until the next scheduled outage starts (≤ 2 h)"),
-    Preset("s30", "🔋", "До 30 %", "To 30%", "target", 30),
-    Preset("s50", "🔋", "До 50 %", "To 50%", "target", 50),
-    Preset("s80", "🔋", "До 80 %", "To 80%", "target", 80),
-    Preset("s100", "🔋", "До 100 %", "To 100%", "target", 100),
-    Preset("night", "🌙", "Нічний повільний 15 А", "Night slow 15 A", "until", 15,
+    Preset("s30", "🎯", "До 30%", "To 30%", "target", 30),
+    Preset("s50", "🎯", "До 50%", "To 50%", "target", 50),
+    Preset("s80", "🎯", "До 80%", "To 80%", "target", 80),
+    Preset("s100", "🎯", "До 100%", "To 100%", "target", 100),
+    Preset("night", "🌙", "Ніч 15 А", "Night 15 A", "until", 15,
            note_uk="не більше 15 А до 07:00", note_en="at most 15 A until 07:00"),
     Preset("quiet", "🤫", "Тихо 1,5 кВт", "Quiet 1.5 kW", "until", 1.5,
            note_uk="з мережі не більше 1,5 кВт до 07:00", note_en="at most 1.5 kW from the grid until 07:00"),
@@ -68,13 +68,19 @@ PRESETS: tuple[Preset, ...] = (
     Preset("kw3", "🔌", "3 кВт", "3 kW", "cap_kw", 3),
     Preset("kw45", "🔌", "4,5 кВт", "4.5 kW", "cap_kw", 4.5),
     Preset("kw63", "🔌", "6,3 кВт", "6.3 kW", "cap_kw", 6.3),
-    Preset("min", "⏹", "Стоп: мінімум 5 А", "Stop: minimum 5 A", "min", 5,
+    Preset("min", "⏹", "Мінімум 5 А", "Minimum 5 A", "min", 5,
            note_uk="скасовує «Зарядити зараз» і тримає 5 А (менше бот не ставить)",
            note_en="cancels Charge now and holds 5 A (the bot never sets less)"),
-    Preset("clear", "♻️", "Зняти обмеження", "Clear limits", "clear"),
+    Preset("clear", "♻️", "Зняти все", "Clear all", "clear"),
     Preset("status", "❓", "Як зараз?", "How is it now?", "status"),
 )
 BY_KEY = {p.key: p for p in PRESETS}
+# The 2-level menu (design audit 2026-12-18 §3.6): six main buttons, the rest one tap away. GROUPS stays the full list.
+MAIN = (("n30", "n60", "n120"), ("s80", "s100", "min"))
+MORE = (("targets", "🎯 Цілі", "🎯 Targets", ("s30", "s50", "s80", "s100", "out")),
+        ("kw", "🔌 Ліміт кВт", "🔌 kW limit", ("kw15", "kw2", "kw3", "kw45", "kw63")),
+        ("home", "🌙 Ніч і побут", "🌙 Night & home", ("night", "quiet", "kettle", "iron", "wash")))
+TAIL = ("clear", "status")
 GROUPS = (("n30", "n60", "n120", "out"), ("s30", "s50", "s80", "s100"), ("night", "quiet"),
           ("kettle", "iron", "wash"), ("kw15", "kw2", "kw3", "kw45", "kw63"), ("min", "clear", "status"))
 
@@ -221,7 +227,7 @@ class Presets:
 def fmt_cap(c: dict | None, uk: bool, clock) -> str:
     if not c:
         return ""
-    val = (f"{c['value']:g} кВт" if uk else f"{c['value']:g} kW") if c["unit"] == "kw" else f"{int(c['value'])} А" \
+    val = (f"{c['value']:g} кВт".replace(".", ",") if uk else f"{c['value']:g} kW") if c["unit"] == "kw" else f"{int(c['value'])} А" \
         if uk else f"{int(c['value'])} A"
     return (f"обмеження {val} до {clock(c['ends'])}" if uk else f"cap {val} until {clock(c['ends'])}")
 

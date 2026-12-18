@@ -203,7 +203,7 @@ def test_full_poll_cycle(server, tmp_path):
         MOCK["voltage"], MOCK["batt"] = "0", "1000"
         await b.poll(ctx)
         assert "Світло зникло" in ctx.bot.sent[-1][1]
-        assert "🔋 <b>80%</b> · ⬇️ віддає 1.0 кВт" in ctx.bot.sent[-1][1]
+        assert "🔋 <b>80%</b> · ⬇️ віддає 1,0 кВт" in ctx.bot.sent[-1][1]   # decimal comma (design audit 2026-12-18)
         assert "вистачить ≈ на 3 год 38 хв" in ctx.bot.sent[-1][1]  # 5.2kWh*70%/1kW
         MOCK["voltage"] = "0.0"
         await b.poll(ctx)
@@ -218,7 +218,7 @@ def test_full_poll_cycle(server, tmp_path):
         await b.poll(ctx)
         assert "з'явилося" in ctx.bot.sent[-1][1] and "225 В" in ctx.bot.sent[-1][1]
         report = b.voltage_report(await b.fetch())
-        assert "⚡ <b>225 В</b> · 50.0 Гц" in report and "Світло є" in report
+        assert "📶 <b>225 В</b> · 50 Гц" in report and "Світло є" in report
         print("\n" + "\n---\n".join(t for _, t in ctx.bot.sent) + "\n---\n" + report)
         await b.deye.close()
     asyncio.run(go())
@@ -266,9 +266,9 @@ def test_owner_can_add_group_and_group_members_can_ask(server, tmp_path):
         assert -100555 in b.state.chats
         u, m = update(-100555, 30)                    # any group member can check voltage
         await b.cmd_voltage(u, None)
-        assert "⚡ <b>" in m.replies[0]
+        assert "📶 <b>" in m.replies[0]
         assert b.keyboard(-100555).inline_keyboard[0][0].callback_data == "voltage"
-        assert b.keyboard(10).keyboard[0][0].text == "⚡ Напруга"
+        assert b.keyboard(10).keyboard[0][0].text == "💡 Світло"   # design audit 2026-12-18; old label still routed
         ctx = Ctx()
         await b.broadcast(ctx, "hi")
         assert sorted(c for c, _ in ctx.bot.sent) == [-100555, 10]
@@ -510,7 +510,7 @@ def test_access_request_and_approve(server, tmp_path):
         assert b.allowed(55, 55)
         u2, m2 = update(55, 55)
         await b.cmd_voltage(u2, None)
-        assert "⚡ <b>" in m2.replies[0]
+        assert "📶 <b>" in m2.replies[0]
         await b.deye.close()
     asyncio.run(go())
 
@@ -719,7 +719,7 @@ def test_battery_forecast(server, tmp_path):
         MOCK["batt"] = "-2000"
         b._cache = None
         txt = b.battery_forecast(await b.fetch())
-        assert "До 100%" in txt
+        assert "Повна ≈" in txt                                  # one ETA source (design audit 2026-12-18)
         MOCK["soc"], MOCK["batt"] = "80", "-1200"
         await b.deye.close()
     asyncio.run(go())

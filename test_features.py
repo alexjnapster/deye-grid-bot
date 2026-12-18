@@ -928,16 +928,20 @@ def test_time_to_full_at_current_speed(server, tmp_path):
         b.cfg.charge_mode, b._applied_amps = "on", 40
         b.state.grid = "on"
         r = _reading(200, soc=50, batt=-2080, load=900)     # 40 A × 52 V; 5.2 kWh battery
+        lin = b._charge_eta_linear(r)
+        # the plain fallback: 45 % bulk at 2.08 kW (1.125 h) + last 5 % at half speed (0.25 h) ≈ 1 h 22 min
+        assert 4800 < lin["seconds"] < 5100 and lin["watts"] == 2080
+        assert lin["fast_amps"] == 100 and lin["fast_seconds"] < lin["seconds"]   # (6300 W - 900 W house) / 52 V → 100 A
+        # design audit 2026-12-18 #1: one ETA source. charge_eta() is the round-3 forecast (charge_forecast) to 100 %
         eta = b.charge_eta(r)
-        # 45 % bulk at 2.08 kW (1.125 h) + last 5 % at half speed (0.25 h) ≈ 1 h 22 min
-        assert 4800 < eta["seconds"] < 5100 and eta["watts"] == 2080
-        assert eta["fast_amps"] == 100 and eta["fast_seconds"] < eta["seconds"]   # (6300 W - 900 W house) / 52 V → 100 A
-        assert "До 100%" in eta["text"]
+        assert abs(eta["at"] - b.charge_forecast(r, 100)["at"]) < 60 and eta["watts"] == 2080
+        assert eta["fast_amps"] == 100                                           # the what-if stays for the widget
+        assert "Повна ≈" in eta["text"]
         txt = b.voltage_report(r)
-        assert "До 100%" in txt and "вистачить" not in txt
+        assert "Повна ≈" in txt and "вистачить" not in txt
         b._cache = (time.time(), r)
         live = b.live_dict()
-        assert live["eta_full"]["seconds"] == eta["seconds"] and live["hours_left"] is None
+        assert abs(live["eta_full"]["seconds"] - eta["seconds"]) <= 2 and live["hours_left"] is None
         assert live["charge"]["eta_full"]
         assert b.charge_eta(_reading(200, soc=50, batt=900)) is None             # discharging: no ETA
         await b.deye.close()
@@ -1506,7 +1510,7 @@ def test_grid_flickers_are_grouped_into_one_message(server, tmp_path):
         await b.grid_message(ctx, "on", 1200, "💡 Світло з'явилося", b"png")
         await b.grid_message(ctx, "off", 1400, "🔌 Світло зникло", b"png")
         assert len(ctx.bot.sent) - n0 == 2                       # one message per chat (2 chats), then edits
-        assert any("3 перебої" in e and "світла немає" in e for e in edits if e)
+        assert any("3 рази" in e and "світла немає" in e for e in edits if e)
         b.state.grid = "off"
         await b.flicker_settle(ctx, 1500)
         assert len(ctx.bot.sent) - n0 == 2                       # not settled yet
@@ -2115,7 +2119,7 @@ def test_weak_grid_and_over_limit_are_explained(server, tmp_path):
         r2 = _reading(228, soc=60, batt=900, load=7000)
         r2.values["TotalGridPower"] = ("6200", "W")
         st = b.charging_status(r2, 228, now)
-        assert st["reason"] == "over_limit" and "6.3 кВт" in st["text"]
+        assert st["reason"] == "over_limit" and "6,3 кВт" in st["text"]
         # a small discharge (inverter noise) is not "weak grid"
         assert b.charging_status(_reading(210, soc=60, batt=60), 210, now)["reason"] == "not_charging"
         await b.deye.close()

@@ -286,7 +286,8 @@ def test_bot_eta_in_live_and_status_and_rules_reasons(server, tmp_path):
         b.steps.rules.relay_opens = [[time.time() - 60, 183.0]]
         b._cache = (time.time(), r)
         txt = b.preset_status_text()
-        assert "реле інвертора ~183 В" in txt and "просідання" in txt and "До 80 %" in txt
+        # plain Ukrainian (design audit 2026-12-18 §3.4)
+        assert "Інвертор відключається ≈ 183 В" in txt and "Просідання" in txt and "→ 80% ≈" in txt
         b.write_live()
         live = json.loads((tmp_path / "live.json").read_text()) if (tmp_path / "live.json").exists() else None
         if live is not None:

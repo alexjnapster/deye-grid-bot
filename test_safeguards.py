@@ -407,7 +407,7 @@ def test_near_shutdown_alert_with_load_and_minutes(server, tmp_path):
         await b.safety_tick(ctx, r, 0, time.time(), time.time())
         await b.safety_tick(ctx, r, 0, time.time() + 60, time.time() + 60)
         texts = [t for _, t in ctx.bot.sent if "майже на межі" in t]
-        assert len(texts) == 1 and "2.15 кВт" in texts[0] and "хв" in texts[0]
+        assert len(texts) == 1 and "2,15 кВт" in texts[0] and "хв" in texts[0]
         await b.deye.close()
     asyncio.run(go())
 
