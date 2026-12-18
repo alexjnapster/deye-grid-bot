@@ -48,6 +48,7 @@ from inbox import Inbox
 import control_log
 import charge_safety
 import charge_now as chargenow
+import charge_forecast
 import charge_presets
 import night_watch
 from control_log import OrderHeld, order_source
@@ -173,6 +174,12 @@ class Config:
     hold_fast_min_volts: float = 180.0
     fast_return: str = "on"            # after a short drop, climb back to the last stable level with the fast hold
     fast_return_min_volts: float = 170.0   # owner's card 02:19: on the way back, the 40 s hold from 170 V
+    climb_rules: str = "on"            # owner's picks 2026-12-18 (climb_rules.py)
+    sag_margin_volts: float = 2.0
+    relay_floor_margin_volts: float = 5.0
+    hold_max_swing_volts: float = 12.0
+    fast_fall_volts: float = 8.0
+    post_down_hold_seconds: float = 180.0
     standby_alert_min: float = 5       # grid present but the inverter's relay open this long -> tell the owner
     reserve_soc: float = 30            # below this with the grid connected: an automatic "Charge now" (gentle pace)
     peak_safe: str = "off"             # owner 17:50: optional safe grid peak shaving (needs a watched test first)
@@ -293,6 +300,12 @@ class Config:
             hold_fast_min_volts=float(os.getenv("HOLD_FAST_MIN_VOLTS", "180") or 180),
             fast_return=(os.getenv("FAST_RETURN", "on") or "on").strip().lower(),
             fast_return_min_volts=float(os.getenv("FAST_RETURN_MIN_VOLTS", "170") or 170),
+            climb_rules=(os.getenv("CLIMB_RULES", "on") or "on").strip().lower(),
+            sag_margin_volts=float(os.getenv("SAG_MARGIN_VOLTS", "2") or 2),
+            relay_floor_margin_volts=float(os.getenv("RELAY_FLOOR_MARGIN_VOLTS", "5") or 5),
+            hold_max_swing_volts=float(os.getenv("HOLD_MAX_SWING_VOLTS", "12") or 12),
+            fast_fall_volts=float(os.getenv("FAST_FALL_VOLTS", "8") or 8),
+            post_down_hold_seconds=float(os.getenv("POST_DOWN_HOLD_SECONDS", "180") or 180),
             standby_alert_min=float(os.getenv("STANDBY_ALERT_MIN", "5") or 5),
             reserve_soc=float(os.getenv("RESERVE_SOC", "30") or 0),
             peak_safe=os.getenv("PEAK_SAFE", "off").strip().lower(),
@@ -429,7 +442,7 @@ TEXTS = {
         "auto_resume_hint": "Увімкнути знову: /auto on",
         "restore_btn": "↩️ Повернути мої налаштування",
         "restore_ask": "Вимкнути автокерування зарядкою і повернути налаштування інвертора, які були до нього?",
-        "restore_yes": "Так, повернути",
+        "restore_yes": "Так",
         "restore_no": "Скасувати",
         "restore_cancel": "Гаразд, нічого не змінюю.",
         "restore_owner_only": "Тільки власник бота може це зробити.",
@@ -900,6 +913,7 @@ class GridBot:
         self.steps.peak_ok = lambda: self.peak_safe_reason()      # PEAK_SAFE off -> never on
         self.state = State(cfg.state_file)
         self.history = History(cfg.history_file)
+        self._seed_climb_rules()
         if self.state.grid and self.state.since:
             self.history.add_event(self.state.since, self.state.grid)
         self.sn = cfg.device_sn
@@ -1218,6 +1232,56 @@ class GridBot:
         out["short"] = fmt_duration(sec, t)
         return out
 
+    def charge_forecast(self, r: Reading | None) -> dict | None:
+        """«до 80 % о 05:40 при цьому темпі»: an estimate (charge_forecast.py), smoothed; unknown when not charging or
+        during F56. Target: the preset target if one is set, else 100 %."""
+        if r is None:
+            return None
+        b, kwh = battery_info(r, self.cfg), battery_kwh(r, self.cfg)
+        now = time.time()
+        hist = getattr(self, "_soc_hist", None)
+        if hist is None:
+            hist = self._soc_hist = []
+        if b.soc is not None and (not hist or hist[-1][0] != r.collected_at):
+            hist.append((r.collected_at or now, float(b.soc)))
+            del hist[:-40]
+        try:
+            tg = (self.presets.load().get("target") or {}).get("soc")
+        except Exception:
+            tg = None
+        target = float(tg) if tg else 100.0
+        have = self._applied_amps or self.steps.last.get("MAX_CHARGE_CURRENT")
+        tops = [float(self.cfg.charge_max_amps or 95)]
+        ru = self.steps.rules if getattr(self.steps, "rules_on", False) else None
+        if ru:
+            c, ceil = ru.cap(now), ru.ceiling(now)
+            tops += [c[0]] if c else []
+            tops += [ceil - 5] if ceil else []
+        bms = r.number("ChargeCurrentLimit")
+        if bms and bms > 0:
+            tops.append(bms)
+        pcap = self.preset_cap(r)
+        if pcap:
+            tops.append(pcap)
+        if self.cfg.charge_mode != "on":
+            tops = [have or 0]                         # paused / test: the bot doesn't climb
+        need = self.steps.hold_needed("MAX_CHARGE_CURRENT")[0] if have else self.steps.hold_s
+        est = charge_forecast.estimate(now=now, soc=b.soc, target=target, batt_w=b.power, amps=have, kwh=kwh,
+                                       top_amps=min(tops), hold_s=need, hist=hist, f56=bool(self.hold_reason()))
+        sm = getattr(self, "_eta_smooth", None) or charge_forecast.Smoother()
+        self._eta_smooth = sm
+        est = sm.feed(est, now)
+        uk = self.cfg.lang == "uk"
+        if est["basis"] == "reached":
+            est["text"] = (f"🎯 {est['target']} % досягнуто" if uk else f"🎯 {est['target']}% reached")
+        elif est.get("at") is None:
+            est["text"] = (f"🕒 До {est['target']} %: невідомо" + (" (F56)" if est["basis"] == "f56" else " (не заряджається)")
+                           if uk else f"🕒 To {est['target']}%: unknown" + (" (F56)" if est["basis"] == "f56" else " (not charging)"))
+        else:
+            est["text"] = (f"🕒 До {est['target']} % ≈ о {self.clock(est['at'])} при цьому темпі (оцінка)" if uk else
+                           f"🕒 To {est['target']}% ≈ at {self.clock(est['at'])} at this pace (an estimate)")
+        return est
+
     def clock(self, ts: float) -> str:
         dt = datetime.fromtimestamp(ts, self.cfg.tz)
         today = datetime.now(self.cfg.tz).date()
@@ -1235,9 +1299,23 @@ class GridBot:
                 (" · " + t["card_step"].format(l=self.ramp.level, n=len(self.ramp.bands)))
             if cfg.charge_mode != "on":
                 charge += " · " + t["card_test"]
-        if eta:
+        fc = None
+        try:
+            fc = self.charge_forecast(r)           # owner's pick 9: to the preset target at this pace (an estimate)
+        except Exception as e:
+            log.debug("charge forecast: %s", e)
+        if fc and fc.get("at") and fc.get("basis") != "reached":
+            full = ((f"до {fc['target']}% ≈ о {self.clock(fc['at'])} (оцінка)") if cfg.lang == "uk" else
+                    f"to {fc['target']}% ≈ at {self.clock(fc['at'])} (estimate)")
+            charge = f"{charge} · {full}" if charge else full
+        elif eta:
             full = ("до 100% ≈ " if cfg.lang == "uk" else "to 100% ≈ ") + eta["short"]
             charge = f"{charge} · {full}" if charge else full
+        pz = self.pause_live()
+        if pz and st.grid == "on":                     # ⏸ the pause is visible on the card too (owner 2026-12-18)
+            short = (f"⏸ авто на паузі з {self.clock(pz['since'])}" if cfg.lang == "uk" else
+                     f"⏸ auto paused since {self.clock(pz['since'])}") if pz.get("since") else "⏸"
+            charge = f"{short} · {charge}" if charge else short
         return CardData(
             grid=st.grid, voltage=max(volts.values()) if volts else None,
             since=self.clock(st.since) if st.since else None,
@@ -1522,6 +1600,7 @@ class GridBot:
             ch = {"mode": cfg.charge_mode, "max_amps": cfg.charge_max_amps, "grid_limit_kw": cfg.grid_limit_kw,
                   "hold_minutes": cfg.charge_hold_minutes, "bands": cfg.charge_bands,
                   "eta_full": d.get("eta_full"),
+                  "eta": self.charge_forecast(r),          # owner's pick 9: to the preset target (else 100 %)
                   # the rule actually in force (the old voltage bands are not used while CHARGE_UP_VOLTS is set)
                   "rules": {"up": cfg.charge_up_volts, "floor": cfg.charge_floor_volts, "hard": cfg.charge_hard_volts,
                             "start": max(5, int(cfg.charge_min_amps or 0)), "step": cfg.charge_step_amps or 5,
@@ -1534,6 +1613,8 @@ class GridBot:
                 d["grid_preset"] = self.grid_preset_live()
                 d["presets"] = self.presets.live(self.cfg.lang == "uk")
                 d["night"] = self.night_live(r)
+                d["pause"] = self.pause_live()             # ⏸ auto paused: since when, why (owner 2026-12-18)
+                d["restore_question"] = self.restore_question()   # the confirm text the widget / Mini App show
                 d["orders"] = self.orders_summary(15)
                 d["measured"] = self.measured_live()
             except Exception as e:
@@ -1827,7 +1908,7 @@ class GridBot:
                         await self.apply_charge(context, Decision(0, self.ramp.amps_for(0), "full", v))
                     d = None
                 else:
-                    d = self.ramp.update(v, at)
+                    d = self.ramp.update(self._ramp_volts(v, at), at)
                 if self.ramp.dirty or self.ramp.level != getattr(self, "_saved_level", None) or \
                         time.time() - getattr(self, "_saved_at", 0) > 120:
                     self.ramp.dirty = False
@@ -2641,10 +2722,19 @@ class GridBot:
         self.steps.fast_return = getattr(self.cfg, "fast_return", "on") != "off"
         self.steps.fast_return_min_volts = max(self.steps.min_volts,
                                                float(getattr(self.cfg, "fast_return_min_volts", 170) or 170))
+        c, ru = self.cfg, self.steps.rules
+        self.steps.rules_on = getattr(c, "climb_rules", "on") != "off"
+        ru.min_volts = self.steps.min_volts
+        ru.sag_margin = max(0.0, float(getattr(c, "sag_margin_volts", 2) or 0))
+        ru.relay_margin = max(0.0, float(getattr(c, "relay_floor_margin_volts", 5) or 0))
+        ru.max_swing = max(2.0, float(getattr(c, "hold_max_swing_volts", 12) or 12))
+        ru.fast_fall = max(3.0, float(getattr(c, "fast_fall_volts", 8) or 8))
+        ru.post_down_s = max(0.0, float(getattr(c, "post_down_hold_seconds", 180) or 0))
         try:
             self.steps.observe(grid_on=self.state.grid == "on" and v > 100, relay_closed=bad is None, volts=v,
                                hz=r.number("GridFrequency"), alarm=bool(self.hold_reason()),
-                               bms_amps=r.number("ChargeCurrentLimit"), at=at)
+                               bms_amps=r.number("ChargeCurrentLimit"), at=at,
+                               battery_low=(b.soc is not None and b.soc <= self._low_limits()[0] + 2))
         except Exception as e:
             log.warning("Step policy observe: %s", e)
         connected = self._connected()
@@ -2658,6 +2748,7 @@ class GridBot:
                          ("outside change", lambda: self.check_outside_change(context, now)),
                          ("daily drift", lambda: self.check_daily_drift(context, now)),
                          ("f56 cycles", lambda: self.f56_note_tick(context, b)),
+                         ("pause reminder", lambda: self.pause_reminder_tick(context, b, self.state.grid == "on")),
                          ("night log", lambda: self.night_tick(context, r, b, v, at))):
             try:
                 res = fn()
@@ -3268,11 +3359,35 @@ class GridBot:
                           f"{st.get('fast_return_min_volts', 170):g} В" if uk else
                           f"↩️ Fast return to {st['fast_return_to']} A (the last stable level): 40 s from "
                           f"{st.get('fast_return_min_volts', 170):g} V"))
+        ru = st.get("rules") or {}
+        if ru:
+            bits = [f"просідання ~{ru['volts_per_amp'] * 5:.1f} В на +5 А" if uk else
+                    f"sag ~{ru['volts_per_amp'] * 5:.1f} V per +5 A"]
+            if ru.get("relay_floor"):
+                bits.append(f"реле інвертора ~{ru['relay_floor']:.0f} В" if uk else f"inverter relay ~{ru['relay_floor']:.0f} V")
+            if ru.get("ceiling"):
+                bits.append(f"стеля ~{ru['ceiling']} А о цій годині" if uk else f"ceiling ~{ru['ceiling']} A this hour")
+            lines.append("📐 " + " · ".join(bits))
+            if ru.get("cap"):
+                left = max(1, int((ru["cap_until"] - time.time()) // 60) + 1)
+                lines.append((f"🧊 Не вище {ru['cap']} А ще {left} хв ({ru['cap_why']})" if uk else
+                              f"🧊 At most {ru['cap']} A for {left} min ({ru['cap_why']})"))
+        dw = getattr(self, "_down_why", None)
+        if dw:
+            lines.append(("↘️ " if uk else "↘️ ") + dw)
+        if r is not None:
+            try:
+                lines.append(self.charge_forecast(r)["text"])
+            except Exception:
+                pass
         hold = self.hold_live() if hasattr(self, "hold_live") else None
         why = (hold or {}).get("label") or st.get("last_problem") or (wait or {}).get("why")
         if why:
             lines.append(("⏸ Чекаю: " if uk else "⏸ Waiting: ") + str(why))
-        if self._cn_paused():
+        pz = self.pause_live()
+        if pz:
+            lines.append(pz["text"] + " — ▶ /auto on")
+        elif self._cn_paused():
             lines.append("⏸ Бот на паузі" if uk else "⏸ Bot paused")
         cn = self.charge_now_live()
         if cn and cn.get("active"):
@@ -3407,9 +3522,13 @@ class GridBot:
     def preset_done_kb(self):
         from telegram import InlineKeyboardButton, InlineKeyboardMarkup
         uk = self.cfg.lang == "uk"
-        return InlineKeyboardMarkup([[InlineKeyboardButton("✖️ Скасувати" if uk else "✖️ Cancel", callback_data="cp:undo"),
-                                      InlineKeyboardButton("🎛 Пресети" if uk else "🎛 Presets", callback_data="cp:menu"),
-                                      InlineKeyboardButton("❓ Як зараз?" if uk else "❓ Now?", callback_data="cp:status")]])
+        rows = [[InlineKeyboardButton("✖️ Скасувати" if uk else "✖️ Cancel", callback_data="cp:undo"),
+                 InlineKeyboardButton("🎛 Пресети" if uk else "🎛 Presets", callback_data="cp:menu"),
+                 InlineKeyboardButton("❓ Як зараз?" if uk else "❓ Now?", callback_data="cp:status")]]
+        if self.pause_live():                                # ⏸ paused: one tap to resume (owner only)
+            rows.insert(0, [InlineKeyboardButton("▶ Відновити авто-зарядку" if uk else "▶ Resume auto charging",
+                                                 callback_data="autoresume")])
+        return InlineKeyboardMarkup(rows)
 
     def presets_title(self) -> str:
         uk = self.cfg.lang == "uk"
@@ -3650,7 +3769,20 @@ class GridBot:
         # under 5 A; under CHARGE_HARD_VOLTS the ramp itself goes straight to 5 A
         floor_a = max(5, int(self.cfg.charge_min_amps or 0))
         base = have if have is not None else self.steps.last.get("MAX_CHARGE_CURRENT")
-        if v is not None and v < float(self.cfg.hold_min_volts or 158) and base is not None and base > floor_a:
+        if self.steps.rules_on:
+            # owner's picks 2026-12-18: one reading < 158 V that recovers is a blip (no step down, the hold fails);
+            # two in a row: 155-157 V -5 A, < 155 V -10 A; < 150 V straight to 5 A; a fast fall of 8 V+ near the limit
+            # -5 A; never below the last level that held 5 min if that is lower (climb_rules.ClimbRules.down)
+            self.steps.rules.hard_volts = float(self.cfg.charge_hard_volts or 150)
+            sag, why = self.steps.rules.down(at, v, int(base) if base is not None else None, floor_a)
+            self._down_why = why or None
+            if sag is not None and sag < want:
+                want, reason = sag, "sag"
+                self._sync_level(sag)
+            elif (v is not None and v < float(self.cfg.hold_min_volts or 158) and base is not None
+                  and want > int(base)):
+                want = int(base)                         # a blip holds the level: never a raise on a low reading
+        elif v is not None and v < float(self.cfg.hold_min_volts or 158) and base is not None and base > floor_a:
             sag = max(floor_a, int(base) - int(self.cfg.charge_down_amps or 10))
             if sag < want:
                 want, reason = sag, "sag"
@@ -3675,6 +3807,37 @@ class GridBot:
             return
         self._step_wait = None
         await self.apply_charge(context, Decision(self.ramp.level, int(new), reason or "limit_up", v))
+
+    def _seed_climb_rules(self) -> None:
+        """Teach the climb rules this line's sag (volts per amp) and relay floor from the history, once."""
+        ru = self.steps.rules
+        try:
+            since = time.time() - 8 * 86400
+            if len(ru.vpa_samples) < 5:
+                rows = self.history.db.execute("SELECT ts, voltage, amps, grid FROM samples WHERE ts >= ? ORDER BY ts",
+                                               (since,)).fetchall()
+                ru.seed(rows)
+            if not ru.relay_opens:
+                rows = self.history.db.execute("SELECT ts, relay, grid_v, alarms, soc FROM input_samples WHERE ts >= ? "
+                                               "ORDER BY ts", (since,)).fetchall()
+                ru.seed_relay(rows, self._low_limits()[0] + 2)
+        except Exception as e:
+            log.warning("Climb rules seed: %s", e)
+
+    def _ramp_volts(self, v: float, at: float) -> float:
+        """Blip filter for the voltage bands too (owner 2026-12-18): one reading that would make the ramp step down
+        is not passed on until the next fresh reading confirms it; under CHARGE_HARD_VOLTS it always is."""
+        prev = getattr(self, "_ramp_prev", None)          # (at, low, volts, fed)
+        if prev and prev[0] == at:
+            return prev[3]
+        rp = self.ramp
+        if not getattr(self.steps, "rules_on", False) or not rp or not v:
+            return v
+        low = bool(rp.level > 0 and ((rp.floor_volts and v < rp.floor_volts) or v < rp.threshold(rp.level) - rp.down_margin))
+        hard = v < max(float(rp.hard_volts or 0), float(self.cfg.charge_hard_volts or 150))
+        fed = prev[2] if (low and not hard and prev and not prev[1] and prev[2]) else v
+        self._ramp_prev = (at, low, v, fed)
+        return fed
 
     def _sync_level(self, amps: int) -> None:
         """Keep the ramp's level in line with a current set outside its own steps (a sag step down)."""
@@ -4336,6 +4499,84 @@ class GridBot:
             amps = int(os.getenv("CHARGE_RESTORE_AMPS").strip())  # Deye does not report it on every model
         return on, amps
 
+    # ---- the pause, made visible (owner 2026-12-18: restore was pressed 4 times in 25 min and auto stayed paused) ---
+    PAUSE_REMIND_S = 30 * 60
+
+    def restore_question(self) -> str:
+        """The confirmation for «Повернути мої налаштування», with what it will actually write."""
+        uk = self.cfg.lang == "uk"
+        amps = self._backup_value("battery", "maxChargeCurrent")
+        on, gc = self._backup_grid_amps()
+        bits = []
+        if amps is not None:
+            bits.append(f"{int(amps)} А" if uk else f"{int(amps)} A")
+        if gc is not None:
+            bits.append((f"мережу {int(gc)} А" if uk else f"grid {int(gc)} A"))
+        what = " / ".join(bits) if bits else ("збережені налаштування" if uk else "the saved settings")
+        return (f"Це призупинить авто-зарядку і поверне {what}. Продовжити?" if uk else
+                f"This pauses automatic charging and puts back {what}. Continue?")
+
+    def pause_live(self) -> dict | None:
+        """Auto charging paused: since when, why, and the one-tap resume (owner only). None when not paused."""
+        if not getattr(self, "_live_mode", False) or self.cfg.charge_mode == "on":
+            return None
+        p = safeio.read_json(self._pause_file, None) or {}
+        uk = self.cfg.lang == "uk"
+        why = p.get("why") or "manual"
+        label = {"restore": ("відновлення налаштувань" if uk else "settings restored"),
+                 "pause1h": ("пауза на 1 год" if uk else "1 h pause")}.get(why, "ручна пауза" if uk else "manual pause")
+        since = p.get("paused_at")
+        when = self.clock(since) if since else "?"
+        text = (f"⏸ Авто-зарядка на паузі з {when} ({label})" if uk else f"⏸ Auto charging paused since {when} ({label})")
+        if p.get("resume_at"):
+            text += (f", сама відновиться о {self.clock(p['resume_at'])}" if uk else f", resumes at {self.clock(p['resume_at'])}")
+        return {"paused": True, "since": since, "why": why, "source": p.get("source"), "resume_at": p.get("resume_at"),
+                "text": text}
+
+    def resume_kb(self):
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+        uk = self.cfg.lang == "uk"
+        return InlineKeyboardMarkup([[InlineKeyboardButton("▶ Відновити авто-зарядку" if uk else "▶ Resume auto charging",
+                                                           callback_data="autoresume")]])
+
+    def resume_auto(self, source: str) -> str:
+        """Owner's one-tap resume: auto on again through the normal safe path (the next reading starts at 5 A and
+        climbs +5 A after each stable hold: safety_tick resets the ramp on the off -> on edge)."""
+        if not self._live_mode:
+            return self.t["auto_not_live"]
+        was = self.cfg.charge_mode
+        self._pause_file.unlink(missing_ok=True)
+        self.cfg.charge_mode = "on"
+        self._limit_applied = False
+        if was != "on":
+            self.control_action("auto_on", source, [{"key": "AUTO", "old": False, "new": True}])
+        self._pause_reminded = None
+        self.write_live()
+        return self.t["auto_on"] + (" Почну з 5 А, далі +5 А після стабільної паузи." if self.cfg.lang == "uk"
+                                    else " Starting at 5 A, then +5 A after each stable hold.")
+
+    async def on_autoresume(self, update, context) -> None:
+        q = update.callback_query
+        uid = update.effective_user.id if update.effective_user else None
+        if uid not in self.state.owners:
+            return await q.answer(self.t["restore_owner_only"], show_alert=True)
+        await q.answer()
+        await q.edit_message_text(html.escape(self.resume_auto("telegram")), parse_mode="HTML")
+
+    async def pause_reminder_tick(self, context, b, grid_on: bool) -> None:
+        """Auto paused 30 min while the grid is on and the battery is under 90 %: one note per pause, with ▶."""
+        pl = self.pause_live()
+        if not pl or pl.get("resume_at") or not grid_on or b.soc is None or b.soc >= 90:
+            return
+        since = pl.get("since")
+        if not since or time.time() - since < self.PAUSE_REMIND_S or getattr(self, "_pause_reminded", None) == since:
+            return
+        self._pause_reminded = since
+        uk = self.cfg.lang == "uk"
+        text = pl["text"] + (f". Мережа є, батарея {b.soc:.0f} %: бот не заряджає сам, поки пауза." if uk else
+                             f". The grid is on, battery {b.soc:.0f}%: the bot isn't steering while paused.")
+        await self.notify_owners(context, html.escape(text), kind=None, markup=self.resume_kb())
+
     async def restore_settings(self, source: str = "telegram") -> str:
         """Stop real changes and put back the settings saved before the first one. source: who asked (widget,
         miniapp, telegram, hub, watchdog): logged with every order (B2)."""
@@ -4677,7 +4918,7 @@ class GridBot:
         if q.data == "restore?":
             kb = InlineKeyboardMarkup([[InlineKeyboardButton(t["restore_yes"], callback_data="restore!"),
                                         InlineKeyboardButton(t["restore_no"], callback_data="restore_no")]])
-            return await q.message.reply_html(t["restore_ask"], reply_markup=kb)
+            return await q.message.reply_html(html.escape(self.restore_question()), reply_markup=kb)
         if q.data == "restore_no":
             return await q.edit_message_text(t["restore_cancel"])
         if not self._live_mode or self.cfg.charge_mode != "on":
@@ -4747,10 +4988,7 @@ class GridBot:
         if not self._live_mode:
             return await update.effective_message.reply_html(t["auto_not_live"])
         if arg == "on":
-            self._pause_file.unlink(missing_ok=True)
-            self.cfg.charge_mode = "on"
-            self._limit_applied = False
-            return await update.effective_message.reply_html(t["auto_on"])
+            return await update.effective_message.reply_html(html.escape(self.resume_auto("telegram")))
         if arg != "off":
             state = t["auto_state_on"] if self.cfg.charge_mode == "on" else t["auto_state_off"]
             return await update.effective_message.reply_html(state)
@@ -7878,6 +8116,7 @@ class GridBot:
         app.add_handler(CallbackQueryHandler(self.on_revoke, pattern=r"^revoke:-?\d+$"))
         app.add_handler(MessageHandler(filters.Text([TEXTS["uk"]["btn_more"], TEXTS["en"]["btn_more"]]), self.cmd_menu))
         app.add_handler(CallbackQueryHandler(self.on_restore, pattern=r"^restore"))
+        app.add_handler(CallbackQueryHandler(self.on_autoresume, pattern=r"^autoresume$"))
         app.add_handler(CallbackQueryHandler(self.on_pause1h, pattern=r"^pause1h$"))
         app.add_handler(CallbackQueryHandler(self.on_charge_now, pattern=r"^cn:(\d{1,3}|cancel|menu)$"))
         app.add_handler(CallbackQueryHandler(self.on_preset, pattern=r"^cp:[a-z0-9:]{1,24}$"))

@@ -57,6 +57,7 @@ def test_weak_grid_keeps_the_100_s_hold():
 
 def test_one_reading_under_180_in_the_hold_makes_it_slow():
     p = StepPolicy(None, hold_s=100)
+    p.rules_on = False                       # a 25 V swing would also fail rule 17 (test_climb_rules.py)
     _obs(p, 0)
     p.sent(K, 5, 0 + T0)
     _obs(p, 20, 200)
@@ -179,14 +180,18 @@ def test_bot_knobs_status_and_the_158_v_rule(server, tmp_path):
         assert "20 с" in txt and "2 свіжі" in txt
         live = b.steps.live()
         assert {"hold_needed_s", "fast", "fresh_readings", "last_stable", "fast_return_to"} <= set(live)
-        # under 158 V: still −10 A per reading, never a raise
+        # under 158 V: a step down, never a raise
         calls = []
         _fakes(b, calls)
         _steady(b, 40)
         b._applied_amps, b._applied_at = 40, time.time() - 3600
         b.ramp.level = len(b.ramp.bands)
-        await b.steer_charge(Ctx(), None, _reading(155, soc=40, batt=-500, relay="Pull-in"), 155, time.time())
-        assert b._applied_amps == 30 and not [c for c in calls if c[0] == "peak"]
+        # 2026-12-18 picks 5/6: one reading is a blip, the second in a row at 155 V steps −5 A (test_climb_rules.py)
+        t = time.time()
+        await b.steer_charge(Ctx(), None, _reading(155, soc=40, batt=-500, relay="Pull-in"), 155, t)
+        assert b._applied_amps == 40
+        await b.steer_charge(Ctx(), None, _reading(155, soc=40, batt=-500, relay="Pull-in"), 155, t + 60)
+        assert b._applied_amps == 35 and not [c for c in calls if c[0] == "peak"]
         await b.deye.close()
     asyncio.run(go())
 

@@ -41,6 +41,35 @@ extension Req {
     static let preset = "preset.request"
 }
 
+/// live.json "pause": {paused, since, why, source, resume_at, text} while auto charging is paused (else null).
+struct PauseState: Equatable, Sendable {
+    var text: String
+    var since: Date?
+    var why: String
+
+    init?(_ any: Any?) {
+        guard let d = any as? [String: Any], (d["paused"] as? Bool) == true else { return nil }
+        text = (d["text"] as? String) ?? "⏸ Авто-зарядка на паузі"
+        since = num(d["since"]).map { Date(timeIntervalSince1970: $0) }
+        why = (d["why"] as? String) ?? "manual"
+    }
+}
+
+extension Store {
+    /// ▶ one tap: AUTO on through the bot's normal path (it starts at 5 A and climbs +5 A after each stable hold).
+    func resumeAuto() {
+        guard busy == nil, !requestPending(Req.settings) else { return }
+        guard Dialogs.confirm(title: "Відновити авто-зарядку?",
+                              message: "Бот знову керуватиме зарядкою: почне з 5 А і підніматиме по +5 А після стабільної паузи.",
+                              ok: "Відновити") else { return }
+        if sendRequest(Req.settings, json: ["changes": ["AUTO": true], "source": "widget",
+                                            "requested_at": Date().timeIntervalSince1970]) {
+            syncRequests()
+            show("Запит надіслано: бот відновить авто-зарядку з 5 А", ok: true)
+        }
+    }
+}
+
 /// One widget preset: the bot's key and what the chip says.
 struct WidgetPreset: Identifiable, Hashable {
     let key: String
@@ -80,6 +109,7 @@ extension Store {
         else if e.safety?.standbyV != nil { parts.append("чекаю: інвертор в очікуванні") }
         else if let p = e.safety?.lastProblem { parts.append("остання проблема: \(p)") }
         if let s = e.safety { parts.append("пауза \(s.holdS) с, ≥ \(Int(s.minVolts)) В") }
+        if let t = e.eta { parts.append(t.replacingOccurrences(of: "🕒 ", with: "")) }
         return parts.isEmpty ? "Немає даних від бота" : parts.joined(separator: " · ")
     }
 }

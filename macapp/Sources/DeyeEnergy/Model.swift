@@ -1164,7 +1164,9 @@ final class Store: ObservableObject {
             saved = "Бот ще не зберіг початкових налаштувань: він лише вимкне автоматичне керування і ліміт з мережі."
         }
         let msg = "Бот ЗАПИШЕ на інвертор \(live.sn ?? "—") збережені налаштування, які були до реального режиму, вимкне автоматичне керування і ліміт споживання з мережі.\n\n\(saved)\n\nБот зробить це протягом хвилини і напише результат у Telegram."
-        guard Dialogs.confirm(title: "Повернути мої налаштування?", message: msg, ok: "Записати") else { return }
+        // owner 2026-12-18: say plainly that this PAUSES auto charging (it was pressed 4 times in 25 min one night)
+        let q = live.ext.restoreQuestion ?? "Це призупинить авто-зарядку і поверне збережені налаштування. Продовжити?"
+        guard Dialogs.confirm(title: q, message: msg, ok: "Так") else { return }
         if sendRequest(Req.restore) {
             syncRequests()
             show("Запит надіслано: бот відновить налаштування протягом хвилини", ok: true)
