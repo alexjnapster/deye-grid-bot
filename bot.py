@@ -175,9 +175,9 @@ class Config:
     fast_return: str = "on"            # after a short drop, climb back to the last stable level with the fast hold
     fast_return_min_volts: float = 170.0   # owner's card 02:19: on the way back, the 40 s hold from 170 V
     climb_rules: str = "on"            # owner's picks 2026-12-18 (climb_rules.py)
-    sag_margin_volts: float = 4.0
+    sag_margin_volts: float = 2.0
     relay_floor_margin_volts: float = 5.0
-    hold_max_swing_volts: float = 6.0
+    hold_max_swing_volts: float = 12.0
     fast_fall_volts: float = 8.0
     post_down_hold_seconds: float = 180.0
     standby_alert_min: float = 5       # grid present but the inverter's relay open this long -> tell the owner
@@ -301,9 +301,9 @@ class Config:
             fast_return=(os.getenv("FAST_RETURN", "on") or "on").strip().lower(),
             fast_return_min_volts=float(os.getenv("FAST_RETURN_MIN_VOLTS", "170") or 170),
             climb_rules=(os.getenv("CLIMB_RULES", "on") or "on").strip().lower(),
-            sag_margin_volts=float(os.getenv("SAG_MARGIN_VOLTS", "4") or 4),
+            sag_margin_volts=float(os.getenv("SAG_MARGIN_VOLTS", "2") or 2),
             relay_floor_margin_volts=float(os.getenv("RELAY_FLOOR_MARGIN_VOLTS", "5") or 5),
-            hold_max_swing_volts=float(os.getenv("HOLD_MAX_SWING_VOLTS", "6") or 6),
+            hold_max_swing_volts=float(os.getenv("HOLD_MAX_SWING_VOLTS", "12") or 12),
             fast_fall_volts=float(os.getenv("FAST_FALL_VOLTS", "8") or 8),
             post_down_hold_seconds=float(os.getenv("POST_DOWN_HOLD_SECONDS", "180") or 180),
             standby_alert_min=float(os.getenv("STANDBY_ALERT_MIN", "5") or 5),
@@ -1299,7 +1299,16 @@ class GridBot:
                 (" · " + t["card_step"].format(l=self.ramp.level, n=len(self.ramp.bands)))
             if cfg.charge_mode != "on":
                 charge += " · " + t["card_test"]
-        if eta:
+        fc = None
+        try:
+            fc = self.charge_forecast(r)           # owner's pick 9: to the preset target at this pace (an estimate)
+        except Exception as e:
+            log.debug("charge forecast: %s", e)
+        if fc and fc.get("at") and fc.get("basis") != "reached":
+            full = ((f"до {fc['target']}% ≈ о {self.clock(fc['at'])} (оцінка)") if cfg.lang == "uk" else
+                    f"to {fc['target']}% ≈ at {self.clock(fc['at'])} (estimate)")
+            charge = f"{charge} · {full}" if charge else full
+        elif eta:
             full = ("до 100% ≈ " if cfg.lang == "uk" else "to 100% ≈ ") + eta["short"]
             charge = f"{charge} · {full}" if charge else full
         return CardData(
@@ -2709,9 +2718,9 @@ class GridBot:
         c, ru = self.cfg, self.steps.rules
         self.steps.rules_on = getattr(c, "climb_rules", "on") != "off"
         ru.min_volts = self.steps.min_volts
-        ru.sag_margin = max(0.0, float(getattr(c, "sag_margin_volts", 4) or 0))
+        ru.sag_margin = max(0.0, float(getattr(c, "sag_margin_volts", 2) or 0))
         ru.relay_margin = max(0.0, float(getattr(c, "relay_floor_margin_volts", 5) or 0))
-        ru.max_swing = max(2.0, float(getattr(c, "hold_max_swing_volts", 6) or 6))
+        ru.max_swing = max(2.0, float(getattr(c, "hold_max_swing_volts", 12) or 12))
         ru.fast_fall = max(3.0, float(getattr(c, "fast_fall_volts", 8) or 8))
         ru.post_down_s = max(0.0, float(getattr(c, "post_down_hold_seconds", 180) or 0))
         try:

@@ -5,7 +5,7 @@ a step down gentler / better aimed; none of them can raise the current by more t
 
 1 Sag prediction  volts-per-amp of this line, learned from our own steps (and the history at start), robust median,
                   per 6-hour band when there is enough data. A step waits unless the hold's lowest reading minus the
-                  predicted sag of +5 A stays >= 158 V + SAG_MARGIN_VOLTS (4 V).
+                  predicted sag of +5 A stays >= 158 V + SAG_MARGIN_VOLTS (2 V).
 2 Trend           no step while the hold's readings fall faster than 1 V/min, even above 158 V.
 3 Ceiling         per hour of day, the levels where the line failed (decay ~7 days, from 2 separate episodes). Within
                   10 A of it the hold is the slow one, and after a new failure there: 5 A below it for 30 min.
@@ -19,7 +19,7 @@ Owner's picks 02:24 (16-19):
 16 Relay floor    the grid V at which the inverter opened its relay with the grid still there (not during an inverter
                   alarm such as F56), a low percentile with decay. A step waits unless the predicted V after +5 A stays
                   >= that floor + RELAY_FLOOR_MARGIN_VOLTS (5). The 158 V down rules don't change.
-17 Steadiness     a hold passes only if max - min of its fresh readings < HOLD_MAX_SWING_VOLTS (6).
+17 Steadiness     a hold passes only if max - min of its fresh readings < HOLD_MAX_SWING_VOLTS (12).
 18 Early down     a fall of >= FAST_FALL_VOLTS (8) between two fresh readings landing within 10 V of max(158, relay
                   floor): -5 A at once (a failure: the cool-down applies).
 19 After a down   the next +5 A needs a 3 min steady hold (POST_DOWN_HOLD_SECONDS), then the normal holds.
@@ -38,7 +38,7 @@ STEP_A = 5
 MIN_VOLTS = 158.0
 HARD_VOLTS = 150.0
 MILD_VOLTS = 155.0           # 155-157 V: -5 A; below: -10 A
-SAG_MARGIN_VOLTS = 4.0
+SAG_MARGIN_VOLTS = 2.0
 DEFAULT_VPA = 0.5            # volts per amp until the line is learned (conservative: +5 A = -2.5 V)
 VPA_MIN, VPA_MAX = 0.02, 2.0
 TREND_V_PER_MIN = -1.0
@@ -49,7 +49,7 @@ COOL_S = 5 * 60
 TWO_FAIL_WINDOW_S = 60 * 60
 GOOD_S = 5 * 60
 RELAY_FLOOR_MARGIN_VOLTS = 5.0
-HOLD_MAX_SWING_VOLTS = 6.0
+HOLD_MAX_SWING_VOLTS = 12.0
 FAST_FALL_VOLTS = 8.0
 FAST_FALL_NEAR_VOLTS = 10.0
 POST_DOWN_HOLD_SECONDS = 180.0

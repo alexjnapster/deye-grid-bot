@@ -39,11 +39,11 @@ def _hold(p, start, v=200.0, n=4, every=15):
 def test_sag_prediction_waits_when_plus_5_a_would_land_under_158_plus_margin():
     p = _policy()
     p.rules.vpa_samples = [[T0, 2, 1.0]] * 10               # 1 V per A: +5 A = -5 V
-    end = _hold(p, 0, 166, n=8)
+    end = _hold(p, 0, 164, n=8)
     verdict, _, why = p.decide(K, 95, T0 + end)
-    assert verdict == "hold" and "прогноз 161 В" in why       # 166 - 5 = 161 < 158 + 4
+    assert verdict == "hold" and "прогноз 159 В" in why       # 164 - 5 = 159 < 158 + 2 (owner's card 02:36: margin 2 V)
     p.rules.vpa_samples = [[T0, 2, 0.3]] * 10
-    assert p.decide(K, 95, T0 + end)[0] == "clamp"            # 166 - 1.5 = 164.5: fine
+    assert p.decide(K, 95, T0 + end)[0] == "clamp"            # 164 - 1.5 = 162.5: fine
 
 
 def test_the_sag_is_learned_from_our_own_steps_and_from_history():
@@ -68,14 +68,14 @@ def test_a_falling_trend_blocks_the_step_even_above_158():
 
 
 # ---- 17 steadiness -------------------------------------------------------------------------------------------------
-def test_a_hold_with_a_6_v_swing_fails():
+def test_a_hold_with_a_12_v_swing_fails():                  # owner's card 02:36: 12 V (was 6 V)
     p = _policy()
-    for i, v in enumerate((200, 206, 200, 204)):
+    for i, v in enumerate((200, 212, 200, 204)):
         _obs(p, 20 + i * 30, v)
     verdict, _, why = p.decide(K, 95, T0 + 120)
-    assert verdict == "hold" and "гуляє 6 В" in why
+    assert verdict == "hold" and "гуляє 12 В" in why
     p2 = _policy()
-    for i, v in enumerate((200, 205, 201, 204)):
+    for i, v in enumerate((200, 205, 211, 204)):              # an 11 V swing, no falling trend
         _obs(p2, 20 + i * 30, v)
     assert p2.decide(K, 95, T0 + 120)[0] == "clamp"
 
