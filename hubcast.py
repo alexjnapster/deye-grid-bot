@@ -2024,6 +2024,31 @@ class _TimedErrors(dict):
         return v if v and time.time() - self.at.get(k, 0.0) < within else None
 
 
+def health_line() -> str:
+    """Threads, open files, now/peak RSS of this process and the camera ffmpegs (ru_maxrss is bytes on macOS,
+    KiB on Linux: the Orange Pi logged "peak RSS 0.1 MB" before 2026-12-18)."""
+    import resource, sys
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1048576 if sys.platform == "darwin" else 1024)
+    now, fds = None, None
+    try:
+        now = int(next(l.split()[1] for l in open("/proc/self/status") if l.startswith("VmRSS:"))) / 1024
+        fds = len(os.listdir("/proc/self/fd"))
+    except (OSError, StopIteration, ValueError):
+        pass
+    kids = sh_count_children()
+    return "threads %d, fds %s, RSS %s MB (peak %.0f), ffmpeg %s" % (
+        threading.active_count(), fds if fds is not None else "?", "%.0f" % now if now else "?", peak, kids)
+
+
+def sh_count_children() -> str:
+    try:
+        me = str(os.getpid())
+        n = sum(1 for d in os.listdir("/proc") if d.isdigit() and open(f"/proc/{d}/stat").read().split(") ")[-1].split()[1] == me)
+        return str(n)
+    except OSError:
+        return "?"
+
+
 class Cameras:
     """Camera pictures on request, per camera (2026-12-18, owner: "frames, not streams, until you click the camera").
 
@@ -2200,8 +2225,8 @@ class Cameras:
             why: Dict[str, str] = {}
             rurl, lst = self._relay(url, why)
             rfd, wfd = os.pipe()
-            cmd = [self.ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp",
-                   "-timeout", "10000000", "-skip_frame", "nokey", "-i", rurl, "-an",
+            cmd = [self.ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-filter_threads", "1", "-rtsp_transport", "tcp",
+                   "-timeout", "10000000", "-threads", "1", "-skip_frame", "nokey", "-i", rurl, "-an",
                    "-map", "0:v", "-vf", "fps=1,scale='min(720,iw)':-2", "-c:v", "mjpeg", "-q:v", "5", "-f", "image2pipe", "pipe:1",
                    "-map", "0:v", "-vf", "fps=1,scale=32:18,format=gray", "-f", "rawvideo", f"pipe:{wfd}"]
             p = None
@@ -3592,12 +3617,10 @@ def main() -> None:
     threading.Thread(target=hub.door.run, daemon=True, name="door").start()
     threading.Thread(target=hub.watch, daemon=True, name="watch").start()
 
-    def heartbeat() -> None:  # one line every 30 min: memory and threads, to spot leaks
-        import resource
+    def heartbeat() -> None:  # one line every 30 min: memory, threads, open files, to spot leaks
         while True:
             time.sleep(1800)
-            rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1048576
-            log.info("alive: threads %d, peak RSS %.1f MB", threading.active_count(), rss)
+            log.info("alive: %s", health_line())
     threading.Thread(target=heartbeat, daemon=True, name="heartbeat").start()
     log.info("Hub page on http://%s:%s/?k=… (mode %s, %d camera(s))", lan_ip(None), cfg.port, cfg.mode,
              len(cfg.cameras))
