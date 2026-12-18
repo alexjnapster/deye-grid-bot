@@ -16,7 +16,7 @@ Environment=TV_AGENT_LOG=/opt/deye-home/logs/tv-agent.log
 ExecStart=/usr/bin/python3 -I /opt/deye-home/luma-tv/tv-agent.py
 Restart=always
 RestartSec=15
-MemoryMax=60M
+MemoryMax=40M
 
 [Install]
 WantedBy=multi-user.target

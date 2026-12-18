@@ -586,9 +586,14 @@ def pi_target() -> str:
         return ""
 
 
-def _pi(target: str, cmd: str, timeout: int = 15) -> subprocess.CompletedProcess:
-    return subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", target, cmd],
-                          capture_output=True, timeout=timeout)
+def _pi(target: str, cmd: str, timeout: int = 12) -> subprocess.CompletedProcess:
+    """One short ssh call to the Pi. A Pi that takes the login but never runs the command (2026-12-18: SSH stalled
+    after auth for hours) counts as an answer with exit code 124, so the Mac's standby never waits on it."""
+    try:
+        return subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-o", "ServerAliveInterval=4",
+                               "-o", "ServerAliveCountMax=2", target, cmd], capture_output=True, timeout=timeout)
+    except (subprocess.TimeoutExpired, OSError) as e:
+        return subprocess.CompletedProcess(["ssh", target, cmd], 124, b"", str(e).encode())
 
 
 def pi_standby_ok(target: str, now=time.time) -> bool:
