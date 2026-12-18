@@ -381,6 +381,7 @@ function render() {
     $('airKind').textContent = air.kind_text || '';
     $('airMeta').textContent = `${air.place || ''}${air.since ? ' · ' + t.since + ' ' + hm(air.since) + ' · ' + dur(Date.now() / 1000 - air.since) : ''}${air.notes ? ' · ' + air.notes : ''}`;
     $('airThreats').innerHTML = chips(air.threat_text);
+    if (air.stale_text) $('airMeta').textContent += ' · ' + air.stale_text;
     if (!window._airBuzz && tg && tg.HapticFeedback) { tg.HapticFeedback.notificationOccurred('warning'); window._airBuzz = true; }
   } else if (air && air.warn) {
     const w = air.warn, en = LANG === 'en';
@@ -388,6 +389,10 @@ function render() {
     $('airKind').textContent = en ? 'Yellow level: possible threat' : 'Жовтий рівень: можлива загроза';
     $('airMeta').textContent = `${w.place || ''}${w.since ? ' · ' + t.since + ' ' + hm(w.since) : ''} · ${en ? 'not an alert yet' : 'це ще не тривога'}`;
     $('airThreats').innerHTML = chips(((air.warn_text || '').split('\n')[1]) || '');
+    window._airBuzz = false;
+  } else if (air && air.stale_text) {     // old data never reads as «no alert»
+    $('air').style.display = 'block'; $('air').classList.add('yellow'); $('airIcon').textContent = '⚠️';
+    $('airKind').textContent = air.stale_text.replace(/^⚠️\s*/, ''); $('airMeta').textContent = air.error || ''; $('airThreats').innerHTML = '';
     window._airBuzz = false;
   } else { $('air').style.display = 'none'; window._airBuzz = false; }
   if ($('airHist')) $('airHist').textContent = (air && air.history_text) || '';

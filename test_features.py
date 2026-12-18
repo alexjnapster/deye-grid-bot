@@ -6,6 +6,7 @@ import asyncio
 
 import pytest
 import json
+import pathlib
 import sqlite3
 import time
 
@@ -2556,3 +2557,35 @@ def test_air_format_drift_falls_back_with_a_clear_error():
             pass
     airalert.check_format([])                              # quiet country: fine
     airalert.check_format([_dnipro_red()])
+
+
+# ---- air alerts: old data never reads as «no alert» (2026-12-18) ---------------------------------------------------
+def test_air_stale_text_and_widget_note():
+    import airalert, importlib.util, pathlib
+    now = time.time()
+    assert airalert.stale_text(airalert.AirState(checked=now - 60), now, "uk") is None
+    assert airalert.stale_text(airalert.AirState(checked=now - 7 * 60), now, "uk") == "⚠️ Дані тривог застарілі (7 хв)"
+    assert "stale" in airalert.stale_text(airalert.AirState(checked=now - 400), now, "en")
+    assert airalert.stale_text(airalert.AirState(), now, "uk") == "⚠️ Дані тривог ще не отримано"
+    spec = importlib.util.spec_from_file_location("cloud_widget2", pathlib.Path(__file__).parent / "cloud" / "widget.py")
+    w = importlib.util.module_from_spec(spec); spec.loader.exec_module(w)
+    live = {"written": now, "grid": "on", "air_alert": {"active": False, "checked": now - 600}}
+    a = w.summary(live, None, now)["alert"]
+    assert a["stale"] and "застарілі (10 хв)" in a["text"] and "немає" not in a["text"]
+    live["air_alert"]["checked"] = now - 30
+    assert w.summary(live, None, now)["alert"]["text"] == "✅ Тривоги немає"
+
+
+def test_air_stale_reaches_live_json_and_hub(server, tmp_path):
+    import airalert, hubcast
+    cfg = make_cfg(server, tmp_path)
+    cfg.air_alerts, cfg.alerts_token = True, "tok"
+    b = bot.GridBot(cfg)
+    b.air.state = airalert.AirState(checked=time.time() - 900, source="alerts.in.ua")
+    b.write_live()
+    d = json.loads(cfg.state_file.with_name("live.json").read_text())
+    assert "застарілі" in d["air_alert"]["stale_text"] and d["air_alert"]["checked"]
+    assert hubcast.air_view(d)["checked"] == d["air_alert"]["checked"]
+    asyncio.run(b.deye.close())
+    html = (pathlib.Path(__file__).parent / "hub.html").read_text()
+    assert "дані тривог застарілі" in html and "airOld" in html

@@ -29,6 +29,7 @@ def threat_word(code: str) -> str:
         return THREATS[code]
     words = " ".join(str(code).replace("_", " ").replace("-", " ").split()).lower()
     return "загроза: " + words if words else "загроза"
+AIR_STALE_S = 180
 WEEKDAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "нд"]
 
 
@@ -158,6 +159,12 @@ def summary(live: dict | None, church: dict | None, now: float | None = None) ->
         alert["text"] = "✅ Тривоги немає"
     if not a:
         alert["text"] = "Тривога: немає даних"
+    else:
+        chk = _num(a.get("checked"))
+        if chk is None or now - chk > AIR_STALE_S:     # old data never reads as «no alert» (owner 2026-12-18)
+            alert["stale"] = True
+            note = f"⚠️ Дані тривог застарілі ({max(1, int((now - chk) // 60))} хв)" if chk else "⚠️ Дані тривог ще не отримано"
+            alert["text"] = (alert["text"] + " · " + note) if alert["active"] else note
 
     ch = None
     for it in sorted((church or {}).get("items") or [], key=lambda i: _num(i.get("start")) or 0):

@@ -1838,7 +1838,8 @@ class GridBot:
                                       threat_text=airalert.threat_text(self.air.state.threats, cfg.lang),
                                       kind_text=airalert.kind_text(self.air.state.kinds, cfg.lang),
                                       warn_text=airalert.warn_text(st_air.warn, cfg.lang),
-                                      history_text=airalert.history_text(st_air.history, cfg.lang))
+                                      history_text=airalert.history_text(st_air.history, cfg.lang),
+                                      stale_text=airalert.stale_text(st_air, time.time(), cfg.lang))
             if self.stations.enabled:
                 d["stations"] = self.stations.snapshot()
             if self.weather and self.weather.forecast:

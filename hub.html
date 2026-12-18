@@ -1671,15 +1671,21 @@ function renderBand() {
 }
 function renderAir() {
   const a = D.air, el = $('air');
+  // Old alert data must never read as «no alert» (owner 2026-12-18): past 3 min it says so.
+  const airOld = a.known && (!a.checked || Date.now() / 1000 - a.checked > 180);
+  const oldTxt = airOld ? (a.checked ? `дані тривог застарілі · ${Math.max(1, Math.round((Date.now() / 1000 - a.checked) / 60))} хв` : 'дані тривог ще не отримано') : '';
   if (a.active) {
     el.className = 'capsule alarm';
     const mins = a.since ? ` · ${dur(Date.now() / 1000 - a.since)}` : '';
     el.innerHTML = `<svg class="ic" viewBox="0 0 24 24"><path d="M12 3a7 7 0 0 0-7 7v6h14v-6a7 7 0 0 0-7-7z" fill="#fff"/><rect x="3" y="17" width="18" height="3" rx="1.5" fill="#fff"/></svg>
-      <span>${a.kind}${mins}<small> · ${a.threats ? esc(a.threats) : 'причина невідома'}</small></span>`;
+      <span>${a.kind}${mins}<small> · ${a.threats ? esc(a.threats) : 'причина невідома'}${oldTxt ? ' · ⚠️ ' + oldTxt : ''}</small></span>`;
   } else if (clearMsg && Date.now() < clearUntil) {
     el.className = 'capsule calm clear';
     el.innerHTML = `<svg class="ic" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6z" fill="none" stroke="#7ef0b5" stroke-width="2"/><path d="m8.5 12 2.4 2.4 4.6-4.8" fill="none" stroke="#7ef0b5" stroke-width="2" stroke-linecap="round"/></svg><span>${esc(clearMsg)}</span>`;
     return;
+  } else if (airOld) {
+    el.className = 'capsule calm';
+    el.innerHTML = `<span>⚠️ Тривоги: ${oldTxt}</span>`;
   } else {
     el.className = 'capsule calm';
     el.innerHTML = a.known ? `<svg class="ic" viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6z" fill="none" stroke="#7ef0b5" stroke-width="2"/><path d="m8.5 12 2.4 2.4 4.6-4.8" fill="none" stroke="#7ef0b5" stroke-width="2" stroke-linecap="round"/></svg><span>Тривоги немає</span>`

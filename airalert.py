@@ -31,6 +31,7 @@ END_GRACE_S = 180
 # Cross-check: ubilling (free) at most this often, and only while alerts.in.ua has no record for the whole oblast.
 CROSS_CHECK_EVERY = 60
 CROSS_CHECK_AFTER_S = 180              # ubilling must be on this long before alerts.in.ua is called suspect
+AIR_STALE_S = 180                      # alert data older than this is called stale on every screen
 STATE_MAX_AGE_S = 6 * 3600             # a saved alert older than this is not restored after a restart
 MISMATCH_UK = "alerts.in.ua: дані не збігаються з резервом"
 log = logging.getLogger("airalert")
@@ -674,6 +675,17 @@ class AirAlerts:
         if r.status_code != 200:
             raise RuntimeError(f"ubilling HTTP {r.status_code}")
         return summarize_ubilling(r.json(), OBLASTS[self.oblast_uid], self.tz, now)
+
+
+def stale_text(st: AirState, now: float, lang: str, max_age: float = AIR_STALE_S) -> str | None:
+    """«⚠️ Дані тривог застарілі (7 хв)» when no source answered for max_age (or none ever did), else None.
+    A silent «no alert» on old data is the failure the owner hit on 2026-12-18."""
+    if st.checked and now - st.checked <= max_age:
+        return None
+    if not st.checked:
+        return "⚠️ Дані тривог ще не отримано" if lang == "uk" else "⚠️ No alert data yet"
+    m = max(1, int((now - st.checked) // 60))
+    return (f"⚠️ Дані тривог застарілі ({m} хв)" if lang == "uk" else f"⚠️ Alert data is stale ({m} min)")
 
 
 def threat_text(threats: list[str], lang: str) -> str:

@@ -128,6 +128,13 @@ extension Fmt {
 }
 
 extension AirAlert {
+    /// «Дані тривог застарілі · 7 хв» when the last check is older than 3 min, else nil.
+    var staleNote: String? {
+        guard let c = checked else { return "Дані тривог ще не отримано" }
+        let age = Date().timeIntervalSince(c)
+        return age > 180 ? "Дані тривог застарілі · \(max(1, Int(age / 60))) хв" : nil
+    }
+
     /// One copyable line: "Повітряна тривога · Дніпропетровська область · з 12:20 · ударні дрони".
     var spokenSummary: String {
         var p = [kindText]

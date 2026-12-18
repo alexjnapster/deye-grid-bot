@@ -1320,6 +1320,8 @@ def air_view(live: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(a, dict):
         return {"known": False, "active": False}
     return {"known": True, "active": bool(a.get("active")), "since": a.get("since"),
+            # freshness: the page itself calls the data stale past 3 min (the bot may be down, not just slow)
+            "checked": a.get("checked"),
             "kind": a.get("kind_text") or "Повітряна тривога", "threats": a.get("threat_text") or "",
             "place": a.get("place") or "", "error": a.get("error"),
             # NEPTUN (neptun.in.ua) fills the reason when the official source has none; its credit must be shown.
