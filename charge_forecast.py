@@ -33,7 +33,8 @@ def soc_rate(hist: list[tuple[float, float]], now: float) -> float | None:
 
 def estimate(*, now: float, soc: float | None, target: float, batt_w: float | None, amps: float | None,
              kwh: float | None, top_amps: float | None, hold_s: float, hist: list[tuple[float, float]] | None = None,
-             f56: bool = False) -> dict:
+             f56: bool = False, step_a: float | None = None, step_s: float | None = None) -> dict:
+    """step_a / step_s: the climb as it really went (climb_pace()); else +5 A after each hold."""
     out = {"target": int(target), "at": None, "minutes": None, "basis": "unknown"}
     if soc is not None and soc >= target:
         return {**out, "at": now, "minutes": 0, "basis": "reached"}
@@ -50,14 +51,29 @@ def estimate(*, now: float, soc: float | None, target: float, batt_w: float | No
     top = max(amps, float(top_amps or amps))
     a, s, t, since_step = float(amps), float(soc), 0.0, 0.0
     while s < target and t < MAX_S:
-        if a < top and since_step >= hold_s + TICK_S:        # a step needs its hold and the next reading
-            a, since_step = min(top, a + STEP_A), 0.0
+        gap = step_s if step_s else hold_s + TICK_S        # a step needs its hold and the next reading
+        if a < top and since_step >= gap:
+            a, since_step = min(top, a + (step_a or STEP_A)), 0.0
         s += a * taper(s) * w_per_a / (kwh * 1000) * 100 / 60 * k * (TICK_S / 60)
         t += TICK_S
         since_step += TICK_S
     if s < target:
         return out
     return {**out, "at": now + t, "minutes": int(round(t / 60)), "basis": basis + (" + climb" if top > amps else "")}
+
+
+def climb_pace(steps: list[tuple[float, float]], now: float, window_s: float = 7200.0,
+               max_gap_s: float = 600.0) -> tuple[float, float] | None:
+    """(amps per step, seconds per step) from the bot's own recent up-steps [(at, +amps)], or None with fewer than
+    3 steps. Gaps over max_gap_s (a hold at the top, a drop) don't count as climbing time."""
+    pts = sorted((t, a) for t, a in steps if now - t <= window_s and a > 0)
+    gaps = [b[0] - a[0] for a, b in zip(pts, pts[1:]) if 0 < b[0] - a[0] <= max_gap_s]
+    if len(pts) < 3 or len(gaps) < 2:
+        return None
+    recent = gaps[-6:]
+    mean = sum(recent) / len(recent)                    # the mean: holds alternate 60/120 s (2026-12-18 live)
+    amps = sorted(a for _, a in pts[-6:])
+    return float(amps[len(amps) // 2]), float(max(10.0, mean))
 
 
 class Smoother:
