@@ -148,10 +148,11 @@ Re-deploy after editing code on the Mac: `bash orangepi/deploy.sh <box-ip> root`
 
 ## Camera snapshots on the box's Nest Hub dashboard
 
-`hubcast.py` reads `HUB_CAMERAS` from `.env`; on the Mac those point at `127.0.0.1:8554`
-(go2rtc on the Mac), which the box can't reach. So **by default the box dashboard shows
-everything except camera snapshots**. To keep them, expose go2rtc on the Mac's LAN IP and set in
-the box `.env`: `HUB_CAMERAS=Другий поверх=rtsp://<mac-ip>:8554/c22`. (Power/battery/schedule/
+`hubcast.py` reads `HUB_CAMERAS` from `.env`. go2rtc on the Mac stays on `127.0.0.1:8554`; the box
+reaches C22 through `~/Developer/go2rtc/c22-gate.py` (launchd `com.deye-c22-gate`, port 8654), which
+lets only the box in and only for the `c22` path. Box `.env`:
+`HUB_CAMERAS=…;Другий поверх=rtsp://<mac-ip>:8654/c22`. While the Mac is off the Hub hides that
+camera (a camera with an error and no fresh frame is not shown). (Power/battery/schedule/
 weather/church all still show without it.)
 
 > `CHURCH_APP_DIR` defaults to `~/Developer/ChurchUA/app` (not on the box), so the Dnipro

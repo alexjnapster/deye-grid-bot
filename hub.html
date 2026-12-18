@@ -1821,16 +1821,16 @@ const fWdS = fmt({ weekday: 'short' });
 function shortWhen(ts) { const d = dayDiff(ts); return d === 0 ? `Сьогодні ${hm(ts)}` : d === 1 ? `Завтра ${hm(ts)}` : d < 7 ? `${cap(fWd.format(new Date(ts * 1000)))} ${hm(ts)}` : fDM.format(new Date(ts * 1000)); }
 const esc = s => String(s || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 function renderCams() {
-  const cams = D.cams || [];
+  const cams = camList();
   document.body.classList.toggle('nocams', !cams.length);
   if (!cams.length) return;
   const box = $('cams');
   $('camDots').innerHTML = cams.length > 1 ? cams.map((c, i) => `<i class="${i === camIdx ? 'on' : ''}"></i>`).join('') : '';
   if (!camLive) camTick();
-  if (!camTimer) { camTimer = setInterval(() => { if (document.body.classList.contains('alert')) return; const n = (D.cams || []).length; if (!n) return; camIdx = (camIdx + 1) % n; try { showCam(); } catch (_) { camIdx = 0; } }, Math.max(8000, (D.cam_seconds || 15) * 1000 / Math.max(1, cams.length) * 2)); }
+  if (!camTimer) { camTimer = setInterval(() => { if (document.body.classList.contains('alert')) return; const n = camList().length; if (!n) return; camIdx = (camIdx + 1) % n; try { showCam(); } catch (_) { camIdx = 0; } }, Math.max(8000, (D.cam_seconds || 15) * 1000 / Math.max(1, cams.length) * 2)); }
 }
 function showCam() {
-  const cams = D.cams || []; if (!cams.length) return;
+  const cams = camList(); if (!cams.length) return;
   if (!(camIdx >= 0)) camIdx = 0;   // never NaN: the list can be empty for a moment
   const c = cams[camIdx % cams.length], box = $('cams'); if (!c) { camIdx = 0; return; }
   const ago = c.at ? Math.floor((Date.now() / 1000 - c.at) / 60) : 0;
@@ -1868,7 +1868,7 @@ function showCam() {
 const camURL = {}, camSize = {}; let camBusy = false, camLive = null;
 // live refresh of the shown camera: every 1.5 s while something moves, 3 s when the room is still
 function camTick() {
-  const cams = D.cams || [], c = cams[camIdx % (cams.length || 1)];
+  const cams = camList(), c = cams[camIdx % (cams.length || 1)];
   const night = document.body.classList.contains('night') || document.body.classList.contains('viewing') && !document.body.classList.contains('v-cams');
   const h = new Date().getHours(); document.body.classList.toggle('dusk', h >= 21 || h < 7);
   if (c && !night) showCam();   // not gated on document.hidden: on the Hub it is 1 while the page is on screen
@@ -1925,6 +1925,9 @@ function layBeacon() {
 }
 const beacon = on => fetch(`/api/tap?k=${encodeURIComponent(K)}&on=${encodeURIComponent(on)}`, { cache: 'no-store' }).catch(() => {});
 let downX = 0, downY = 0, downAt = 0;
+// A camera that has an error and no fresh frame is hidden (e.g. a stream served by the Mac while the Mac is off):
+// hubcast's info() clears `error` while frames are fresh, so `!c.error` = working or still connecting.
+const camList = () => (D && D.cams || []).filter(c => !c.error);
 const PAGES = ['main', 'power', 'weather', 'church', 'family', 'cams', 'music', 'timers'];
 const lastTouch = { x: 0, y: 0 };
 addEventListener('touchend', ev => { const t = ev.changedTouches && ev.changedTouches[0]; if (t) { lastTouch.x = t.clientX; lastTouch.y = t.clientY; } }, { passive: true, capture: true });
@@ -1937,7 +1940,7 @@ addEventListener('pointerup', ev => {
   if (doorShown && !(ev.target && ev.target.closest && ev.target.closest('#hnav'))) return doorDismiss();   // the doorbell card: any tap closes it (⌂ / 📌 still work)
   if (TV || !D || downSlider) return;
   if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.4 && Date.now() - downAt < 900) {   // a swipe: next / previous page
-    const have = PAGES.filter(p => (p !== 'cams' || (D.cams || []).some(c => c.at)) && (p !== 'church' || D.church) && (p !== 'family' || famHas()));
+    const have = PAGES.filter(p => (p !== 'cams' || camList().some(c => c.at)) && (p !== 'church' || D.church) && (p !== 'family' || famHas()));
     const i = Math.max(0, have.indexOf(view || 'main')), n = have[(i + (dx < 0 ? 1 : -1) + have.length) % have.length];
     beacon('swipe-' + n);
     return n === 'main' ? closeView() : openView(n, 30000, true);
@@ -1981,7 +1984,7 @@ function rotate() {
   if (NOROT || pinned || (view && view !== 'rot')) return;
   if (view) return closeView();
   if (holdMain()) return;
-  const avail = ROT.filter(v => v !== 'cams' || (D.cams || []).some(c => c.at)).filter(v => v !== 'church' || D.church).filter(v => v !== 'family' || famHas());
+  const avail = ROT.filter(v => v !== 'cams' || camList().some(c => c.at)).filter(v => v !== 'church' || D.church).filter(v => v !== 'family' || famHas());
   if (!avail.length) return;
   openView(avail[rotI++ % avail.length], ROT_MS - 600, false);
 }
@@ -2077,8 +2080,8 @@ function liveStop() {
 }
 function liveFail(why) { const i = LC.i; beacon('live-fail-' + String(why).slice(0, 20)); liveStop(); if (i != null) LC.fail[i] = Date.now(); liveCtl(); if (viewKind === 'cams' && view) camFetch(vCam); }
 function drawCamsView(v, refresh) {
-  const cams = (D.cams || []).filter(c => c.at); if (!cams.length) return closeView();
-  if (!refresh) { const all = D.cams || [], c0 = all[camIdx % (all.length || 1)]; if (c0 && c0.at) vCam = c0.i; }   // the camera the home tile was showing
+  const cams = camList().filter(c => c.at); if (!cams.length) return closeView();
+  if (!refresh) { const all = camList(), c0 = all[camIdx % (all.length || 1)]; if (c0 && c0.at) vCam = c0.i; }   // the camera the home tile was showing
   if (!cams.some(c => c.i === vCam)) vCam = cams[0].i;
   if (!refresh || !v.querySelector('.vcw')) {
     v.innerHTML = `<div class="vcw"><div class="vstage" id="vstage" data-act="vcam-next"><i class="ly on"></i><i class="ly"></i><video id="vlive" muted playsinline autoplay></video><div class="vlc" id="vlc"></div>
@@ -2092,12 +2095,12 @@ function drawCamsView(v, refresh) {
   const t = Date.now(); if (!liveOn()) camFetch(vCam);
   cams.forEach(x => { if (x.i !== vCam && t - (camGot[x.i] || 0) > 6000) camFetch(x.i); });
 }
-function camGo(n) { const cams = (D.cams || []).filter(c => c.at); if (!cams.length) return;
+function camGo(n) { const cams = camList().filter(c => c.at); if (!cams.length) return;
   if (n === 'next') { const k = cams.findIndex(c => c.i === vCam); n = cams[(k + 1) % cams.length].i; }
   vCam = +n; beacon('cam-' + vCam); drawCamsView($('vin'), true); }
 // ⌂ and 📌: home is one tap (or a swipe down from the top edge) from anywhere; the pin keeps the current screen
 let pinned = (() => { try { return sessionStorage.getItem('pin') === '1'; } catch (e) { return false; } })(), hnavWas = '';
-const sbtns = () => DOCK.filter(([k]) => (k !== 'cams' || (D && D.cams || []).some(c => c.at)) && (k !== 'family' || famHas()) && (k !== 'church' || (D && D.church)))
+const sbtns = () => DOCK.filter(([k]) => (k !== 'cams' || camList().some(c => c.at)) && (k !== 'family' || famHas()) && (k !== 'church' || (D && D.church)))
   .map(([k, i, n]) => `<div class="sbtn" data-act="g-open" data-k="${k}">${ico(i, 22)}${n}</div>`).join('');
 function vdockSync() {   // the page's coloured row: built once per set of sections, the lit button follows the page
   const d = $('vdock'); if (!d || !GL) return;
@@ -3238,7 +3241,7 @@ function renderGlance(force) {
     requestAnimationFrame(() => { const nw = document.querySelector('#gRib .now'), nm = nw && nw.querySelector('.nm'); if (!nm) return;   // the text steps down until it fits (never cut)
       const over = () => nm.scrollHeight > nw.clientHeight - 6; if (over()) { nw.classList.add('t1'); if (over()) nw.classList.add('t2'); } });
     const tq = gTimers().filter(t => t.state !== 'ring').sort((a, b) => tLeft(a) - tLeft(b))[0];
-    $('gDock').innerHTML = (!rib && tq ? `<div class="sbtn tmd" data-act="g-open" data-k="timers">${ico('timer', 22)}<span>${esc(tq.name)}</span><b class="gtl" data-id="${tq.id}">${tfmt(tLeft(tq))}</b></div>` : '') + DOCK.filter(([k]) => (k !== 'cams' || (D.cams || []).some(c => c.at)) && (k !== 'family' || famHas()) && (k !== 'church' || D.church))
+    $('gDock').innerHTML = (!rib && tq ? `<div class="sbtn tmd" data-act="g-open" data-k="timers">${ico('timer', 22)}<span>${esc(tq.name)}</span><b class="gtl" data-id="${tq.id}">${tfmt(tLeft(tq))}</b></div>` : '') + DOCK.filter(([k]) => (k !== 'cams' || camList().some(c => c.at)) && (k !== 'family' || famHas()) && (k !== 'church' || D.church))
       .filter(([k]) => !(tq && !rib && k === 'timers')).map(([k, i, n]) => `<div class="sbtn" data-act="g-open" data-k="${k}">${ico(i, 22)}${n}</div>`).join('');
     const nd = $('nDock'); if (nd) nd.innerHTML = sbtns();
   }
